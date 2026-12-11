@@ -95,7 +95,7 @@ export async function getLatestPiVersion(
 }
 
 export async function checkForNewPiVersion(currentVersion: string): Promise<LatestPiRelease | undefined> {
-	if (process.env.PI_SKIP_VERSION_CHECK) return undefined;
+	if (process.env.PI_SKIP_VERSION_CHECK || currentVersion.includes("-epr.")) return undefined;
 
 	try {
 		const latestRelease = await getLatestPiRelease(currentVersion);
