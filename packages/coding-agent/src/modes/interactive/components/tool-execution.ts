@@ -18,6 +18,7 @@ export type { ToolRenderers };
 import { formatToolCallWithArgs, getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
+import { stopCodexToolBlink, wrapCodexToolRenderers } from "./codex-tool-renderer.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 
 const FALLBACK_PREVIEW_LINES = 10;
@@ -26,6 +27,8 @@ export interface ToolExecutionOptions {
 	showImages?: boolean;
 	imageWidthCells?: number;
 	outputPad?: number;
+	/** Whether to emit a blank line above this tool component (default: true). */
+	leadingSpacer?: boolean;
 }
 
 export class ToolExecutionComponent extends Container {
@@ -48,6 +51,7 @@ export class ToolExecutionComponent extends Container {
 	private showImages: boolean;
 	private imageWidthCells: number;
 	private outputPad: number;
+	private leadingSpacer: boolean;
 	private isPartial = true;
 	private toolDefinition?: ToolRenderers;
 	private ui: TUI;
@@ -77,14 +81,17 @@ export class ToolExecutionComponent extends Container {
 		this.toolName = toolName;
 		this.toolCallId = toolCallId;
 		this.args = args;
-		this.toolDefinition = toolDefinition;
+		this.toolDefinition = wrapCodexToolRenderers(toolName, toolDefinition);
 		this.showImages = options.showImages ?? true;
 		this.imageWidthCells = options.imageWidthCells ?? 60;
 		this.outputPad = options.outputPad ?? 1;
+		this.leadingSpacer = options.leadingSpacer ?? true;
 		this.ui = ui;
 		this.cwd = cwd;
 
-		this.addChild(new Spacer(1));
+		if (this.leadingSpacer) {
+			this.addChild(new Spacer(1));
+		}
 
 		// Always create all shell variants. contentBox is used for default renderer-based composition.
 		// selfRenderContainer is used when the tool renders its own framing.
@@ -218,6 +225,30 @@ export class ToolExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
+	setLeadingSpacer(enabled: boolean): void {
+		this.leadingSpacer = enabled;
+	}
+
+	getExploringSnapshot(): {
+		toolName: string;
+		args: Record<string, unknown> | undefined;
+		cwd: string;
+		isPartial: boolean;
+		isError: boolean;
+		errorText: string;
+	} {
+		const args = this.args && typeof this.args === "object" ? (this.args as Record<string, unknown>) : undefined;
+		const isError = Boolean(this.result?.isError);
+		return {
+			toolName: this.toolName,
+			args,
+			cwd: this.cwd,
+			isPartial: this.isPartial,
+			isError,
+			errorText: isError ? this.getTextOutput().trim() : "",
+		};
+	}
+
 	setShowImages(show: boolean): void {
 		this.showImages = show;
 		this.updateDisplay();
@@ -248,7 +279,9 @@ export class ToolExecutionComponent extends Container {
 
 			const lines: string[] = [];
 			if (contentLines.length > 0) {
-				lines.push("");
+				if (this.leadingSpacer) {
+					lines.push("");
+				}
 				// Append in a loop: spreading hundreds of thousands of wrapped lines exceeds V8's argument limit.
 				for (const line of contentLines) lines.push(line);
 			}
@@ -270,12 +303,17 @@ export class ToolExecutionComponent extends Container {
 
 	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
 		if (!this.hasRendererDefinition() || this.getRenderShell() !== "self") return super.handleMouse(event);
-		if (event.y <= 0 || event.y > this.selfRenderHeight) return undefined;
+		const offsetY = this.leadingSpacer ? 1 : 0;
+		if (event.y < offsetY || event.y >= offsetY + this.selfRenderHeight) return undefined;
 		return this.selfRenderContainer.handleMouse({
 			...event,
-			y: event.y - 1,
+			y: event.y - offsetY,
 			height: this.selfRenderHeight,
 		});
+	}
+
+	dispose(): void {
+		stopCodexToolBlink(this.rendererState);
 	}
 
 	private updateDisplay(): void {

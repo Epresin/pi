@@ -163,6 +163,21 @@ export interface KeybindingHints {
 	keyHint(keybinding: Keybinding, description: string): string;
 }
 
+export interface SessionPreviewOptions {
+	/** Short label shown in the bottom read-only bar (e.g. "/root/sol_4 (gpt-6.2-sol)"). */
+	label?: string;
+	/** Working directory used by tool renderers when formatting paths. */
+	cwd?: string;
+	/** Initial session messages (from an active AgentSession or persisted .jsonl). */
+	messages: readonly unknown[];
+	/** Optional live session event stream for an active agent. */
+	subscribe?: (listener: (event: { type: string; [key: string]: any }) => void) => () => void;
+	/** Optional callback invoked when the user presses `x` to interrupt the previewed agent. */
+	onInterrupt?: () => void | Promise<void>;
+	/** Optional predicate indicating whether the previewed agent is currently running. */
+	isRunning?: () => boolean;
+}
+
 /**
  * UI context for extensions to request interactive UI.
  * Each mode (interactive, RPC, print) provides its own implementation.
@@ -253,6 +268,12 @@ export interface ExtensionUIContext {
 			blocked?: { kind: NonNullable<ProgramStatus["kind"]>; message: string };
 		},
 	): Promise<T>;
+
+	/**
+	 * Temporarily switch the main document view to a native read-only preview of another session
+	 * (e.g. a subagent) without interrupting the active root agent. Resolves when the user exits.
+	 */
+	previewSession(options: SessionPreviewOptions): Promise<void>;
 
 	/** Paste text into the editor, triggering paste handling (collapse for large content). */
 	pasteToEditor(text: string): void;

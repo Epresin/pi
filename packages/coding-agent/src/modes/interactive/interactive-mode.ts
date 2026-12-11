@@ -93,6 +93,7 @@ import type {
 	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
+	SessionPreviewOptions,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
@@ -193,6 +194,7 @@ import {
 } from "./components/status-indicator.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
+import { classifyExploringTool, ExploringGroupComponent } from "./components/exploring-group.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
@@ -203,15 +205,16 @@ import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
 import { type BlockedStatus, dialogBlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
+import { createSessionPreviewView } from "./session-preview.ts";
 import { shareSession } from "./session-share.ts";
 import {
+	DEFAULT_THEME_NAME,
 	getAvailableThemes,
 	getAvailableThemesWithPaths,
 	getEditorTheme,
 	getMarkdownTheme,
 	getThemeByName,
 	onThemeChange,
-	SYSTEM_THEME_NAME,
 	setRegisteredThemes,
 	stopThemeWatcher,
 	Theme,
@@ -656,6 +659,12 @@ export class InteractiveMode {
 	// Agent subscription unsubscribe function
 	private unsubscribe?: () => void;
 	private signalCleanupHandlers: Array<() => void> = [];
+
+	// Built-in Codex-style braille spinner in terminal title while agent is running
+	private static readonly TITLE_SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+	private static readonly TITLE_SPINNER_INTERVAL_MS = 100;
+	private titleSpinnerTimer?: ReturnType<typeof setInterval>;
+	private titleSpinnerFrame = 0;
 
 	// Track if editor is in bash mode (text starts with !)
 	private isBashMode = false;
@@ -1288,16 +1297,47 @@ export class InteractiveMode {
 		});
 	}
 
+	private getBaseTerminalTitle(): string {
+		const cwdBasename = path.basename(this.sessionManager.getCwd());
+		const sessionName = this.sessionManager.getSessionName();
+		return sessionName ? `${APP_TITLE} - ${sessionName} - ${cwdBasename}` : `${APP_TITLE} - ${cwdBasename}`;
+	}
+
 	/**
 	 * Update terminal title with session name and cwd.
 	 */
 	private updateTerminalTitle(): void {
-		const cwdBasename = path.basename(this.sessionManager.getCwd());
-		const sessionName = this.sessionManager.getSessionName();
-		if (sessionName) {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${sessionName} - ${cwdBasename}`);
-		} else {
-			this.ui.terminal.setTitle(`${APP_TITLE} - ${cwdBasename}`);
+		const baseTitle = this.getBaseTerminalTitle();
+		if (this.titleSpinnerTimer) {
+			const frames = InteractiveMode.TITLE_SPINNER_FRAMES;
+			const frame = frames[(this.titleSpinnerFrame === 0 ? 0 : this.titleSpinnerFrame - 1) % frames.length];
+			this.ui.terminal.setTitle(`${frame} ${baseTitle}`);
+			return;
+		}
+		this.ui.terminal.setTitle(baseTitle);
+	}
+
+	private startTitleSpinner(): void {
+		this.stopTitleSpinner(false);
+		const frames = InteractiveMode.TITLE_SPINNER_FRAMES;
+		const renderFrame = () => {
+			const frame = frames[this.titleSpinnerFrame % frames.length];
+			this.ui.terminal.setTitle(`${frame} ${this.getBaseTerminalTitle()}`);
+			this.titleSpinnerFrame++;
+		};
+		renderFrame();
+		this.titleSpinnerTimer = setInterval(renderFrame, InteractiveMode.TITLE_SPINNER_INTERVAL_MS);
+		this.titleSpinnerTimer.unref?.();
+	}
+
+	private stopTitleSpinner(restoreTitle = true): void {
+		if (this.titleSpinnerTimer) {
+			clearInterval(this.titleSpinnerTimer);
+			this.titleSpinnerTimer = undefined;
+		}
+		this.titleSpinnerFrame = 0;
+		if (restoreTitle) {
+			this.ui.terminal.setTitle(this.getBaseTerminalTitle());
 		}
 	}
 
@@ -2462,6 +2502,64 @@ export class InteractiveMode {
 	 * Extension-registered definition, falling back to the built-in one. The renderer components take
 	 * whatever this returns, so they never reach into the tool registry themselves.
 	 */
+	private getTrailingVisibleComponent(container: Container = this.chatContainer, beforeIndex = container.children.length): Component | undefined {
+		for (let i = beforeIndex - 1; i >= 0; i--) {
+			const child = container.children[i];
+			if (!child) continue;
+			if (child instanceof AssistantMessageComponent && child.render(80).length === 0) {
+				continue;
+			}
+			return child;
+		}
+		return undefined;
+	}
+
+	private shouldAddToolLeadingSpacer(container: Container = this.chatContainer, beforeIndex = container.children.length): boolean {
+		const prev = this.getTrailingVisibleComponent(container, beforeIndex);
+		if (!prev) return true;
+		return !(prev instanceof ToolExecutionComponent || prev instanceof ExploringGroupComponent);
+	}
+
+	private appendToolComponentToChat(component: ToolExecutionComponent): void {
+		const snap = component.getExploringSnapshot();
+		const isExploring = classifyExploringTool(snap.toolName, snap.args, snap.cwd) !== undefined;
+		if (isExploring) {
+			const prev = this.getTrailingVisibleComponent(this.chatContainer);
+			if (prev instanceof ExploringGroupComponent) {
+				prev.addItem(component);
+				return;
+			}
+			const group = new ExploringGroupComponent(component, this.ui, {
+				outputPad: this.outputPad,
+				leadingSpacer: this.shouldAddToolLeadingSpacer(this.chatContainer),
+			});
+			group.setExpanded(this.toolOutputExpanded);
+			this.chatContainer.addChild(group);
+			return;
+		}
+		this.chatContainer.addChild(component);
+	}
+
+	private tryMergeToolComponentIntoExploringGroup(component: ToolExecutionComponent): void {
+		const idx = this.chatContainer.children.indexOf(component);
+		if (idx === -1) return;
+		const snap = component.getExploringSnapshot();
+		if (classifyExploringTool(snap.toolName, snap.args, snap.cwd) === undefined) return;
+
+		const prev = this.getTrailingVisibleComponent(this.chatContainer, idx);
+		if (prev instanceof ExploringGroupComponent) {
+			this.chatContainer.removeChild(component);
+			prev.addItem(component);
+			return;
+		}
+		const group = new ExploringGroupComponent(component, this.ui, {
+			outputPad: this.outputPad,
+			leadingSpacer: this.shouldAddToolLeadingSpacer(this.chatContainer, idx),
+		});
+		group.setExpanded(this.toolOutputExpanded);
+		this.chatContainer.children[idx] = group;
+	}
+
 	private getRegisteredToolDefinition(toolName: string) {
 		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
 			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
@@ -2901,6 +2999,7 @@ export class InteractiveMode {
 			setHeader: (factory) => this.setExtensionHeader(factory),
 			setTitle: (title) => this.ui.terminal.setTitle(title),
 			custom: (factory, options) => this.showExtensionCustom(factory, options),
+			previewSession: (options) => this.showSessionPreview(options),
 			pasteToEditor: (text) => {
 				this.editor.handleInput(`\x1b[200~${text}\x1b[201~`);
 				this.ui.requestRender();
@@ -3281,6 +3380,49 @@ export class InteractiveMode {
 		});
 	}
 
+	private async showSessionPreview(options: SessionPreviewOptions): Promise<void> {
+		return new Promise((resolve) => {
+			let closed = false;
+			const savedDocChildren = [...this.documentContainer.children];
+
+			let view!: ReturnType<typeof createSessionPreviewView>;
+			const close = () => {
+				if (closed) return;
+				closed = true;
+				this.removeExtensionDialog(view.readOnlyBar);
+				this.documentContainer.clear();
+				for (const child of savedDocChildren) {
+					this.documentContainer.addChild(child);
+				}
+				view.dispose();
+				this.ui.requestRender(true);
+				resolve();
+			};
+
+			view = createSessionPreviewView(
+				options,
+				{
+					ui: this.ui,
+					cwd: this.sessionManager.getCwd(),
+					outputPad: this.outputPad,
+					showImages: this.settingsManager.getShowImages(),
+					imageWidthCells: this.settingsManager.getImageWidthCells(),
+					initialToolsExpanded: this.toolOutputExpanded,
+					initialHideThinking: this.hideThinkingBlock,
+					getToolRenderers: (toolName) => this.getRegisteredToolDefinition(toolName),
+					getMarkdownTheme: () => this.getMarkdownThemeWithSettings(),
+					getMarkdownTransformers: () => this.getMarkdownTransformers(),
+				},
+				close,
+			);
+
+			this.documentContainer.clear();
+			this.documentContainer.addChild(view.chatContainer);
+			this.pushExtensionDialog(view.readOnlyBar);
+			this.ui.requestRender(true);
+		});
+	}
+
 	/**
 	 * Show an extension error in the UI.
 	 */
@@ -3658,6 +3800,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
+				this.startTitleSpinner();
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
 				if (this.retryEscapeHandler) {
@@ -3782,13 +3925,14 @@ export class InteractiveMode {
 										showImages: this.settingsManager.getShowImages(),
 										imageWidthCells: this.settingsManager.getImageWidthCells(),
 										outputPad: this.outputPad,
+										leadingSpacer: this.shouldAddToolLeadingSpacer(),
 									},
 									this.getRegisteredToolDefinition(content.name),
 									this.ui,
 									this.sessionManager.getCwd(),
 								);
 								component.setExpanded(this.toolOutputExpanded);
-								this.chatContainer.addChild(component);
+								this.appendToolComponentToChat(component);
 								this.pendingTools.set(content.id, component);
 							} else {
 								const component = this.pendingTools.get(content.id);
@@ -3861,14 +4005,18 @@ export class InteractiveMode {
 							showImages: this.settingsManager.getShowImages(),
 							imageWidthCells: this.settingsManager.getImageWidthCells(),
 							outputPad: this.outputPad,
+							leadingSpacer: this.shouldAddToolLeadingSpacer(),
 						},
 						this.getRegisteredToolDefinition(event.toolName),
 						this.ui,
 						this.sessionManager.getCwd(),
 					);
 					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
+					this.appendToolComponentToChat(component);
 					this.pendingTools.set(event.toolCallId, component);
+				} else {
+					component.updateArgs(event.args);
+					this.tryMergeToolComponentIntoExploringGroup(component);
 				}
 				component.markExecutionStarted();
 				this.ui.requestRender();
@@ -3896,6 +4044,7 @@ export class InteractiveMode {
 			}
 
 			case "agent_end":
+				this.stopTitleSpinner(true);
 				if (this.settingsManager.getShowTerminalProgress()) {
 					this.ui.terminal.setProgress(false);
 				}
@@ -3911,6 +4060,7 @@ export class InteractiveMode {
 				break;
 
 			case "agent_settled":
+				this.stopTitleSpinner(true);
 				// The session records deferred user bash results when the run settles; show them there too.
 				this.flushPendingBashComponents();
 				this.ui.requestRender();
@@ -4322,13 +4472,14 @@ export class InteractiveMode {
 								showImages: this.settingsManager.getShowImages(),
 								imageWidthCells: this.settingsManager.getImageWidthCells(),
 								outputPad: this.outputPad,
+								leadingSpacer: this.shouldAddToolLeadingSpacer(),
 							},
 							this.getRegisteredToolDefinition(content.name),
 							this.ui,
 							this.sessionManager.getCwd(),
 						);
 						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
+						this.appendToolComponentToChat(component);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
 							let errorMessage: string;
@@ -5259,7 +5410,7 @@ export class InteractiveMode {
 					thinkingLevel: this.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
 					availableThinkingLevels: [...THINKING_LEVEL_OPTIONS],
 					modelThinkingLevels: this.settingsManager.getAllModelThinkingLevels(),
-					currentTheme: this.themeController.getThemeSelection() || SYSTEM_THEME_NAME,
+					currentTheme: this.themeController.getThemeSelection() || DEFAULT_THEME_NAME,
 					terminalTheme: this.themeController.getTerminalTheme(),
 					availableThemes: getAvailableThemes(),
 					hideThinkingBlock: this.hideThinkingBlock,
@@ -5291,7 +5442,7 @@ export class InteractiveMode {
 					onShowImagesChange: (enabled) => {
 						this.settingsManager.setShowImages(enabled);
 						for (const child of this.chatContainer.children) {
-							if (child instanceof ToolExecutionComponent) {
+							if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) {
 								child.setShowImages(enabled);
 							}
 						}
@@ -5299,7 +5450,7 @@ export class InteractiveMode {
 					onImageWidthCellsChange: (width) => {
 						this.settingsManager.setImageWidthCells(width);
 						for (const child of this.chatContainer.children) {
-							if (child instanceof ToolExecutionComponent) {
+							if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) {
 								child.setImageWidthCells(width);
 							}
 						}
@@ -7450,6 +7601,7 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		this.stopTitleSpinner(true);
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);

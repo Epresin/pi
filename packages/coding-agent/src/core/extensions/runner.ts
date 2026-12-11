@@ -345,6 +345,7 @@ const noOpUIContext: ExtensionUIContext = {
 	setHeader: () => {},
 	setTitle: () => {},
 	custom: async () => undefined as never,
+	previewSession: async () => {},
 	pasteToEditor: () => {},
 	setEditorText: () => {},
 	getEditorText: () => "",

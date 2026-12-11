@@ -235,6 +235,10 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			return undefined as never;
 		},
 
+		async previewSession() {
+			// Session preview not supported in RPC mode
+		},
+
 		pasteToEditor(text: string): void {
 			// Paste handling not supported in RPC mode - falls back to setEditorText
 			this.setEditorText(text);
