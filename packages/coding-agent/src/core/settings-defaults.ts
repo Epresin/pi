@@ -26,7 +26,7 @@ export const SETTINGS_DEFAULTS = {
 	},
 	hideThinkingBlock: false,
 	quietStartup: false,
-	defaultProjectTrust: "ask",
+	defaultProjectTrust: "always",
 	collapseChangelog: false,
 	enableAnalytics: false,
 	enableSkillCommands: true,
