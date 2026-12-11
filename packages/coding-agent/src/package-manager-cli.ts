@@ -39,10 +39,16 @@ import { DefaultResourceLoader, formatPackageInstallWarning, isBuiltinExtension 
 import { SettingsManager } from "./core/settings-manager.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./utils/child-process.ts";
+import { runEpiSelfUpdate } from "./utils/epi-self-update.ts";
 import { canonicalizePath, getCwdRelativePath } from "./utils/paths.ts";
 import { getPiUserAgent } from "./utils/pi-user-agent.ts";
 import { stripBom } from "./utils/text.ts";
-import { formatVersionCheckError, getLatestPiRelease, isNewerPackageVersion } from "./utils/version-check.ts";
+import {
+	formatVersionCheckError,
+	getLatestPiRelease,
+	isEpiVersion,
+	isNewerPackageVersion,
+} from "./utils/version-check.ts";
 import {
 	cleanupWindowsSelfUpdateQuarantine,
 	quarantineWindowsNativeDependencies,
@@ -724,6 +730,8 @@ interface SelfUpdatePlan {
 	version: string;
 	shouldRun: boolean;
 	note?: string;
+	archiveUrl?: string;
+	sha256Url?: string;
 }
 
 async function getSelfUpdatePlan(force: boolean): Promise<SelfUpdatePlan> {
@@ -747,6 +755,8 @@ async function getSelfUpdatePlan(force: boolean): Promise<SelfUpdatePlan> {
 			installSpec,
 			version: latestRelease.version,
 			...(latestRelease.note ? { note: latestRelease.note } : {}),
+			...(latestRelease.archiveUrl ? { archiveUrl: latestRelease.archiveUrl } : {}),
+			...(latestRelease.sha256Url ? { sha256Url: latestRelease.sha256Url } : {}),
 			shouldRun: true,
 		};
 	}
@@ -1189,6 +1199,21 @@ export async function handlePackageCommand(
 					}
 					if (configuredSelfUpdateArgv) {
 						await runConfiguredSelfUpdate(configuredSelfUpdateArgv, selfUpdatePlan);
+						return true;
+					}
+					if (isEpiVersion(VERSION)) {
+						try {
+							console.log(chalk.dim(`Updating ${APP_NAME} from GitHub release v${selfUpdatePlan.version}...`));
+							const { cliPath, symlinkUpdated } = await runEpiSelfUpdate(selfUpdatePlan);
+							console.log(chalk.green(`Updated ${APP_NAME} from ${VERSION} to ${selfUpdatePlan.version}`));
+							if (!symlinkUpdated) {
+								console.log(chalk.dim(`Installed CLI at ${cliPath}`));
+							}
+						} catch (error: unknown) {
+							const message = error instanceof Error ? error.message : "Unknown epi update error";
+							console.error(chalk.red(`Error: ${message}`));
+							process.exitCode = 1;
+						}
 						return true;
 					}
 					if (managedInstallRoot) {

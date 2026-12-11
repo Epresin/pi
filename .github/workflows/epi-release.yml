@@ -1,0 +1,116 @@
+name: EPI Release
+
+on:
+  push:
+    tags:
+      - 'v*-epr.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.9.0-epr.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: epi-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck monorepo
+        run: ./node_modules/.bin/tsc -p tsconfig.json --noEmit
+
+      - name: Build packages (offline model catalog)
+        run: |
+          set -euo pipefail
+          npm --prefix packages/telemetry run build
+          npm --prefix packages/schema run build
+          npm --prefix packages/chord run build
+          npm --prefix packages/tui run build
+          npm --prefix packages/codemode run build
+          npm --prefix packages/mcp run build
+          npm --prefix packages/ai run build:offline
+          npm --prefix packages/durable run build
+          npm --prefix packages/env run build
+          npm --prefix packages/agent run build
+          npm --prefix packages/coding-agent run build
+
+      - name: Package self-contained bundle archive
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          PKG_VERSION="$(node -p "JSON.parse(require('fs').readFileSync('packages/coding-agent/package.json','utf8')).version")"
+          if [ "${PKG_VERSION}" != "${VERSION}" ]; then
+            echo "Tag version (${VERSION}) does not match packages/coding-agent/package.json (${PKG_VERSION})" >&2
+            exit 1
+          fi
+
+          STAGE_ROOT="$(mktemp -d)"
+          trap 'rm -rf "${STAGE_ROOT}"' EXIT
+          PKG_DIR="${STAGE_ROOT}/epi-v${VERSION}"
+          mkdir -p "${PKG_DIR}/dist" "${PKG_DIR}/node_modules/@silvia-odwyer"
+
+          cp packages/coding-agent/package.json "${PKG_DIR}/package.json"
+          cp -r packages/coding-agent/dist/bundle "${PKG_DIR}/dist/bundle"
+          mkdir -p "${PKG_DIR}/dist/modes/interactive" "${PKG_DIR}/dist/core"
+          cp -r packages/coding-agent/dist/modes/interactive/theme "${PKG_DIR}/dist/modes/interactive/theme"
+          cp -r packages/coding-agent/dist/modes/interactive/assets "${PKG_DIR}/dist/modes/interactive/assets"
+          cp -r packages/coding-agent/dist/core/export-html "${PKG_DIR}/dist/core/export-html"
+
+          cp -rL node_modules/jiti "${PKG_DIR}/node_modules/jiti"
+          cp -rL node_modules/@silvia-odwyer/photon-node "${PKG_DIR}/node_modules/@silvia-odwyer/photon-node"
+          chmod +x "${PKG_DIR}/dist/bundle/cli.js"
+
+          # Smoke test the packaged self-contained archive outside the repo
+          SMOKE_VERSION="$(node "${PKG_DIR}/dist/bundle/cli.js" --version)"
+          if [ "${SMOKE_VERSION}" != "${VERSION}" ]; then
+            echo "Smoke test returned '${SMOKE_VERSION}', expected '${VERSION}'" >&2
+            exit 1
+          fi
+
+          mkdir -p release-assets
+          tar -czf "release-assets/epi-v${VERSION}.tar.gz" -C "${STAGE_ROOT}" "epi-v${VERSION}"
+          (cd release-assets && sha256sum "epi-v${VERSION}.tar.gz" > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "release-assets/epi-v${VERSION}.tar.gz" \
+              "release-assets/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "${RELEASE_TAG}" \
+              "release-assets/epi-v${VERSION}.tar.gz" \
+              "release-assets/SHA256SUMS.txt" \
+              --title "epi ${RELEASE_TAG}" \
+              --generate-notes \
+              --latest
+          fi
