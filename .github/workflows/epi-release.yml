@@ -39,8 +39,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      - name: Hydrate release model data
-        run: npm run hydrate:model-data
+      - name: Hydrate the same verified model catalog as CI
+        run: node scripts/update-model-catalog-pin.mjs --hydrate-only
 
       - name: Build packages (offline model catalog)
         run: |
