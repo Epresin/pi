@@ -45,6 +45,8 @@ describe("CodeHighlighter", () => {
 		row.markExecutionStarted();
 		row.updateResult({ content: [], details: { calls: [] }, isError: false }, true);
 		vi.advanceTimersByTime(2_000);
+		row.render(80);
+		expect(highlight).not.toHaveBeenCalled();
 		row.setExpanded(true);
 		row.updateResult({ content: [{ type: "text", text: "done" }], details: { calls: [] }, isError: false }, false);
 		row.render(80);
