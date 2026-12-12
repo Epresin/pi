@@ -6,12 +6,9 @@
  * subagent session (injected via `customTools` with `selfPath = childPath`).
  */
 
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Model } from "@earendil-works/pi-ai";
-import type { ToolDefinition } from "../../core/extensions/types.ts";
-import type { ReadonlySessionManager } from "../../core/session-manager.ts";
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
+import type { ToolDefinition } from "../../core/extensions/types.ts";
 import { buildSpawnAgentDescription } from "./envelope.ts";
 import { DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, type WaitResult } from "./mailbox.ts";
 import type { CodexAgentStatusWire } from "./persistence.ts";
@@ -42,7 +39,8 @@ export const spawnAgentSchema = Type.Object(
 		),
 		reasoning_effort: Type.Optional(
 			Type.String({
-				description: "Reasoning effort override (off, minimal, low, medium, high, xhigh). Omit to inherit parent effort.",
+				description:
+					"Reasoning effort override (off, minimal, low, medium, high, xhigh). Omit to inherit parent effort.",
 			}),
 		),
 	},
@@ -52,7 +50,8 @@ export const spawnAgentSchema = Type.Object(
 export const sendMessageSchema = Type.Object(
 	{
 		target: Type.String({
-			description: "Relative or canonical task name to message (from spawn_agent, e.g. task_3, /root/task_1/task_3, or /root).",
+			description:
+				"Relative or canonical task name to message (from spawn_agent, e.g. task_3, /root/task_1/task_3, or /root).",
 		}),
 		message: Type.String({
 			description: "Message text to queue on the target agent.",
@@ -97,7 +96,8 @@ export const listAgentsSchema = Type.Object(
 	{
 		path_prefix: Type.Optional(
 			Type.String({
-				description: "Relative or canonical task-path prefix filter without a trailing slash. Omit to list all agents in the tree.",
+				description:
+					"Relative or canonical task-path prefix filter without a trailing slash. Omit to list all agents in the tree.",
 			}),
 		),
 	},
@@ -162,6 +162,7 @@ function formatWaitTimeoutSec(raw: unknown): string {
 function formatWireStatus(status: CodexAgentStatusWire | undefined): string {
 	if (!status) return "unknown";
 	if (typeof status === "string") return status;
+	// External Codex wire status is untagged; changing the shape would break the tool protocol.
 	if ("completed" in status) return "completed";
 	if ("errored" in status) return `errored: ${status.errored}`;
 	return "unknown";
@@ -170,12 +171,9 @@ function formatWireStatus(status: CodexAgentStatusWire | undefined): string {
 export interface CreateCodexV2ToolsOptions {
 	runtime: CodexSubagentRuntime;
 	selfPath: string;
-	getCallerSessionManager?: () => ReadonlySessionManager | undefined;
-	getCallerModel?: () => Model<any> | undefined;
-	getCallerThinking?: () => ThinkingLevel | undefined;
 }
 
-export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefinition<any, any>[] {
+export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefinition[] {
 	const { runtime, selfPath } = options;
 
 	const spawnAgentTool: ToolDefinition<typeof spawnAgentSchema> = {
@@ -195,16 +193,11 @@ export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefi
 			},
 		}),
 		async execute(_toolCallId, params: SpawnAgentInput, _signal, _onUpdate, ctx) {
-			const callerSessionManager = options.getCallerSessionManager?.() ?? ctx.sessionManager;
-			const callerModel = options.getCallerModel?.() ?? ctx.model;
-			const callerThinking = options.getCallerThinking?.() ?? ctx.thinkingLevel ?? "medium";
-
 			const result = await runtime.spawnAgent({
 				callerPath: selfPath,
 				callerCtx: ctx,
-				callerSessionManager,
-				callerModel,
-				callerThinking,
+				callerModel: ctx.model,
+				callerThinking: ctx.thinkingLevel ?? "medium",
 				taskNameSegment: params.task_name,
 				message: params.message,
 				model: params.model,
@@ -382,7 +375,8 @@ export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefi
 	const listAgentsTool: ToolDefinition<typeof listAgentsSchema> = {
 		name: "list_agents",
 		label: "list_agents",
-		description: "List live and persisted agents in the current /root thread tree. Optionally filter by task-path prefix.",
+		description:
+			"List live and persisted agents in the current /root thread tree. Optionally filter by task-path prefix.",
 		promptSnippet: "List subagents in the current /root agent tree",
 		parameters: listAgentsSchema,
 		outputSchema: listAgentsOutputSchema,
@@ -406,7 +400,9 @@ export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefi
 			const lines: string[] = [];
 			if (expanded && details?.agents && details.agents.length > 0) {
 				for (const item of details.agents) {
-					lines.push(`  ${theme.fg("accent", item.agent_name)} ${theme.fg("muted", `[${formatWireStatus(item.agent_status)}]`)}`);
+					lines.push(
+						`  ${theme.fg("accent", item.agent_name)} ${theme.fg("muted", `[${formatWireStatus(item.agent_status)}]`)}`,
+					);
 				}
 			} else if (details?.count !== undefined) {
 				lines.push(theme.fg("muted", `${details.count} agent(s)`));
@@ -415,12 +411,5 @@ export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefi
 		},
 	};
 
-	return [
-		spawnAgentTool,
-		sendMessageTool,
-		followupTaskTool,
-		waitAgentTool,
-		interruptAgentTool,
-		listAgentsTool,
-	];
+	return [spawnAgentTool, sendMessageTool, followupTaskTool, waitAgentTool, interruptAgentTool, listAgentsTool];
 }

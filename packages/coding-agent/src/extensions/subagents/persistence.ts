@@ -1,7 +1,7 @@
 /**
  * Branch-scoped persistence for Codex V2 subagent nodes.
  *
- * Each live subagent persists its own Pi session file inside `<sessionDir>/subagents/`
+ * Each durable subagent persists its own Pi session file inside `<sessionDir>/subagents/`
  * so `/resume` stays clean with only top-level sessions while keeping full child history.
  * Whenever a node starts or settles, a compact snapshot is appended to `/root`'s current
  * session branch via `appendEntry`, recording `rootSessionFile` so `/reload` of nested
@@ -11,7 +11,10 @@
 
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { convertToLlm } from "../../core/messages.ts";
 import { type ReadonlySessionManager, SessionManager } from "../../core/session-manager.ts";
+import { isMailboxNotice, type MailboxNotice } from "./mailbox.ts";
 
 export const SUBAGENTS_DIR_NAME = "subagents";
 
@@ -35,7 +38,9 @@ export function resolveSubagentSessionDir(params: {
 			join(
 				resolve(params.agentDir),
 				"sessions",
-				`--${resolve(params.cwd).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`,
+				`--${resolve(params.cwd)
+					.replace(/^[/\\]/, "")
+					.replace(/[/\\:]/g, "-")}--`,
 			);
 		targetDir = basename(base) === SUBAGENTS_DIR_NAME ? base : join(base, SUBAGENTS_DIR_NAME);
 	}
@@ -48,7 +53,11 @@ export function resolveSubagentSessionDir(params: {
 function cloneBranchMessages(source: SessionManager, target: SessionManager): void {
 	const { messages } = source.buildSessionContext();
 	for (const msg of messages) {
-		target.appendMessage(msg as any);
+		if (msg.role === "compactionSummary" || msg.role === "branchSummary") {
+			for (const item of convertToLlm([msg])) target.appendMessage(item);
+		} else {
+			target.appendMessage(msg);
+		}
 	}
 }
 
@@ -92,7 +101,9 @@ export interface PersistedAgentNode {
 	parentPath: string;
 	status: AgentNodeStatus;
 	modelId?: string;
-	reasoningEffort?: string;
+	reasoningEffort?: ThinkingLevel;
+	pending?: readonly MailboxNotice[];
+	memoryId?: string;
 	sessionFile?: string;
 	/** Child session leaf ID pinned at snapshot time for `/tree` and `/fork` isolation. */
 	sessionLeafId?: string | null;
@@ -114,7 +125,11 @@ function isPersistedAgentNode(data: unknown): data is PersistedAgentNode {
 	return (
 		typeof d.taskName === "string" &&
 		typeof d.parentPath === "string" &&
-		typeof d.status === "string" &&
+		(d.status === "running" || d.status === "interrupted" || d.status === "completed" || d.status === "errored") &&
+		(d.pending === undefined || (Array.isArray(d.pending) && d.pending.every(isMailboxNotice))) &&
+		(d.memoryId === undefined || typeof d.memoryId === "string") &&
+		typeof d.toolUses === "number" &&
+		typeof d.totalTokens === "number" &&
 		typeof d.startedAt === "number" &&
 		typeof d.updatedAt === "number"
 	);
@@ -124,9 +139,7 @@ function isPersistedAgentNode(data: unknown): data is PersistedAgentNode {
  * Reconstruct the latest persisted snapshot per canonical `taskName` along
  * the active branch of the root session.
  */
-export function loadPersistedNodesFromBranch(
-	sessionManager: ReadonlySessionManager,
-): Map<string, PersistedAgentNode> {
+export function loadPersistedNodesFromBranch(sessionManager: ReadonlySessionManager): Map<string, PersistedAgentNode> {
 	const result = new Map<string, PersistedAgentNode>();
 	const entries = sessionManager.getBranch();
 	for (const entry of entries) {
@@ -142,7 +155,7 @@ export function loadPersistedNodesFromBranch(
  * snapshot (`undefined` = legacy snapshot without leaf pinning; `null` = empty
  * root before any entries).
  */
-function positionAtPinnedLeaf(sessionManager: SessionManager, savedLeafId: string | null | undefined): boolean {
+export function positionAtPinnedLeaf(sessionManager: SessionManager, savedLeafId: string | null | undefined): boolean {
 	if (savedLeafId === undefined) return false;
 	if (savedLeafId === null) {
 		if (sessionManager.getLeafId() !== null) {
@@ -154,11 +167,11 @@ function positionAtPinnedLeaf(sessionManager: SessionManager, savedLeafId: strin
 	if (sessionManager.getLeafId() === savedLeafId) {
 		return false;
 	}
-	if (sessionManager.getEntry(savedLeafId)) {
-		sessionManager.branch(savedLeafId);
-		return true;
+	if (!sessionManager.getEntry(savedLeafId)) {
+		throw new Error(`The saved subagent branch no longer exists: ${savedLeafId}`);
 	}
-	return false;
+	sessionManager.branch(savedLeafId);
+	return true;
 }
 
 /**
@@ -225,7 +238,7 @@ export function reopenChildSession(params: {
 export function readPersistedChildMessages(
 	sessionFile: string | undefined,
 	savedLeafId?: string | null,
-): Array<Record<string, any>> | undefined {
+): ReturnType<SessionManager["buildSessionContext"]>["messages"] | undefined {
 	if (!sessionFile) return undefined;
 	let resolvedFile = sessionFile;
 	if (!existsSync(resolvedFile)) {
@@ -238,5 +251,5 @@ export function readPersistedChildMessages(
 	}
 	const opened = SessionManager.open(resolvedFile);
 	positionAtPinnedLeaf(opened, savedLeafId);
-	return opened.buildSessionContext().messages as Array<Record<string, any>>;
+	return opened.buildSessionContext().messages;
 }

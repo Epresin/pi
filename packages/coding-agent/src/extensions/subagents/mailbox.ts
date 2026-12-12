@@ -1,13 +1,15 @@
-/**
- * Mailbox and coalesced parent notification delivery.
- */
+// One mailbox per agent. Waiting observes undelivered mail; only delivery acknowledges it.
+import { randomUUID } from "node:crypto";
+import type { AgentSessionEvent } from "../../core/agent-session.ts";
+import type { BoundaryResult, BoundaryState } from "../../core/extensions/types.ts";
+import { formatInterAgentEnvelope } from "./envelope.ts";
 
-export const IDLE_HOLD_MS = 200;
 export const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 export const MIN_WAIT_TIMEOUT_MS = 10_000;
 export const MAX_WAIT_TIMEOUT_MS = 3_600_000;
 
 export const ACTIVITY_ENTRY_TYPE = "codex-subagents:activity";
+export const MAILBOX_MESSAGE_TYPE = "codex-subagents:mailbox";
 
 export type SubagentActivityData =
 	| { kind: "completed"; taskName: string; summary?: string }
@@ -17,17 +19,44 @@ export type SubagentActivityData =
 export interface MailboxNotice {
 	key: string;
 	senderPath: string;
-	kind: "message" | "final_answer" | "error" | "interrupted";
+	kind: "message" | "task" | "final_answer" | "error";
 	envelopeText: string;
 	preview: string;
 	timestamp: number;
 }
 
-/**
- * Codex V2 `wait_agent` output shape:
- * - `message` + `timed_out` go to the model (no duplicate content previews);
- * - `status` + `senders` stay in Pi `details` for TUI rendering.
- */
+export function noticeFor(
+	senderPath: string,
+	taskName: string,
+	kind: MailboxNotice["kind"],
+	payload: string,
+): MailboxNotice {
+	const messageType = kind === "message" ? "MESSAGE" : kind === "task" ? "NEW_TASK" : "FINAL_ANSWER";
+	const preview = payload.replace(/\s+/g, " ").trim();
+	return {
+		key: randomUUID(),
+		senderPath,
+		kind,
+		preview: preview.length > 220 ? `${preview.slice(0, 217)}...` : preview,
+		envelopeText: formatInterAgentEnvelope({ messageType, taskName, sender: senderPath, payload }),
+		timestamp: Date.now(),
+	};
+}
+
+/** Validate notices crossing the persisted session boundary, not live IPC values. */
+export function isMailboxNotice(value: unknown): value is MailboxNotice {
+	if (!value || typeof value !== "object") return false;
+	const n = value as Record<string, unknown>;
+	return (
+		typeof n.key === "string" &&
+		typeof n.senderPath === "string" &&
+		typeof n.timestamp === "number" &&
+		typeof n.preview === "string" &&
+		typeof n.envelopeText === "string" &&
+		(n.kind === "task" || n.kind === "message" || n.kind === "error" || n.kind === "final_answer")
+	);
+}
+
 export interface WaitResult {
 	status: "updated" | "timeout" | "interrupted";
 	timed_out: boolean;
@@ -35,255 +64,115 @@ export interface WaitResult {
 	senders: string[];
 }
 
-export interface CombinedDelivery {
-	content: string;
-	notices: MailboxNotice[];
+export function noticeKeys(details: unknown): string[] {
+	// Only persisted custom messages with our metadata acknowledge a queued batch.
+	if (!details || typeof details !== "object" || !("notices" in details) || !Array.isArray(details.notices)) return [];
+	return details.notices.flatMap((value: unknown) =>
+		value && typeof value === "object" && "key" in value && typeof value.key === "string" ? [value.key] : [],
+	);
 }
 
-/**
- * Coalesces mailbox notices destined for `/root`:
- * - `wakeIdle: true` (e.g. FINAL_ANSWER): flushes at `turn_end` when busy, or
- *   after a short idle hold when idle (triggering a root turn).
- * - `wakeIdle: false` (e.g. QueueOnly `send_message` to `/root`): flushes at
- *   `turn_end` when busy, or stays queued while `/root` is idle until the next
- *   turn / `wait_agent` (matching Codex V2 default `QueueOnly` semantics).
- */
-export class RootOutbox {
+export class AgentMailbox {
 	private pending: MailboxNotice[] = [];
-	private hasWakeTrigger = false;
-	private timer: ReturnType<typeof setTimeout> | undefined;
-	private disposed = false;
-	private readonly deliver: (delivery: CombinedDelivery, triggerTurn: boolean) => void;
-	private readonly isRootRunning: () => boolean;
+	private readonly waiters = new Set<(reason?: string) => void>();
 
-	constructor(
-		deliver: (delivery: CombinedDelivery, triggerTurn: boolean) => void,
-		isRootRunning: () => boolean,
-	) {
-		this.deliver = deliver;
-		this.isRootRunning = isRootRunning;
+	get messages(): readonly MailboxNotice[] {
+		return this.pending;
 	}
 
-	enqueue(notice: MailboxNotice, options: { wakeIdle?: boolean } = {}): void {
-		if (this.disposed) return;
-		const wakeIdle = options.wakeIdle ?? true;
-		this.pending.push(notice);
-		if (wakeIdle) {
-			this.hasWakeTrigger = true;
-		}
-		if (!this.isRootRunning() && this.hasWakeTrigger) {
-			this.arm();
+	get wakesRoot(): boolean {
+		return this.pending.some((notice) => notice.kind === "final_answer" || notice.kind === "error");
+	}
+
+	enqueue(notice: MailboxNotice): void {
+		// Snapshots are part of the session tree and must never change after append.
+		this.pending = [...this.pending, notice];
+		for (const resolve of this.waiters) resolve();
+	}
+
+	interrupt(reason: string): void {
+		for (const resolve of this.waiters) resolve(reason);
+	}
+
+	acknowledge(keys: string[]): void {
+		const delivered = new Set(keys);
+		this.pending = this.pending.filter((notice) => !delivered.has(notice.key));
+	}
+
+	observe(event: AgentSessionEvent): void {
+		if (
+			event.type === "entry_appended" &&
+			event.entry.type === "custom_message" &&
+			event.entry.customType === MAILBOX_MESSAGE_TYPE
+		) {
+			this.acknowledge(noticeKeys(event.entry.details));
+		} else if (
+			event.type === "message_end" &&
+			event.message.role === "custom" &&
+			event.message.customType === MAILBOX_MESSAGE_TYPE
+		) {
+			this.acknowledge(noticeKeys(event.message.details));
 		}
 	}
 
-	onTurnEnd(stopReason: string | undefined): void {
-		if (stopReason !== "aborted" && stopReason !== "error") {
-			this.flush();
-		}
-	}
-
-	onAgentEnd(): void {
-		if (this.pending.length > 0 && this.hasWakeTrigger) {
-			this.arm();
-		}
-	}
-
-	hasPending(): boolean {
-		return this.pending.length > 0;
-	}
-
-	takeAll(): CombinedDelivery | undefined {
-		if (this.timer) {
-			clearTimeout(this.timer);
-			this.timer = undefined;
-		}
-		if (this.pending.length === 0) return undefined;
-		const notices = this.pending;
-		this.pending = [];
-		this.hasWakeTrigger = false;
+	message() {
 		return {
-			content: notices.map((n) => n.envelopeText).join("\n\n---\n\n"),
-			notices,
+			customType: MAILBOX_MESSAGE_TYPE,
+			content: this.pending.map((n) => n.envelopeText).join("\n\n---\n\n"),
+			display: false,
+			details: { notices: this.pending },
 		};
 	}
 
-	flush(): void {
-		const triggerTurn = this.hasWakeTrigger;
-		const combined = this.takeAll();
-		if (combined) {
-			this.deliver(combined, triggerTurn);
-		}
-	}
-
-	reset(): void {
-		this.disposed = false;
-		if (this.timer) {
-			clearTimeout(this.timer);
-			this.timer = undefined;
-		}
-		this.pending = [];
-		this.hasWakeTrigger = false;
-	}
-
-	dispose(): void {
-		this.disposed = true;
-		if (this.timer) {
-			clearTimeout(this.timer);
-			this.timer = undefined;
-		}
-		this.pending = [];
-		this.hasWakeTrigger = false;
-	}
-
-	private arm(): void {
-		this.timer ??= setTimeout(() => {
-			this.timer = undefined;
-			this.flush();
-		}, IDLE_HOLD_MS);
-	}
-}
-
-interface Waiter {
-	resolve: (result: WaitResult) => void;
-	cleanup: () => void;
-}
-
-/**
- * Per-agent mailbox update tracker used by `wait_agent`.
- */
-export class AgentMailboxHub {
-	private readonly waitersByRecipient = new Map<string, Set<Waiter>>();
-	private readonly unseenByRecipient = new Map<string, MailboxNotice[]>();
-
-	recordUpdate(recipientPath: string, notice: MailboxNotice): void {
-		const waiters = this.waitersByRecipient.get(recipientPath);
-		if (waiters && waiters.size > 0) {
-			const snapshot = [...waiters];
-			waiters.clear();
-			const result = this.buildUpdateResult([notice]);
-			for (const w of snapshot) {
-				w.cleanup();
-				w.resolve(result);
-			}
-			return;
-		}
-
-		let queue = this.unseenByRecipient.get(recipientPath);
-		if (!queue) {
-			queue = [];
-			this.unseenByRecipient.set(recipientPath, queue);
-		}
-		queue.push(notice);
-	}
-
-	interruptWaiters(recipientPath: string, reason = "Wait interrupted by new input."): void {
-		const waiters = this.waitersByRecipient.get(recipientPath);
-		if (!waiters || waiters.size === 0) return;
-		const snapshot = [...waiters];
-		waiters.clear();
-		const result: WaitResult = {
-			status: "interrupted",
-			timed_out: false,
-			message: reason,
-			senders: [],
+	/** Proposals may be replaced by later extensions. Acknowledge only the committed entry. */
+	propose(event: BoundaryState, trigger: boolean): BoundaryResult | undefined {
+		if (!this.pending.length || event.outcome !== "completed") return;
+		return {
+			entries: [...event.entries, { type: "custom_message", ...this.message() }],
+			continue: event.continue || trigger,
 		};
-		for (const w of snapshot) {
-			w.cleanup();
-			w.resolve(result);
-		}
 	}
 
-	waitForUpdate(
-		recipientPath: string,
-		timeoutMs: number,
-		signal?: AbortSignal,
-		adjustmentNote?: string,
-	): Promise<WaitResult> {
-		const unseen = this.unseenByRecipient.get(recipientPath);
-		if (unseen && unseen.length > 0) {
-			this.unseenByRecipient.delete(recipientPath);
-			return Promise.resolve(this.buildUpdateResult(unseen, adjustmentNote));
-		}
-
-		if (signal?.aborted) {
-			return Promise.resolve({
-				status: "interrupted",
-				timed_out: false,
-				message: "Wait interrupted by caller.",
-				senders: [],
-			});
-		}
-
-		return new Promise<WaitResult>((resolve) => {
-			let settled = false;
-			let waiters = this.waitersByRecipient.get(recipientPath);
-			if (!waiters) {
-				waiters = new Set();
-				this.waitersByRecipient.set(recipientPath, waiters);
-			}
-
-			const onAbort = () => {
-				if (settled) return;
-				settled = true;
-				cleanup();
-				resolve({
-					status: "interrupted",
-					timed_out: false,
-					message: "Wait interrupted by caller.",
-					senders: [],
-				});
-			};
-
-			const timer = setTimeout(() => {
-				if (settled) return;
-				settled = true;
-				cleanup();
-				const base = `No mailbox updates arrived within ${timeoutMs} ms.`;
-				resolve({
-					status: "timeout",
-					timed_out: true,
-					message: adjustmentNote ? `${adjustmentNote} ${base}` : base,
-					senders: [],
-				});
-			}, timeoutMs);
-
-			const cleanup = () => {
+	async wait(timeout: number = DEFAULT_WAIT_TIMEOUT_MS, signal?: AbortSignal): Promise<WaitResult> {
+		if (!Number.isSafeInteger(timeout) || timeout <= 0)
+			throw new Error(`Invalid timeout_ms "${timeout}": must be a positive integer.`);
+		if (timeout > MAX_WAIT_TIMEOUT_MS)
+			throw new Error(`timeout_ms (${timeout}) exceeds maximum allowed (${MAX_WAIT_TIMEOUT_MS} ms).`);
+		const ms = Math.max(timeout, MIN_WAIT_TIMEOUT_MS);
+		const prefix = timeout < ms ? `Adjusted timeout_ms from ${timeout} ms to minimum ${ms} ms. ` : "";
+		return new Promise((resolve) => {
+			const finish = (reason?: string) => {
 				clearTimeout(timer);
-				waiters?.delete(waiter);
-				signal?.removeEventListener("abort", onAbort);
+				this.waiters.delete(finish);
+				signal?.removeEventListener("abort", abort);
+				if (reason) {
+					resolve({ status: "interrupted", timed_out: false, message: prefix + reason, senders: [] });
+				} else if (!this.pending.length) {
+					resolve({
+						status: "timeout",
+						timed_out: true,
+						message: `${prefix}No mailbox updates arrived within ${ms} ms.`,
+						senders: [],
+					});
+				} else {
+					const senders = [...new Set(this.pending.map((n) => n.senderPath))];
+					const details = this.pending.map((n) => `${n.senderPath} (${n.kind})`).join(", ");
+					resolve({
+						status: "updated",
+						timed_out: false,
+						message: `${prefix}Mailbox update received from: ${details}.`,
+						senders,
+					});
+				}
 			};
-
-			const waiter: Waiter = {
-				resolve: (res) => {
-					if (settled) return;
-					settled = true;
-					resolve(adjustmentNote ? { ...res, message: `${adjustmentNote} ${res.message}` } : res);
-				},
-				cleanup,
-			};
-
-			waiters.add(waiter);
-			signal?.addEventListener("abort", onAbort, { once: true });
+			const abort = () => finish("Wait interrupted by caller.");
+			const timer = setTimeout(finish, ms);
+			if (signal?.aborted) abort();
+			else if (this.pending.length) finish();
+			else {
+				this.waiters.add(finish);
+				signal?.addEventListener("abort", abort, { once: true });
+			}
 		});
-	}
-
-	clearAll(): void {
-		for (const path of [...this.waitersByRecipient.keys()]) {
-			this.interruptWaiters(path, "Session shut down.");
-		}
-		this.waitersByRecipient.clear();
-		this.unseenByRecipient.clear();
-	}
-
-	private buildUpdateResult(notices: MailboxNotice[], adjustmentNote?: string): WaitResult {
-		const senders = [...new Set(notices.map((n) => n.senderPath))];
-		const details = notices.map((n) => `${n.senderPath} (${n.kind})`).join(", ");
-		const base = `Mailbox update received from: ${details}.`;
-		return {
-			status: "updated",
-			timed_out: false,
-			message: adjustmentNote ? `${adjustmentNote} ${base}` : base,
-			senders,
-		};
 	}
 }

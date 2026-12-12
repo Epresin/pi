@@ -2,38 +2,23 @@
  * @epi/pi-codex-subagents — Codex V2-style hierarchical subagents for Pi.
  */
 
-import type { ExtensionAPI } from "../../core/extensions/types.ts";
 import { Text } from "@earendil-works/pi-tui";
+import type { ExtensionAPI } from "../../core/extensions/types.ts";
 import { ROOT_AGENT_PATH } from "./agent-path.ts";
 import { inChildSessionContext } from "./child-context.ts";
-import { ACTIVITY_ENTRY_TYPE, type MailboxNotice, type SubagentActivityData } from "./mailbox.ts";
+import { ACTIVITY_ENTRY_TYPE, MAILBOX_MESSAGE_TYPE, type MailboxNotice, type SubagentActivityData } from "./mailbox.ts";
 import { CodexSubagentRuntime } from "./runtime.ts";
 import { openSubagentViewer } from "./subagent-viewer.ts";
 import { createCodexV2Tools } from "./tools.ts";
 import { openSubagentModelsSelector } from "./ui.ts";
 
-const MAILBOX_MESSAGE_TYPE = "codex-subagents:mailbox";
-
 export default function (pi: ExtensionAPI) {
 	// Child subagent sessions receive their own scoped Codex V2 tools via customTools.
-	if (inChildSessionContext()) {
-		return;
-	}
+	if (!inChildSessionContext()) registerSubagents(pi);
+}
 
-	const runtime = new CodexSubagentRuntime(pi, (content, notices, triggerTurn) => {
-		pi.sendMessage(
-			{
-				customType: MAILBOX_MESSAGE_TYPE,
-				content,
-				display: false,
-				details: { notices },
-			},
-			{
-				triggerTurn,
-				deliverAs: "steer",
-			},
-		);
-	});
+export function registerSubagents(pi: ExtensionAPI): CodexSubagentRuntime {
+	const runtime = new CodexSubagentRuntime(pi);
 
 	pi.registerEntryRenderer<SubagentActivityData>(ACTIVITY_ENTRY_TYPE, (entry, { expanded }, theme) => {
 		const data = entry.data;
@@ -124,56 +109,28 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_tree", async (_event, ctx) => {
-		// Isolate `/tree` branch switches: abort live agents from the old branch and reload
-		// persisted snapshots belonging strictly to the newly selected branch.
+		// The previous tree was stopped before the leaf moved. Restore only the selected branch.
 		await runtime.rebindRootContext(ctx);
 	});
 
 	pi.on("agent_start", () => {
-		runtime.setRootRunning(true);
-		runtime.mailboxHub.interruptWaiters(ROOT_AGENT_PATH, "Interrupted by new user input.");
+		runtime.delivery?.mailbox.interrupt("Interrupted by new user input.");
 	});
 
 	pi.on("turn_end", (event) => {
-		const stopReason = (event.message as { stopReason?: string } | undefined)?.stopReason;
-		runtime.rootOutbox.onTurnEnd(stopReason);
+		const mailbox = runtime.delivery?.mailbox;
+		return mailbox?.propose(event, mailbox.wakesRoot);
 	});
 
-	pi.on("agent_before_settle", async (_event, ctx) => {
-		if (!ctx.hasUI) {
-			while (!runtime.rootOutbox.hasPending() && runtime.hasRunningAgents()) {
-				await runtime.waitForAnyRunningToSettle();
-			}
-			const combined = runtime.rootOutbox.takeAll();
-			if (combined) {
-				return {
-					entries: [
-						{
-							type: "custom_message",
-							customType: MAILBOX_MESSAGE_TYPE,
-							content: combined.content,
-							display: false,
-							details: { notices: combined.notices },
-						},
-					],
-					continue: true,
-				};
-			}
-		}
+	pi.on("agent_before_settle", (event, ctx) => {
+		if (!ctx.hasUI) return runtime.delivery?.settle(event, ctx.signal);
 		return undefined;
 	});
 
-	pi.on("agent_end", () => {
-		runtime.setRootRunning(false);
-		runtime.rootOutbox.onAgentEnd();
+	pi.on("agent_settled", ({ aborted }) => {
+		if (!aborted) runtime.delivery?.arm();
 	});
 
-	pi.on("agent_settled", () => {
-		runtime.setRootRunning(false);
-		runtime.rootOutbox.onAgentEnd();
-	});
-
-	pi.on("session_shutdown", async () => {
-		await runtime.disposeAll();
-	});
+	pi.on("session_shutdown", (event) => runtime.disposeAll(event));
+	return runtime;
 }

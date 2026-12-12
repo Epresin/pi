@@ -21,7 +21,6 @@ import type { ExtensionCommandContext } from "../../core/extensions/types.ts";
 import { DynamicBorder } from "../../modes/interactive/components/dynamic-border.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { agentDepth, ROOT_AGENT_PATH } from "./agent-path.ts";
-import { readPersistedChildMessages } from "./persistence.ts";
 import type { CodexSubagentRuntime, LiveAgentNode } from "./runtime.ts";
 
 const BLINK_INTERVAL_MS = 500;
@@ -204,7 +203,9 @@ class SubagentListPanel implements Component {
 		if (data === "x") {
 			const target = this.nodes[this.selectedIndex];
 			if (target && target.status === "running") {
-				void this.runtime.interruptAgent(ROOT_AGENT_PATH, target.taskName).catch(() => {});
+				void this.runtime.interruptAgent(ROOT_AGENT_PATH, target.taskName).catch((error) => {
+					this.runtime.report(error);
+				});
 			}
 		}
 	}
@@ -227,7 +228,9 @@ class SubagentListPanel implements Component {
 				? countParts.join(this.theme.fg("dim", " · "))
 				: this.theme.fg("muted", `${this.nodes.length} agents`);
 
-		lines.push(padRightLine(` ${this.theme.bold(this.theme.fg("accent", "Subagents"))}`, `${rightHeader} `, safeWidth));
+		lines.push(
+			padRightLine(` ${this.theme.bold(this.theme.fg("accent", "Subagents"))}`, `${rightHeader} `, safeWidth),
+		);
 		lines.push("");
 
 		if (this.nodes.length === 0) {
@@ -291,10 +294,7 @@ class SubagentListPanel implements Component {
 	}
 }
 
-export async function openSubagentViewer(
-	ctx: ExtensionCommandContext,
-	runtime: CodexSubagentRuntime,
-): Promise<void> {
+export async function openSubagentViewer(ctx: ExtensionCommandContext, runtime: CodexSubagentRuntime): Promise<void> {
 	if (!ctx.hasUI) return;
 
 	let selectedTaskName: string | undefined;
@@ -321,11 +321,7 @@ export async function openSubagentViewer(
 			continue;
 		}
 
-		const messages = node.session
-			? node.session.messages
-			: node.sessionFile
-				? (readPersistedChildMessages(node.sessionFile, node.sessionLeafId) ?? [])
-				: [];
+		const messages = runtime.history(node);
 
 		await ctx.ui.previewSession({
 			label: `${node.taskName} (${formatShortModel(node.modelId)})`,
