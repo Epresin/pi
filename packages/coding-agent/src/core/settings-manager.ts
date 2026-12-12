@@ -625,15 +625,19 @@ export class SettingsManager {
 			const mergedSettings: Settings = { ...currentFileSettings };
 			for (const field of modifiedFields) {
 				const value = snapshotSettings[field];
-				if (modifiedNestedFields.has(field) && typeof value === "object" && value !== null) {
-					const nestedModified = modifiedNestedFields.get(field)!;
+				const nestedModified = modifiedNestedFields.get(field);
+				if (nestedModified) {
 					const baseNested = (currentFileSettings[field] as Record<string, unknown>) ?? {};
-					const inMemoryNested = value as Record<string, unknown>;
+					// Removing the last local override must not clear keys added by another session.
+					const inMemoryNested = value as Record<string, unknown> | undefined;
 					const mergedNested = { ...baseNested };
 					for (const nestedKey of nestedModified) {
-						mergedNested[nestedKey] = inMemoryNested[nestedKey];
+						const nestedValue = inMemoryNested?.[nestedKey];
+						if (nestedValue === undefined) delete mergedNested[nestedKey];
+						else mergedNested[nestedKey] = nestedValue;
 					}
-					(mergedSettings as Record<string, unknown>)[field] = mergedNested;
+					if (value === undefined && Object.keys(mergedNested).length === 0) delete mergedSettings[field];
+					else (mergedSettings as Record<string, unknown>)[field] = mergedNested;
 				} else {
 					(mergedSettings as Record<string, unknown>)[field] = value;
 				}
@@ -742,11 +746,12 @@ export class SettingsManager {
 		this.save();
 	}
 
-	setDefaultModelAndProvider(provider: string, modelId: string): void {
+	setDefaultModelAndProvider(provider: string, modelId: string, thinkingLevel?: ThinkingLevel): void {
 		this.globalSettings.defaultProvider = provider;
 		this.globalSettings.defaultModel = modelId;
 		this.markModified("defaultProvider");
 		this.markModified("defaultModel");
+		if (thinkingLevel !== undefined) this.updateModelThinkingLevel(provider, modelId, thinkingLevel);
 		this.save();
 	}
 
@@ -805,22 +810,26 @@ export class SettingsManager {
 		return { ...(this.settings.modelThinkingLevels ?? {}) };
 	}
 
+	private updateModelThinkingLevel(provider: string, modelId: string, level: ThinkingLevel): void {
+		const key = `${provider}/${modelId}`;
+		this.globalSettings.modelThinkingLevels ??= {};
+		this.globalSettings.modelThinkingLevels[key] = level;
+		this.markModified("modelThinkingLevels", key);
+	}
+
 	setModelThinkingLevel(provider: string, modelId: string, level: ThinkingLevel): void {
-		if (!this.globalSettings.modelThinkingLevels) {
-			this.globalSettings.modelThinkingLevels = {};
-		}
-		this.globalSettings.modelThinkingLevels[`${provider}/${modelId}`] = level;
-		this.markModified("modelThinkingLevels");
+		this.updateModelThinkingLevel(provider, modelId, level);
 		this.save();
 	}
 
 	removeModelThinkingLevel(provider: string, modelId: string): void {
 		if (!this.globalSettings.modelThinkingLevels) return;
-		delete this.globalSettings.modelThinkingLevels[`${provider}/${modelId}`];
+		const key = `${provider}/${modelId}`;
+		delete this.globalSettings.modelThinkingLevels[key];
 		if (Object.keys(this.globalSettings.modelThinkingLevels).length === 0) {
 			delete this.globalSettings.modelThinkingLevels;
 		}
-		this.markModified("modelThinkingLevels");
+		this.markModified("modelThinkingLevels", key);
 		this.save();
 	}
 

@@ -27,6 +27,25 @@ describe("SettingsManager", () => {
 	});
 
 	describe("preserves externally added settings", () => {
+		it("merges model efforts saved or cleared from independent sessions", async () => {
+			const first = SettingsManager.create(projectDir, agentDir);
+			const second = SettingsManager.create(projectDir, agentDir);
+			first.setModelThinkingLevel("p", "one", "high");
+			await first.flush();
+			second.setDefaultModelAndProvider("p", "two", "low");
+			await second.flush();
+			const saved = SettingsManager.create(projectDir, agentDir);
+			expect(saved.getDefaultModel()).toBe("two");
+			expect(saved.getDefaultProvider()).toBe("p");
+			expect(saved.getAllModelThinkingLevels()).toEqual({ "p/one": "high", "p/two": "low" });
+
+			// This is the last local override, but not the last one on disk.
+			first.removeModelThinkingLevel("p", "one");
+			await first.flush();
+			await saved.reload();
+			expect(saved.getAllModelThinkingLevels()).toEqual({ "p/two": "low" });
+		});
+
 		it("should preserve enabledModels when changing thinking level", async () => {
 			// Create initial settings file
 			const settingsPath = join(agentDir, "settings.json");

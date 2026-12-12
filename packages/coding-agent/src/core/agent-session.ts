@@ -365,6 +365,12 @@ export interface ModelMutationOptions {
 	persist?: boolean;
 }
 
+/** Options for selecting a model and, optionally, its thinking level together. */
+export interface SetModelOptions extends ModelMutationOptions {
+	/** Overrides the model's default. When persisted, only this model gets the effective level. */
+	thinkingLevel?: ThinkingLevel;
+}
+
 /** Result from cycleModel() */
 export interface ModelCycleResult {
 	model: Model<any>;
@@ -2735,23 +2741,29 @@ export class AgentSession {
 	 * Persists to global defaults only when options.persist is true.
 	 * @throws Error if no auth is configured for the model
 	 */
-	async setModel(model: Model<any>, options: ModelMutationOptions = {}): Promise<void> {
+	async setModel(model: Model<any>, options: SetModelOptions = {}): Promise<void> {
 		if (!(await this._modelRuntime.checkAuth(model.provider))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
 
 		const previousModel = this.model;
-		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
+		const thinkingLevel =
+			options.thinkingLevel === undefined
+				? this._getThinkingLevelForModelSwitch(model)
+				: clampThinkingLevel(model, options.thinkingLevel);
 		this.agent.state.model = model;
-		this.sessionManager.appendModelChange(model.provider, model.id);
+		if (options.thinkingLevel === undefined || !modelsAreEqual(previousModel, model)) {
+			this.sessionManager.appendModelChange(model.provider, model.id);
+		}
 		if (options.persist) {
-			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
+			this.settingsManager.setDefaultModelAndProvider(
+				model.provider,
+				model.id,
+				options.thinkingLevel === undefined ? undefined : thinkingLevel,
+			);
 			this._addPersistedDefaultToNonEmptyScope(model);
 		}
 
-		// Apply thinking level for the new model.
-		// Per-model thinking level overrides take priority over the global default.
-		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
 		await this._emitModelSelect(model, previousModel, "set");
@@ -2917,6 +2929,12 @@ export class AgentSession {
 	 */
 	supportsThinking(): boolean {
 		return !!this.model?.reasoning;
+	}
+
+	/** Preview the current level or the effective level after switching to another model. */
+	getThinkingLevelForModel(model: Model<string>): ThinkingLevel {
+		if (modelsAreEqual(this.model, model)) return this.thinkingLevel;
+		return clampThinkingLevel(model, this._getThinkingLevelForModelSwitch(model));
 	}
 
 	private _getThinkingLevelForModelSwitch(targetModel?: Model<any>, explicitLevel?: ThinkingLevel): ThinkingLevel {
