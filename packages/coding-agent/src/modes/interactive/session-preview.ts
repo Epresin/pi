@@ -7,25 +7,38 @@
  * continues running undisturbed in the background.
  */
 
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	type Component,
 	Container,
+	getKeybindings,
 	Key,
 	type MarkdownTheme,
 	matchesKey,
+	Spacer,
 	Text,
 	type TUI,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import type { MarkdownTransformer, SessionPreviewOptions, ToolRenderers } from "../../core/extensions/types.ts";
+import { createCompactionSummaryMessage } from "../../core/messages.ts";
+import { type SessionEntry, sessionEntryToContextMessages } from "../../core/session-manager.ts";
+import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { BashExecutionComponent } from "./components/bash-execution.ts";
+import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
+import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
+import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { classifyExploringTool, ExploringGroupComponent } from "./components/exploring-group.ts";
+import { keyText } from "./components/keybinding-hints.ts";
+import { ThemedText } from "./components/themed-text.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { theme } from "./theme/theme.ts";
+import { getMessageWindow, hiddenHistoryText } from "./transcript-window.ts";
 
 export interface SessionPreviewHost {
 	ui: TUI;
@@ -35,6 +48,8 @@ export interface SessionPreviewHost {
 	imageWidthCells: number;
 	initialToolsExpanded: boolean;
 	initialHideThinking: boolean;
+	maxMessages: number;
+	canTrim: () => boolean;
 	getToolRenderers: (toolName: string) => ToolRenderers | undefined;
 	getMarkdownTheme: () => MarkdownTheme;
 	getMarkdownTransformers: () => readonly MarkdownTransformer[];
@@ -44,6 +59,29 @@ export interface SessionPreviewView {
 	chatContainer: Container;
 	readOnlyBar: Component;
 	dispose: () => void;
+}
+
+// The public preview API accepts unknown messages. Keep only displayable transcript roles.
+function previewMessage(value: unknown): AgentMessage | undefined {
+	if (!value || typeof value !== "object") return undefined;
+	const message = value as AgentMessage;
+	switch (message.role) {
+		case "assistant":
+			return Array.isArray(message.content) ? message : undefined;
+		case "toolResult":
+			return Array.isArray(message.content)
+				? message
+				: { ...message, content: [{ type: "text", text: extractUserText(message.content) }] };
+		case "user":
+		case "bashExecution":
+		case "compactionSummary":
+		case "branchSummary":
+			return message;
+		case "custom":
+			return message.display ? message : undefined;
+		default:
+			return undefined;
+	}
 }
 
 function extractUserText(content: unknown): string {
@@ -106,11 +144,12 @@ class ReadOnlyPreviewBar implements Component {
 			this.onClose();
 			return;
 		}
-		if (matchesKey(data, Key.ctrl("o")) || data === "o") {
+		const keybindings = getKeybindings();
+		if (keybindings.matches(data, "app.tools.expand") || data === "o") {
 			this.onToggleTools();
 			return;
 		}
-		if (matchesKey(data, Key.ctrl("t")) || data === "t") {
+		if (keybindings.matches(data, "app.thinking.toggle") || data === "t") {
 			this.onToggleThinking();
 			return;
 		}
@@ -132,7 +171,7 @@ class ReadOnlyPreviewBar implements Component {
 		const interruptHint = running && this.onInterrupt ? " · x interrupt" : "";
 		const right = `${theme.fg(
 			"dim",
-			`Ctrl+O tools(${this.getToolsExpanded() ? "open" : "compact"}) · Ctrl+T thinking(${this.getHideThinking() ? "off" : "on"})${interruptHint} · Esc back`,
+			`${keyText("app.tools.expand")} tools(${this.getToolsExpanded() ? "open" : "compact"}) · ${keyText("app.thinking.toggle")} thinking(${this.getHideThinking() ? "off" : "on"})${interruptHint} · Esc back`,
 		)} `;
 
 		return [rule, padRightLine(left, right, safeWidth), rule];
@@ -149,6 +188,7 @@ export function createSessionPreviewView(
 	const toolComponentsById = new Map<string, ToolExecutionComponent>();
 	const assistantComponents: AssistantMessageComponent[] = [];
 	let streamingAssistant: AssistantMessageComponent | undefined;
+	let streamingUser: UserMessageComponent | undefined;
 	let toolsExpanded = host.initialToolsExpanded;
 	let hideThinking = host.initialHideThinking;
 
@@ -230,147 +270,252 @@ export function createSessionPreviewView(
 		return comp;
 	};
 
-	const addInitialMessage = (rawMsg: unknown): void => {
-		if (!rawMsg || typeof rawMsg !== "object") return;
-		const msg = rawMsg as Record<string, any>;
-		const mdTheme = host.getMarkdownTheme();
-		const transformers = host.getMarkdownTransformers();
-
-		if (msg.role === "user") {
-			const text = extractUserText(msg.content).trim();
-			if (text) {
-				chatContainer.addChild(new UserMessageComponent(text, mdTheme, host.outputPad, transformers));
-			}
-			return;
+	let emptyNotice: Text | undefined;
+	const appendContent = (component: Component): void => {
+		if (emptyNotice) {
+			chatContainer.removeChild(emptyNotice);
+			emptyNotice = undefined;
 		}
+		chatContainer.addChild(component);
+	};
 
-		if (msg.role === "assistant") {
-			const assistantMsg = msg as AssistantMessage;
-			const comp = new AssistantMessageComponent(
-				assistantMsg,
-				hideThinking,
-				mdTheme,
-				"Thinking...",
-				host.outputPad,
-				transformers,
-			);
-			assistantComponents.push(comp);
-			chatContainer.addChild(comp);
+	const addUser = (message: Extract<AgentMessage, { role: "user" }>): UserMessageComponent | undefined => {
+		const text = extractUserText(message.content).trim();
+		if (!text) return undefined;
+		const component = new UserMessageComponent(
+			text,
+			host.getMarkdownTheme(),
+			host.outputPad,
+			host.getMarkdownTransformers(),
+		);
+		appendContent(component);
+		return component;
+	};
 
-			if (Array.isArray(assistantMsg.content)) {
-				for (const block of assistantMsg.content) {
-					if (block.type === "toolCall") {
-						const toolComp = createToolComp(block.name, block.id, block.arguments);
-						toolComp.markExecutionStarted();
-						toolComp.setArgsComplete();
-					}
-				}
-			}
-			return;
+	const addAssistant = (message: AssistantMessage): AssistantMessageComponent => {
+		const component = new AssistantMessageComponent(
+			message,
+			hideThinking,
+			host.getMarkdownTheme(),
+			"Thinking...",
+			host.outputPad,
+			host.getMarkdownTransformers(),
+		);
+		assistantComponents.push(component);
+		appendContent(component);
+		return component;
+	};
+
+	const updateToolCalls = (message: AssistantMessage, state: "streaming" | "finished" | "restored"): void => {
+		for (const block of message.content) {
+			if (block.type !== "toolCall") continue;
+			const existing = toolComponentsById.get(block.id);
+			const component = existing ?? createToolComp(block.name, block.id, block.arguments);
+			if (existing) component.updateArgs(block.arguments);
+			if (state === "restored") component.markExecutionStarted();
+			if (state !== "streaming") component.setArgsComplete();
 		}
+	};
 
-		if (msg.role === "toolResult") {
-			const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : undefined;
-			const comp = toolCallId ? toolComponentsById.get(toolCallId) : undefined;
-			if (comp) {
-				comp.updateResult(
-					{
-						content: Array.isArray(msg.content) ? msg.content : [{ type: "text", text: extractUserText(msg.content) }],
-						details: msg.details,
-						isError: Boolean(msg.isError),
-					},
-					false,
+	const finishUnresolvedTools = (pending?: ReadonlySet<string>): void => {
+		for (const [id, component] of toolComponentsById) {
+			if (pending?.has(id)) continue;
+			component.updateResult({ content: [{ type: "text", text: "Tool did not finish" }], isError: true });
+			toolComponentsById.delete(id);
+		}
+	};
+
+	const addMessage = (message: AgentMessage): void => {
+		switch (message.role) {
+			case "user":
+				addUser(message);
+				break;
+			case "assistant":
+				addAssistant(message);
+				updateToolCalls(message, "restored");
+				break;
+			case "toolResult":
+				toolComponentsById.get(message.toolCallId)?.updateResult(message);
+				toolComponentsById.delete(message.toolCallId);
+				break;
+			case "compactionSummary":
+			case "branchSummary": {
+				const args = [host.getMarkdownTheme(), host.outputPad, host.getMarkdownTransformers()] as const;
+				const component =
+					message.role === "compactionSummary"
+						? new CompactionSummaryMessageComponent(message, ...args)
+						: new BranchSummaryMessageComponent(message, ...args);
+				component.setExpanded(toolsExpanded);
+				appendContent(new Spacer(1));
+				appendContent(component);
+				break;
+			}
+			case "custom": {
+				const component = new CustomMessageComponent(
+					message,
+					undefined,
+					host.getMarkdownTheme(),
+					host.outputPad,
+					host.getMarkdownTransformers(),
 				);
+				component.setExpanded(toolsExpanded);
+				appendContent(component);
+				break;
+			}
+			case "bashExecution": {
+				const component = new BashExecutionComponent(
+					message.command,
+					host.ui,
+					message.excludeFromContext,
+					host.outputPad,
+				);
+				if (message.output) component.appendOutput(message.output);
+				component.setComplete(
+					message.exitCode,
+					message.cancelled,
+					// The persisted message stores the flag, not the original truncation measurements.
+					message.truncated ? ({ truncated: true } as TruncationResult) : undefined,
+					message.fullOutputPath,
+					message.fullOutputError,
+				);
+				component.setExpanded(toolsExpanded);
+				appendContent(component);
+				break;
 			}
 		}
 	};
 
-	for (const msg of options.messages) {
-		addInitialMessage(msg);
-	}
+	const clearChat = (): void => {
+		for (const child of chatContainer.children) {
+			if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) child.dispose();
+		}
+		chatContainer.clear();
+		assistantComponents.length = 0;
+		toolComponentsById.clear();
+		emptyNotice = undefined;
+	};
+
+	let history = options.messages.flatMap((value) => previewMessage(value) ?? []);
+	let hiddenMessages = 0;
+	const trimHistory = (): boolean => {
+		if (history.length <= host.maxMessages) return false;
+		const window = getMessageWindow(history, host.maxMessages);
+		if (!window.hiddenMessages) return false;
+		history = [...window.messages];
+		hiddenMessages += window.hiddenMessages;
+		return true;
+	};
+	const renderHistory = (state: "live" | "settled"): void => {
+		if (hiddenMessages) {
+			const label = hiddenHistoryText(hiddenMessages);
+			appendContent(new ThemedText(() => theme.fg("dim", label), host.outputPad, 1));
+		}
+		for (const message of history) addMessage(message);
+		// Only the last persisted assistant can still have tools in flight when opening a live preview.
+		const lastAssistant =
+			state === "live" && toolComponentsById.size
+				? history.findLast((message) => message.role === "assistant")
+				: undefined;
+		const pending =
+			lastAssistant?.stopReason === "toolUse"
+				? new Set(lastAssistant.content.flatMap((block) => (block.type === "toolCall" ? [block.id] : [])))
+				: undefined;
+		finishUnresolvedTools(pending);
+	};
+	trimHistory();
+	renderHistory(options.isRunning?.() ? "live" : "settled");
 
 	if (chatContainer.children.length === 0) {
-		chatContainer.addChild(
-			new Text(
-				theme.fg("muted", options.isRunning?.() ? "Starting subagent..." : "(no messages yet)"),
-				host.outputPad,
-				1,
-			),
+		emptyNotice = new Text(
+			theme.fg("muted", options.isRunning?.() ? "Starting subagent..." : "(no messages yet)"),
+			host.outputPad,
+			1,
 		);
+		chatContainer.addChild(emptyNotice);
 	}
 
-	const unsubscribe = options.subscribe?.((event) => {
-		const mdTheme = host.getMarkdownTheme();
-		const transformers = host.getMarkdownTransformers();
+	const appendFinishedMessage = (message: AgentMessage): void => {
+		history.push(message);
+		addMessage(message);
+	};
 
+	const unsubscribe = options.subscribe?.((event) => {
 		switch (event.type) {
 			case "message_start": {
-				const msg = event.message as Record<string, any> | undefined;
-				if (!msg) break;
-				if (msg.role === "user") {
-					const text = extractUserText(msg.content).trim();
-					if (text) {
-						chatContainer.addChild(new UserMessageComponent(text, mdTheme, host.outputPad, transformers));
-					}
-				} else if (msg.role === "assistant") {
-					const comp = new AssistantMessageComponent(
-						msg as AssistantMessage,
-						hideThinking,
-						mdTheme,
-						"Thinking...",
-						host.outputPad,
-						transformers,
-					);
-					assistantComponents.push(comp);
-					chatContainer.addChild(comp);
-					streamingAssistant = comp;
+				const message = previewMessage(event.message);
+				if (message?.role === "user") streamingUser = addUser(message);
+				if (message?.role === "assistant") {
+					streamingAssistant = addAssistant(message);
+					streamingAssistant.updateContent(message, true);
+					updateToolCalls(message, "streaming");
 				}
 				host.ui.requestRender();
 				break;
 			}
 			case "message_update": {
-				const msg = event.message as AssistantMessage | undefined;
-				if (msg?.role === "assistant" && streamingAssistant) {
-					streamingAssistant.updateContent(msg, true);
-					if (Array.isArray(msg.content)) {
-						for (const block of msg.content) {
-							if (block.type === "toolCall") {
-								const existing = toolComponentsById.get(block.id);
-								if (existing) {
-									existing.updateArgs(block.arguments);
-								} else {
-									createToolComp(block.name, block.id, block.arguments);
-								}
-							}
-						}
-					}
+				const message = previewMessage(event.message);
+				if (message?.role === "assistant") {
+					streamingAssistant ??= addAssistant(message);
+					streamingAssistant.updateContent(message, true);
+					updateToolCalls(message, "streaming");
 					host.ui.requestRender();
 				}
 				break;
 			}
 			case "message_end": {
-				const msg = event.message as AssistantMessage | undefined;
-				if (msg?.role === "assistant" && streamingAssistant) {
-					streamingAssistant.updateContent(msg, false);
-					if (Array.isArray(msg.content)) {
-						for (const block of msg.content) {
-							if (block.type === "toolCall") {
-								const existing = toolComponentsById.get(block.id);
-								if (existing) {
-									existing.updateArgs(block.arguments);
-									existing.setArgsComplete();
-								} else {
-									const created = createToolComp(block.name, block.id, block.arguments);
-									created.setArgsComplete();
-								}
-							}
-						}
-					}
+				const message = previewMessage(event.message);
+				if (!message) break;
+				history.push(message);
+				if (message.role === "assistant") {
+					const component = streamingAssistant ?? addAssistant(message);
+					component.updateContent(message, false);
+					updateToolCalls(message, "finished");
 					streamingAssistant = undefined;
+				} else if (message.role === "user" && streamingUser) {
+					chatContainer.removeChild(streamingUser);
+					streamingUser = undefined;
+					addUser(message);
+				} else {
+					addMessage(message);
+				}
+				host.ui.requestRender();
+				break;
+			}
+			case "compaction_end": {
+				if (event.result) {
+					appendFinishedMessage(
+						createCompactionSummaryMessage(
+							event.result.summary,
+							event.result.tokensBefore,
+							new Date().toISOString(),
+						),
+					);
 					host.ui.requestRender();
 				}
 				break;
 			}
+			case "entry_appended": {
+				const entry = event.entry as SessionEntry | undefined;
+				if (entry?.type === "compaction" || entry?.type === "branch_summary" || entry?.type === "custom_message") {
+					for (const item of sessionEntryToContextMessages(entry)) {
+						const message = previewMessage(item);
+						if (message) appendFinishedMessage(message);
+					}
+					host.ui.requestRender();
+				}
+				break;
+			}
+			case "turn_end":
+			case "agent_settled":
+				// Trimming only at a completed turn boundary keeps live tool components and partial results intact.
+				if (history.length > host.maxMessages && host.canTrim() && trimHistory()) {
+					clearChat();
+					renderHistory("settled");
+				} else {
+					finishUnresolvedTools();
+				}
+				host.ui.requestRender();
+				break;
 			case "tool_execution_start": {
 				if (event.parentToolCallId) break;
 				let comp = toolComponentsById.get(event.toolCallId);
@@ -410,9 +555,11 @@ export function createSessionPreviewView(
 							content: event.result?.content ?? [],
 							details: event.result?.details,
 							isError: Boolean(event.isError),
+							durationMs: event.durationMs,
 						},
 						false,
 					);
+					toolComponentsById.delete(event.toolCallId);
 					host.ui.requestRender();
 				}
 				break;
@@ -428,7 +575,14 @@ export function createSessionPreviewView(
 		onToggleTools: () => {
 			toolsExpanded = !toolsExpanded;
 			for (const child of chatContainer.children) {
-				if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) {
+				if (
+					child instanceof ToolExecutionComponent ||
+					child instanceof ExploringGroupComponent ||
+					child instanceof CompactionSummaryMessageComponent ||
+					child instanceof BranchSummaryMessageComponent ||
+					child instanceof CustomMessageComponent ||
+					child instanceof BashExecutionComponent
+				) {
 					child.setExpanded(toolsExpanded);
 				}
 			}
@@ -447,11 +601,7 @@ export function createSessionPreviewView(
 
 	const dispose = () => {
 		unsubscribe?.();
-		for (const child of chatContainer.children) {
-			if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) {
-				child.dispose();
-			}
-		}
+		clearChat();
 	};
 
 	return { chatContainer, readOnlyBar, dispose };

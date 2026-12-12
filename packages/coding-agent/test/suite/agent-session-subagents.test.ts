@@ -18,6 +18,7 @@ import { inChildSessionContext } from "../../src/extensions/subagents/child-cont
 import { registerSubagents } from "../../src/extensions/subagents/index.ts";
 import { MAILBOX_MESSAGE_TYPE } from "../../src/extensions/subagents/mailbox.ts";
 import type { CodexSubagentRuntime } from "../../src/extensions/subagents/runtime.ts";
+import { assistantMsg, userMsg } from "../utilities.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 let h: Harness;
@@ -288,6 +289,37 @@ describe("child ownership and delivery", () => {
 		expect(runtime.delivery?.mailbox.messages.map((n) => n.senderPath)).toEqual([worker]);
 		expect(existsSync(join(h.tempDir, "forbidden"))).toBe(false);
 	});
+
+	it.each(["memory", "disk"] as const)(
+		"reads the uncompacted pinned child history after reload (%s)",
+		async (storage) => {
+			await setup({ storage: storage === "disk" ? storage : undefined });
+			h.setResponses([fauxAssistantMessage("first result")]);
+			const node = await spawn();
+			await node.turn?.finished;
+			const session = node.session!;
+			const manager = session.sessionManager;
+			const previous = manager.getLeafId()!;
+			const kept = manager.appendMessage(userMsg("kept context"));
+			manager.appendCompaction("older work summarized", kept, 500);
+			manager.appendMessage(assistantMsg("after compaction"));
+			session.refreshContext();
+			expect(session.messages.map(getMessageText)).not.toContain("first result");
+			const history = runtime.history(node);
+			expect(history.map(getMessageText)).toContain("first result");
+			expect(history.find((message) => message.role === "compactionSummary")?.summary).toBe("older work summarized");
+
+			// Save the child checkpoint, then append to another branch of the same child session.
+			await runtime.sendMessage(rootPath, worker, "checkpoint this branch");
+			manager.branch(previous);
+			const sibling = manager.appendMessage(userMsg("sibling content must not appear"));
+			await root.reload();
+			const restored = runtime.nodes.get(worker)!;
+			expect(restored.session).toBeUndefined();
+			expect(runtime.history(restored)).toEqual(history);
+			expect(manager.getLeafId()).toBe(sibling);
+		},
+	);
 
 	it("does not launch a turn interrupted during startup and permits later reuse", async () => {
 		const starting = Promise.withResolvers<void>();

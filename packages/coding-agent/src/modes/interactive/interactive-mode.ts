@@ -93,11 +93,11 @@ import type {
 	ExtensionContext,
 	ExtensionRunner,
 	ExtensionUIContext,
-	SessionPreviewOptions,
 	ExtensionUIDialogOptions,
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
+	SessionPreviewOptions,
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
@@ -162,6 +162,7 @@ import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
 import { playArmin3d, playPiLogo3d } from "./components/easter-egg-3d.lazy.ts";
+import { classifyExploringTool, ExploringGroupComponent } from "./components/exploring-group.ts";
 import { ExtensionEditorComponent } from "./components/extension-editor.ts";
 import { ExtensionInputComponent } from "./components/extension-input.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
@@ -194,7 +195,6 @@ import {
 } from "./components/status-indicator.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
-import { classifyExploringTool, ExploringGroupComponent } from "./components/exploring-group.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
@@ -222,6 +222,7 @@ import {
 	theme,
 } from "./theme/theme.ts";
 import { InteractiveThemeController } from "./theme/theme-controller.ts";
+import { getTranscriptWindow, hiddenHistoryText } from "./transcript-window.ts";
 import { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
 
 export { createInteractiveTui, createInteractiveTuiReference } from "./tui-renderer.ts";
@@ -579,6 +580,21 @@ function getDroppedReasoning(message: AssistantMessage): DroppedReasoning | unde
 	return undefined;
 }
 
+class TranscriptContainer extends Container {
+	override clear(): void {
+		for (const child of this.children) {
+			if (
+				child instanceof ToolExecutionComponent ||
+				child instanceof ExploringGroupComponent ||
+				child instanceof ArminComponent
+			) {
+				child.dispose();
+			}
+		}
+		super.clear();
+	}
+}
+
 export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
 	private renderer: TuiMainScreen | TuiAltScreen;
@@ -636,8 +652,11 @@ export class InteractiveMode {
 
 	// Streaming message tracking
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
-	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private streamingMessage: AssistantMessage | undefined = undefined;
+
+	// Display window on the current branch, independent of model compactions.
+	private hiddenTranscriptMessages = 0;
+	private transcriptCheckAfter = 0;
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
@@ -790,7 +809,7 @@ export class InteractiveMode {
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.loadedResourcesContainer = new Container();
-		this.chatContainer = new Container();
+		this.chatContainer = new TranscriptContainer();
 		this.documentContainer = new Container();
 		this.documentContainer.addChild(this.headerContainer);
 		this.documentContainer.addChild(this.loadedResourcesContainer);
@@ -2502,7 +2521,10 @@ export class InteractiveMode {
 	 * Extension-registered definition, falling back to the built-in one. The renderer components take
 	 * whatever this returns, so they never reach into the tool registry themselves.
 	 */
-	private getTrailingVisibleComponent(container: Container = this.chatContainer, beforeIndex = container.children.length): Component | undefined {
+	private getTrailingVisibleComponent(
+		container: Container = this.chatContainer,
+		beforeIndex = container.children.length,
+	): Component | undefined {
 		for (let i = beforeIndex - 1; i >= 0; i--) {
 			const child = container.children[i];
 			if (!child) continue;
@@ -2514,7 +2536,10 @@ export class InteractiveMode {
 		return undefined;
 	}
 
-	private shouldAddToolLeadingSpacer(container: Container = this.chatContainer, beforeIndex = container.children.length): boolean {
+	private shouldAddToolLeadingSpacer(
+		container: Container = this.chatContainer,
+		beforeIndex = container.children.length,
+	): boolean {
 		const prev = this.getTrailingVisibleComponent(container, beforeIndex);
 		if (!prev) return true;
 		return !(prev instanceof ToolExecutionComponent || prev instanceof ExploringGroupComponent);
@@ -3409,6 +3434,8 @@ export class InteractiveMode {
 					imageWidthCells: this.settingsManager.getImageWidthCells(),
 					initialToolsExpanded: this.toolOutputExpanded,
 					initialHideThinking: this.hideThinkingBlock,
+					maxMessages: this.settingsManager.getTranscriptMaxMessages(),
+					canTrim: () => this.canTrimTranscript(),
 					getToolRenderers: (toolName) => this.getRegisteredToolDefinition(toolName),
 					getMarkdownTheme: () => this.getMarkdownThemeWithSettings(),
 					getMarkdownTransformers: () => this.getMarkdownTransformers(),
@@ -3783,6 +3810,14 @@ export class InteractiveMode {
 	private subscribeToAgent(): void {
 		this.unsubscribe = this.session.subscribe(async (event) => {
 			await this.handleEvent(event);
+			// Tool results are persisted by turn_end. An idle extension message has no turn_end.
+			if (
+				event.type === "turn_end" ||
+				event.type === "agent_settled" ||
+				(event.type === "message_end" && event.message.role === "custom" && this.session.isIdle)
+			) {
+				this.trimTranscript();
+			}
 		});
 	}
 
@@ -3829,7 +3864,6 @@ export class InteractiveMode {
 				break;
 
 			case "entry_appended":
-				if (this.entriesRenderedByBoundaryCompaction.delete(event.entry.id)) break;
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
 					this.ui.requestRender();
@@ -3849,26 +3883,7 @@ export class InteractiveMode {
 					);
 					this.ui.requestRender();
 				} else if (event.entry.type === "compaction") {
-					const entries = this.sessionManager.buildContextEntries();
-					if (entries[0]?.id !== event.entry.id) break;
-					this.chatContainer.clear();
-					const branch = this.sessionManager.getBranch();
-					const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);
-					const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
-					const retainedEntries = entries.slice(1);
-					this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
-					this.addMessageToChat(
-						createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp),
-					);
-					if (event.entry.usage) {
-						this.addCompactionCostNotice({
-							type: "compaction_cost",
-							kind: "compaction",
-							usage: event.entry.usage,
-						});
-					}
-					this.renderSessionEntries(retainedEntries.filter((entry) => entriesAfterCompaction.has(entry.id)));
-					for (const entryId of entriesAfterCompaction) this.entriesRenderedByBoundaryCompaction.add(entryId);
+					this.appendCompaction(event.entry, event.entry.timestamp);
 					this.footer.invalidate();
 					this.ui.requestRender();
 				}
@@ -4103,27 +4118,7 @@ export class InteractiveMode {
 						this.showStatus("Auto-compaction cancelled");
 					}
 				} else if (event.result) {
-					const entries = this.sessionManager.buildContextEntries();
-					if (entries[0]?.type !== "compaction") {
-						throw new Error("Completed compaction is missing from the session context");
-					}
-					this.chatContainer.clear();
-					// The latest compaction is prepended for model context; append it below at its chronological position.
-					this.renderSessionEntries(entries.slice(1));
-					this.addMessageToChat(
-						createCompactionSummaryMessage(
-							event.result.summary,
-							event.result.tokensBefore,
-							new Date().toISOString(),
-						),
-					);
-					if (event.result.usage) {
-						this.addCompactionCostNotice({
-							type: "compaction_cost",
-							kind: "compaction",
-							usage: event.result.usage,
-						});
-					}
+					this.appendCompaction(event.result, new Date().toISOString());
 					this.footer.invalidate();
 				} else if (event.errorMessage) {
 					if (event.reason === "manual") {
@@ -4198,6 +4193,13 @@ export class InteractiveMode {
 				this.ui.requestRender();
 				break;
 			}
+		}
+	}
+
+	private appendCompaction(result: { summary: string; tokensBefore: number; usage?: Usage }, timestamp: string): void {
+		this.addMessageToChat(createCompactionSummaryMessage(result.summary, result.tokensBefore, timestamp));
+		if (result.usage) {
+			this.addCompactionCostNotice({ type: "compaction_cost", kind: "compaction", usage: result.usage });
 		}
 	}
 
@@ -4527,8 +4529,8 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * Render session entries to chat. Used for initial load and rebuild after compaction.
-	 * @param entries Compaction-aware session entries to render
+	 * Render the selected branch in transcript order, independently of the model context.
+	 * @param entries Session entries in the display window
 	 * @param options.updateFooter Update footer state
 	 * @param options.populateHistory Add user messages to editor history
 	 */
@@ -4648,17 +4650,58 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new ThemedText(() => theme.fg("warning", `${label}: ${reBilled}`), 1, 0));
 	}
 
+	private canTrimTranscript(): boolean {
+		return (
+			!(this.renderer instanceof TuiAltScreen) ||
+			(this.renderer.isFollowingOutput && !this.renderer.hasActiveSelection())
+		);
+	}
+
+	private trimTranscript(): void {
+		// Only walk the branch if enough entries have been appended to possibly fill the window.
+		if (
+			this.sessionManager.getEntryCount() <= this.transcriptCheckAfter ||
+			this.streamingComponent ||
+			this.pendingTools.size ||
+			this.bashComponent ||
+			this.pendingBashComponents.length ||
+			!this.canTrimTranscript()
+		) {
+			return;
+		}
+		const window = this.readTranscript(this.sessionManager.getBranch());
+		if (window.hiddenMessages <= this.hiddenTranscriptMessages) return;
+		this.chatContainer.clear();
+		this.renderTranscript(window);
+	}
+
+	private readTranscript(branch: SessionEntry[]) {
+		const limit = this.settingsManager.getTranscriptMaxMessages();
+		const window = getTranscriptWindow(branch, limit);
+		const visible = window.messageCount - window.hiddenMessages;
+		this.transcriptCheckAfter = this.sessionManager.getEntryCount() + Math.max(0, limit - visible);
+		return window;
+	}
+
+	private renderTranscript(
+		{ entries, hiddenMessages }: ReturnType<typeof getTranscriptWindow>,
+		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
+	): void {
+		this.hiddenTranscriptMessages = hiddenMessages;
+		if (hiddenMessages) {
+			this.chatContainer.addChild(
+				new ThemedText(() => theme.fg("dim", hiddenHistoryText(hiddenMessages)), this.outputPad, 1),
+			);
+		}
+		this.renderSessionEntries(entries, options);
+	}
+
 	renderInitialMessages(): void {
-		const entries = this.sessionManager.buildContextEntries();
-		this.renderSessionEntries(entries, {
-			updateFooter: true,
-			populateHistory: true,
-		});
+		const branch = this.sessionManager.getBranch();
+		this.renderTranscript(this.readTranscript(branch), { updateFooter: true, populateHistory: true });
 		this.renderProjectTrustWarningIfNeeded();
 
-		// Show compaction info if session was compacted
-		const allEntries = this.sessionManager.getEntries();
-		const compactionCount = allEntries.filter((e) => e.type === "compaction").length;
+		const compactionCount = branch.filter((e) => e.type === "compaction").length;
 		if (compactionCount > 0) {
 			const times = compactionCount === 1 ? "1 time" : `${compactionCount} times`;
 			this.showStatus(`Session compacted ${times}`);
@@ -4702,7 +4745,7 @@ export class InteractiveMode {
 
 	private rebuildChatFromMessages(): void {
 		this.chatContainer.clear();
-		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		this.renderTranscript(this.readTranscript(this.sessionManager.getBranch()));
 	}
 
 	// =========================================================================
@@ -7538,8 +7581,7 @@ export class InteractiveMode {
 
 			// Record the result in session
 			this.session.recordBashResult(command, result, { excludeFromContext });
-			this.bashComponent = undefined;
-			this.ui.requestRender();
+			this.finishBashCommand();
 			return;
 		}
 
@@ -7586,7 +7628,12 @@ export class InteractiveMode {
 			this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
 		}
 
+		this.finishBashCommand();
+	}
+
+	private finishBashCommand(): void {
 		this.bashComponent = undefined;
+		if (this.session.isIdle) this.trimTranscript();
 		this.ui.requestRender();
 	}
 

@@ -3,13 +3,14 @@ import type { AgentSession, SessionScope } from "../../core/agent-session.ts";
 import { emitSessionShutdownEvent } from "../../core/extensions/runner.ts";
 import type { ExtensionContext, SessionShutdownEvent } from "../../core/extensions/types.ts";
 import { createAgentSession } from "../../core/sdk.ts";
-import { SessionManager } from "../../core/session-manager.ts";
+import { type SessionEntry, SessionManager } from "../../core/session-manager.ts";
 import { ROOT_AGENT_PATH } from "./agent-path.ts";
 import { childConfig } from "./child-config.ts";
 import { runInChildSessionContext } from "./child-context.ts";
 import {
 	positionAtPinnedLeaf,
-	readPersistedChildMessages,
+	readPersistedChildBranch,
+	readPinnedChildBranch,
 	reopenChildSession,
 	resolveSubagentSessionDir,
 } from "./persistence.ts";
@@ -20,14 +21,12 @@ import { createCodexV2Tools } from "./tools.ts";
 // Never put in-memory history in a custom entry: exporting the root must not serialize child sessions.
 const memorySessions = new WeakMap<SessionManager, Map<string, SessionManager>>();
 
-export function readChildHistory(node: LiveAgentNode, root: SessionManager) {
+export function readChildHistory(node: LiveAgentNode, root: SessionManager): SessionEntry[] {
 	if (node.snapshot.memoryId) {
 		const manager = memorySessions.get(root)?.get(node.snapshot.memoryId);
-		if (!manager) return [];
-		positionAtPinnedLeaf(manager, node.sessionLeafId);
-		return manager.buildSessionContext().messages;
+		return manager ? readPinnedChildBranch(manager, node.sessionLeafId) : [];
 	}
-	return readPersistedChildMessages(node.sessionFile, node.sessionLeafId) ?? [];
+	return readPersistedChildBranch(node.sessionFile, node.sessionLeafId);
 }
 
 function childManager(

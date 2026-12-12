@@ -113,97 +113,83 @@ describe("InteractiveMode compaction events", () => {
 		expect(messageMeta.get(items[2])).toEqual({ id: "previous", timestamp: "2025-01-01T00:00:00Z" });
 	});
 
-	test("renders retained entries and appends the latest summary cost at the bottom", async () => {
-		const usage: Usage = {
-			input: 10,
-			output: 20,
-			cacheRead: 30,
-			cacheWrite: 40,
-			totalTokens: 100,
-			cost: { input: 0.01, output: 0.02, cacheRead: 0.03, cacheWrite: 0.065, total: 0.125 },
-		};
-		const latestCompaction: SessionEntry = {
-			type: "compaction",
-			id: "latest",
-			parentId: "previous",
-			timestamp: "2025-01-02T00:00:00Z",
-			summary: "summary",
-			firstKeptEntryId: "kept",
-			tokensBefore: 123,
-			usage,
-		};
-		const previousCompaction: SessionEntry = {
-			type: "compaction",
-			id: "previous",
-			parentId: null,
-			timestamp: "2025-01-01T00:00:00Z",
-			summary: "previous summary",
-			firstKeptEntryId: "kept",
-			tokensBefore: 100,
-			usage,
-		};
-		const fakeThis = {
-			isInitialized: true,
-			footer: { invalidate: vi.fn() },
-			programStatus: { handleEvent: vi.fn() },
-			autoCompactionEscapeHandler: undefined as (() => void) | undefined,
-			autoCompactionLoader: undefined,
-			defaultEditor: {},
-			statusContainer: { clear: vi.fn() },
-			chatContainer: { clear: vi.fn() },
-			sessionManager: { buildContextEntries: vi.fn().mockReturnValue([latestCompaction, previousCompaction]) },
-			renderSessionEntries: vi.fn(),
-			addMessageToChat: vi.fn(),
-			addCompactionCostNotice: vi.fn(),
-			showError: vi.fn(),
-			showStatus: vi.fn(),
-			clearStatusIndicator: vi.fn(),
-			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
-			settingsManager: { getShowTerminalProgress: () => false },
-			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
-		};
+	test.each(["manual", "threshold", "overflow"] as const)(
+		"appends the %s summary and cost without replacing history",
+		async (reason) => {
+			const usage: Usage = {
+				input: 10,
+				output: 20,
+				cacheRead: 30,
+				cacheWrite: 40,
+				totalTokens: 100,
+				cost: { input: 0.01, output: 0.02, cacheRead: 0.03, cacheWrite: 0.065, total: 0.125 },
+			};
+			const { appendCompaction } = InteractiveMode.prototype as unknown as {
+				appendCompaction(result: { summary: string; tokensBefore: number; usage?: Usage }, timestamp: string): void;
+			};
+			const fakeThis = {
+				isInitialized: true,
+				footer: { invalidate: vi.fn() },
+				programStatus: { handleEvent: vi.fn() },
+				autoCompactionEscapeHandler: undefined as (() => void) | undefined,
+				autoCompactionLoader: undefined,
+				defaultEditor: {},
+				statusContainer: { clear: vi.fn() },
+				chatContainer: { clear: vi.fn() },
+				appendCompaction,
+				renderSessionEntries: vi.fn(),
+				addMessageToChat: vi.fn(),
+				addCompactionCostNotice: vi.fn(),
+				showError: vi.fn(),
+				showStatus: vi.fn(),
+				clearStatusIndicator: vi.fn(),
+				flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
+				settingsManager: { getShowTerminalProgress: () => false },
+				ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
+			};
 
-		const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
-			this: typeof fakeThis,
-			event: {
-				type: "compaction_end";
-				reason: "manual" | "threshold" | "overflow";
-				result: { tokensBefore: number; summary: string; usage?: Usage } | undefined;
-				aborted: boolean;
-				willRetry: boolean;
-				errorMessage?: string;
-			},
-		) => Promise<void>;
+			const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
+				this: typeof fakeThis,
+				event: {
+					type: "compaction_end";
+					reason: "manual" | "threshold" | "overflow";
+					result: { tokensBefore: number; summary: string; usage?: Usage } | undefined;
+					aborted: boolean;
+					willRetry: boolean;
+					errorMessage?: string;
+				},
+			) => Promise<void>;
 
-		await handleEvent.call(fakeThis, {
-			type: "compaction_end",
-			reason: "manual",
-			result: {
-				tokensBefore: 123,
-				summary: "summary",
+			await handleEvent.call(fakeThis, {
+				type: "compaction_end",
+				reason,
+				result: {
+					tokensBefore: 123,
+					summary: "summary",
+					usage,
+				},
+				aborted: false,
+				willRetry: false,
+			});
+
+			expect(fakeThis.chatContainer.clear).not.toHaveBeenCalled();
+			expect(fakeThis.renderSessionEntries).not.toHaveBeenCalled();
+			expect(fakeThis.addMessageToChat).toHaveBeenCalledTimes(1);
+			expect(fakeThis.addMessageToChat).toHaveBeenCalledWith(
+				expect.objectContaining({
+					role: "compactionSummary",
+					tokensBefore: 123,
+					summary: "summary",
+				}),
+			);
+			expect(fakeThis.addCompactionCostNotice).toHaveBeenCalledWith({
+				type: "compaction_cost",
+				kind: "compaction",
 				usage,
-			},
-			aborted: false,
-			willRetry: false,
-		});
-
-		expect(fakeThis.chatContainer.clear).toHaveBeenCalledTimes(1);
-		expect(fakeThis.renderSessionEntries).toHaveBeenCalledWith([previousCompaction]);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledTimes(1);
-		expect(fakeThis.addMessageToChat).toHaveBeenCalledWith(
-			expect.objectContaining({
-				role: "compactionSummary",
-				tokensBefore: 123,
-				summary: "summary",
-			}),
-		);
-		expect(fakeThis.addCompactionCostNotice).toHaveBeenCalledWith({
-			type: "compaction_cost",
-			kind: "compaction",
-			usage,
-		});
-		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
-	});
+			});
+			expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
+		},
+	);
 
 	test("updates the working state when the same agent run resumes after compaction", async () => {
 		const fakeThis = {

@@ -17,6 +17,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
+import type { AgentSession } from "../../core/agent-session.ts";
 import type { ExtensionCommandContext } from "../../core/extensions/types.ts";
 import { DynamicBorder } from "../../modes/interactive/components/dynamic-border.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
@@ -321,13 +322,29 @@ export async function openSubagentViewer(ctx: ExtensionCommandContext, runtime: 
 			continue;
 		}
 
-		const messages = runtime.history(node);
-
 		await ctx.ui.previewSession({
 			label: `${node.taskName} (${formatShortModel(node.modelId)})`,
 			cwd: ctx.cwd,
-			messages,
-			subscribe: node.session ? (listener) => node.session!.subscribe(listener) : undefined,
+			messages: runtime.history(node),
+			subscribe: (listener) => {
+				let session: AgentSession | undefined;
+				let unsubscribeSession: (() => void) | undefined;
+				const attach = () => {
+					if (session === node.session) return;
+					unsubscribeSession?.();
+					session = node.session;
+					unsubscribeSession = session?.subscribe(listener);
+					const message = session?.state.streamingMessage;
+					if (message) listener({ type: "message_start", message });
+				};
+				// The viewer can open before the child's session finishes initialization.
+				const unsubscribeRuntime = runtime.onChange(attach);
+				attach();
+				return () => {
+					unsubscribeRuntime();
+					unsubscribeSession?.();
+				};
+			},
 			isRunning: () => runtime.nodes.get(picked)?.status === "running",
 			onInterrupt: async () => {
 				await runtime.interruptAgent(ROOT_AGENT_PATH, picked);

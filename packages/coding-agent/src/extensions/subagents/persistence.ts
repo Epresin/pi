@@ -13,7 +13,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { convertToLlm } from "../../core/messages.ts";
-import { type ReadonlySessionManager, SessionManager } from "../../core/session-manager.ts";
+import { type ReadonlySessionManager, type SessionEntry, SessionManager } from "../../core/session-manager.ts";
 import { isMailboxNotice, type MailboxNotice } from "./mailbox.ts";
 
 export const SUBAGENTS_DIR_NAME = "subagents";
@@ -232,24 +232,23 @@ export function reopenChildSession(params: {
 	return { sessionManager: cloned, cloned: true, branched };
 }
 
-/**
- * Read a persisted subagent session's messages along the pinned branch leaf without mutating disk.
- */
-export function readPersistedChildMessages(
-	sessionFile: string | undefined,
-	savedLeafId?: string | null,
-): ReturnType<SessionManager["buildSessionContext"]>["messages"] | undefined {
-	if (!sessionFile) return undefined;
+/** Read the full branch without moving the manager's current leaf. */
+export function readPinnedChildBranch(manager: ReadonlySessionManager, savedLeafId?: string | null): SessionEntry[] {
+	if (savedLeafId === null) return [];
+	if (savedLeafId !== undefined && !manager.getEntry(savedLeafId)) {
+		throw new Error(`The saved subagent branch no longer exists: ${savedLeafId}`);
+	}
+	return manager.getBranch(savedLeafId);
+}
+
+/** Read the saved child branch, including messages before compaction. */
+export function readPersistedChildBranch(sessionFile: string | undefined, savedLeafId?: string | null): SessionEntry[] {
+	if (!sessionFile) return [];
 	let resolvedFile = sessionFile;
 	if (!existsSync(resolvedFile)) {
 		const migratedCandidate = join(dirname(sessionFile), SUBAGENTS_DIR_NAME, basename(sessionFile));
-		if (existsSync(migratedCandidate)) {
-			resolvedFile = migratedCandidate;
-		} else {
-			return undefined;
-		}
+		if (!existsSync(migratedCandidate)) return [];
+		resolvedFile = migratedCandidate;
 	}
-	const opened = SessionManager.open(resolvedFile);
-	positionAtPinnedLeaf(opened, savedLeafId);
-	return opened.buildSessionContext().messages;
+	return readPinnedChildBranch(SessionManager.open(resolvedFile), savedLeafId);
 }

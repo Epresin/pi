@@ -1,9 +1,10 @@
 // Coordinate one branch's agent tree. The SDK owns sessions; the registry owns turn reservations.
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { contentText } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../../config.ts";
 import { getSessionScope, type SessionScope } from "../../core/agent-session.ts";
 import type { ExtensionAPI, ExtensionContext, SessionShutdownEvent } from "../../core/extensions/types.ts";
+import { sessionEntryToContextMessages } from "../../core/session-manager.ts";
 import {
 	agentDepth,
 	joinChildAgentPath,
@@ -164,8 +165,13 @@ export class CodexSubagentRuntime {
 		});
 	}
 
-	history(node: LiveAgentNode) {
-		return node.session?.messages ?? (this.root ? readChildHistory(node, this.root.session.sessionManager) : []);
+	history(node: LiveAgentNode): AgentMessage[] {
+		const branch = node.session
+			? node.session.sessionManager.getBranch()
+			: this.root
+				? readChildHistory(node, this.root.session.sessionManager)
+				: [];
+		return branch.flatMap(sessionEntryToContextMessages);
 	}
 
 	private persist(node: LiveAgentNode): void {

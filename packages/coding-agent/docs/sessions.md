@@ -49,6 +49,20 @@ When you leave a branch, Pi can summarize it and attach that summary to the bran
 
 For the persisted tree and entry types, see [Session Format](session-format.md).
 
+## Interactive transcript
+
+The interactive transcript shows recent messages from the active branch. Compacting the model's context does not clear the transcript. The display limit does not change what the model receives or what Pi saves on disk. Full-text search in the transcript covers only the content currently loaded.
+
+Set [`transcript.maxMessages`](settings.md#terminal-and-display) in `settings.json` to change the limit. The default is 3000 messages. For example, to keep more history on screen:
+
+```json
+{
+  "transcript": { "maxMessages": 5000 }
+}
+```
+
+When the transcript exceeds the limit, Pi removes the oldest messages from the display in batches, keeping about 80% of the limit (4000 messages in this example). The transcript can temporarily exceed the limit to keep tool calls with their results, while the agent is working, or while you are scrolled back reading earlier messages.
+
 ## Manage conversation context
 
 The model receives the active branch, not every branch in the session file. Pi combines that history with the system prompt, discovered context files, available tools, and loaded skill descriptions. [How Pi Works](how-pi-works.md#context) describes how those inputs are assembled.
