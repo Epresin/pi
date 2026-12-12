@@ -1,317 +1,97 @@
-/**
- * Built-in Codex-style single-line tool shell renderer for Pi.
- *
- * Replaces Pi's default 3-line padded colored box with a clean borderless `• <Verb> <target>`
- * line: blinking bullet while running, green on success, red + first error line on failure.
- * Expanding (`Ctrl+O` or click) delegates to the tool's native `renderCall` / `renderResult`
- * (preserving colored diffs, syntax highlighting, and full command output).
- */
+// Borderless presentation for Pi's native tool components. The tools own all content and previews.
+import { Container, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { theme } from "../theme/theme.ts";
 
-import { homedir } from "node:os";
-import { isAbsolute, relative, resolve } from "node:path";
-import { Box, type Component, Container, Text } from "@earendil-works/pi-tui";
-import type { ToolDefinition, ToolRenderers } from "../../../core/extensions/types.ts";
-import {
-	formatReadLineRange,
-	formatToolCallWithArgs,
-	getTextOutput,
-	startToolTimer,
-	toolTimerText,
-} from "../../../core/tools/render-utils.ts";
-import { highlightCode } from "../theme/theme.ts";
-
-type ToolTheme = Parameters<NonNullable<ToolDefinition["renderCall"]>>[1];
-type ToolCtx = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
-
-interface CodexShellState {
-	blinkOn?: boolean;
-	blinkTimer?: ReturnType<typeof setInterval>;
-	__baseCall?: Component;
-	__baseResult?: Component;
-}
+type ToolStatus = "pending" | "success" | "error";
 
 const BLINK_INTERVAL_MS = 500;
-const MAX_COMMAND_CHARS = 100;
-const HOME = homedir();
 
-const BUILTIN_TOOLS = new Set(["read", "bash", "powershell", "write", "edit", "grep", "find", "ls"]);
-
-export function stopCodexToolBlink(state: unknown): void {
-	const s = state as CodexShellState | undefined;
-	if (s?.blinkTimer) {
-		clearInterval(s.blinkTimer);
-		s.blinkTimer = undefined;
-	}
-}
-
-function getPendingBullet(context: ToolCtx, theme: ToolTheme): string {
-	const state = context.state as CodexShellState;
-	if (!state.blinkTimer && typeof context.invalidate === "function") {
-		state.blinkOn = true;
-		const timer = setInterval(() => {
-			state.blinkOn = !state.blinkOn;
-			context.invalidate();
-		}, BLINK_INTERVAL_MS);
-		timer.unref?.();
-		state.blinkTimer = timer;
-	}
-	return state.blinkOn !== false ? theme.fg("toolTitle", "•") : theme.fg("muted", "◦");
-}
-
-function getFinalBullet(isError: boolean, theme: ToolTheme): string {
-	return isError ? theme.fg("error", theme.bold("•")) : theme.fg("success", theme.bold("•"));
-}
-
-function asString(value: unknown): string | undefined {
-	return typeof value === "string" ? value : undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-	return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
-}
-
-function formatShortPath(rawPath: string | undefined, cwd: string): string {
-	const trimmed = rawPath?.trim();
-	if (!trimmed) return "...";
-	const abs = isAbsolute(trimmed) ? trimmed : resolve(cwd, trimmed);
-	const rel = relative(cwd, abs);
-	if (rel === "") return ".";
-	if (!rel.startsWith("..") && !isAbsolute(rel)) return rel;
-	if (HOME && (abs === HOME || abs.startsWith(`${HOME}/`))) {
-		return `~${abs.slice(HOME.length)}`;
-	}
-	return trimmed;
-}
-
-function formatReadRange(offset: unknown, limit: unknown): string {
-	const range = formatReadLineRange(offset, limit);
-	return range && limit == null ? `${range}+` : range;
-}
-
-function formatCommandSummary(raw: string | undefined): string {
-	if (!raw) return "...";
-	const collapsed = raw.replace(/\s+/g, " ").trim();
-	if (!collapsed) return "...";
-	if (collapsed.length <= MAX_COMMAND_CHARS) return collapsed;
-	return `${collapsed.slice(0, MAX_COMMAND_CHARS - 1)}…`;
-}
-
-function formatHighlightedCommand(raw: string | undefined, theme: ToolTheme): string {
-	const summary = formatCommandSummary(raw);
-	if (summary === "...") return theme.fg("muted", "...");
-	try {
-		return highlightCode(summary, "bash")[0] ?? summary;
-	} catch {
-		return theme.fg("text", summary);
-	}
-}
-
-function formatMcpOrGenericName(toolName: string): string {
-	const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
-	return match ? `${match[1]}/${match[2]}` : toolName;
-}
-
-function formatBuiltinBody(
-	toolName: string,
-	args: Record<string, unknown> | undefined,
-	phase: "pending" | "done" | "error",
-	cwd: string,
-	theme: ToolTheme,
-): string {
-	const verbStyle = (label: string) =>
-		phase === "error" ? theme.fg("error", theme.bold(label)) : theme.fg("toolTitle", theme.bold(label));
-	const pathStyle = (text: string) => theme.fg("text", text);
-	const accentStyle = (text: string) => theme.fg("accent", text);
-
-	switch (toolName) {
-		case "read": {
-			const path = formatShortPath(asString(args?.file_path) ?? asString(args?.path), cwd);
-			const range = formatReadRange(args?.offset, args?.limit);
-			const verb = phase === "pending" ? "Reading" : "Read";
-			return `${verbStyle(verb)} ${pathStyle(path)}${range ? theme.fg("muted", range) : ""}`;
-		}
-		case "bash":
-		case "powershell": {
-			const cmd = formatHighlightedCommand(asString(args?.command), theme);
-			const verb = phase === "pending" ? "Running" : phase === "error" ? "Exited" : "Ran";
-			return `${verbStyle(verb)} ${cmd}`;
-		}
-		case "write": {
-			const path = formatShortPath(asString(args?.file_path) ?? asString(args?.path), cwd);
-			const verb = phase === "pending" ? "Writing" : phase === "error" ? "Write" : "Wrote";
-			return `${verbStyle(verb)} ${pathStyle(path)}`;
-		}
-		case "edit": {
-			const path = formatShortPath(asString(args?.file_path) ?? asString(args?.path), cwd);
-			const verb = phase === "pending" ? "Editing" : phase === "error" ? "Edit" : "Edited";
-			return `${verbStyle(verb)} ${pathStyle(path)}`;
-		}
-		case "grep": {
-			const pattern = asString(args?.pattern) ?? "...";
-			const path = formatShortPath(asString(args?.path) ?? ".", cwd);
-			const verb = phase === "pending" ? "Searching" : phase === "error" ? "Search" : "Searched";
-			return `${verbStyle(verb)} ${accentStyle(`/${pattern}/`)} ${theme.fg("muted", `in ${path}`)}`;
-		}
-		case "find": {
-			const pattern = asString(args?.pattern) ?? "*";
-			const rawPath = asString(args?.path);
-			const pathSuffix = rawPath ? ` ${theme.fg("muted", `in ${formatShortPath(rawPath, cwd)}`)}` : "";
-			const verb = phase === "pending" ? "Finding" : phase === "error" ? "Find" : "Found";
-			return `${verbStyle(verb)} ${accentStyle(pattern)}${pathSuffix}`;
-		}
-		case "ls": {
-			const path = formatShortPath(asString(args?.path) ?? ".", cwd);
-			const verb = phase === "pending" ? "Listing" : phase === "error" ? "List" : "Listed";
-			return `${verbStyle(verb)} ${pathStyle(path)}`;
-		}
-		default: {
-			const label = formatMcpOrGenericName(toolName);
-			const verb = phase === "pending" ? "Calling" : phase === "error" ? "Failed" : "Called";
-			return `${verbStyle(verb)} ${accentStyle(label)}`;
-		}
-	}
-}
-
-function renderBaseCallLine(
-	baseRenderCall: NonNullable<ToolDefinition["renderCall"]>,
-	args: unknown,
-	theme: ToolTheme,
-	context: ToolCtx,
-	state: CodexShellState,
-): string | undefined {
-	try {
-		const component = baseRenderCall(args, theme, {
-			...context,
-			lastComponent: state.__baseCall,
-		});
-		state.__baseCall = component;
-		const lines = component.render(1000);
-		for (const line of lines) {
-			const trimmed = line.trim();
-			if (trimmed) return trimmed;
-		}
-	} catch {
-		// Fall back to generic label if a custom renderCall throws.
-	}
-	return undefined;
-}
-
-function formatLineBody(
-	toolName: string,
-	baseRenderCall: ToolDefinition["renderCall"] | undefined,
-	args: unknown,
-	phase: "pending" | "done" | "error",
-	theme: ToolTheme,
-	context: ToolCtx,
-	state: CodexShellState,
-): string {
-	if (BUILTIN_TOOLS.has(toolName)) {
-		return formatBuiltinBody(toolName, asRecord(args), phase, context.cwd, theme);
-	}
-	if (baseRenderCall) {
-		const line = renderBaseCallLine(baseRenderCall, args, theme, context, state);
-		if (line) return line;
-	}
-	return formatBuiltinBody(toolName, asRecord(args), phase, context.cwd, theme);
-}
-
-function wrapHorizontalPad(component: Component, outputPad: number): Component {
-	if (outputPad <= 0) return component;
-	const box = new Box(outputPad, 0);
-	box.addChild(component);
-	return box;
-}
-
-/**
- * Wrap any non-self-shell tool definition with the built-in Codex-style single-line shell.
- * Tools that explicitly opt into `renderShell: "self"` are returned untouched.
- */
-export function wrapCodexToolRenderers(toolName: string, base: ToolRenderers | undefined): ToolRenderers {
-	if (base?.renderShell === "self") {
-		return base;
-	}
-
-	const timed = toolName === "bash" || toolName === "powershell" || toolName === "codemode";
-	return {
-		renderShell: "self",
-		renderCall(args, theme, context) {
-			const state = context.state as CodexShellState;
-			if (!context.isPartial || context.expanded) stopCodexToolBlink(state);
-			// The native clock must start even if the user expands a running command later.
-			if (timed) startToolTimer(context);
-
-			if (context.expanded) {
-				if (!base?.renderCall) {
-					return new Text(
-						formatToolCallWithArgs(formatMcpOrGenericName(toolName), args, theme, true),
-						context.outputPad,
-						0,
-					);
-				}
-				const component = base.renderCall(args, theme, { ...context, lastComponent: state.__baseCall });
-				state.__baseCall = component;
-				return wrapHorizontalPad(component, context.outputPad);
-			}
-
-			if (!context.isPartial) {
-				return new Container();
-			}
-
-			const bullet = getPendingBullet(context, theme);
-			const body = formatLineBody(toolName, base?.renderCall, args, "pending", theme, context, state);
-			return new Text(`${bullet} ${body}`, context.outputPad, 0);
-		},
-		renderResult(result, options, theme, context) {
-			const state = context.state as CodexShellState;
-			if (!options.isPartial) {
-				stopCodexToolBlink(state);
-			}
-
-			if (options.expanded) {
-				if (base?.renderResult) {
-					const component = base.renderResult(result, options, theme, {
-						...context,
-						lastComponent: state.__baseResult,
-					});
-					state.__baseResult = component;
-					return wrapHorizontalPad(component, context.outputPad);
-				}
-				const output = getTextOutput(result, context.showImages);
-				return output
-					? new Text(theme.fg(context.isError ? "error" : "toolOutput", output), context.outputPad, 0)
-					: new Container();
-			}
-
-			// While streaming partial updates (e.g. bash `onUpdate`), `renderCall` already
-			// owns the single pending line; suppress `renderResult` until the final result.
-			if (options.isPartial) {
-				return new Container();
-			}
-
-			// A row collapsed before completion may still have a native elapsed-time interval.
-			if (timed) toolTimerText(context, false);
-			const bullet = getFinalBullet(context.isError, theme);
-			const body = formatLineBody(
-				toolName,
-				base?.renderCall,
-				context.args,
-				context.isError ? "error" : "done",
-				theme,
-				{ ...context, isPartial: false },
-				state,
-			);
-
-			if (context.isError) {
-				const errText = getTextOutput(result, context.showImages).trim();
-				const firstLine = errText ? errText.split(/\r?\n/)[0] : "unknown error";
-				return new Text(`${bullet} ${body} ${theme.fg("error", `— ${firstLine}`)}`, context.outputPad, 0);
-			}
-
-			const unsupportedBy = toolName === "read" ? result.details?.imageUnsupportedByModel : undefined;
-			const warning = unsupportedBy
-				? theme.fg("warning", ` [${unsupportedBy} does not support images; it saw a placeholder instead]`)
-				: "";
-			return new Text(`${bullet} ${body}${warning}`, context.outputPad, 0);
-		},
+export class CodexToolShell extends Container {
+	private readonly ui: TUI;
+	private status: ToolStatus = "pending";
+	private outputPad = 0;
+	private blinkOn = true;
+	private blinkTimer?: ReturnType<typeof setTimeout>;
+	private disposed = false;
+	private cached?: {
+		content: readonly string[];
+		pad: number;
+		marker: ToolStatus | "static";
+		lines: readonly string[];
 	};
+
+	constructor(ui: TUI) {
+		super();
+		this.ui = ui;
+	}
+
+	update(status: ToolStatus, outputPad: number): void {
+		this.status = status;
+		this.outputPad = outputPad;
+		if (status !== "pending") this.stopBlink();
+		this.cached = undefined;
+	}
+
+	private stopBlink(): void {
+		clearTimeout(this.blinkTimer);
+		this.blinkTimer = undefined;
+		this.blinkOn = true;
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		this.stopBlink();
+		this.cached = undefined;
+	}
+
+	private bullet(marker: ToolStatus | "static"): string {
+		if (marker === "static") {
+			this.stopBlink();
+			return theme.fg("toolTitle", "•");
+		}
+		if (marker !== "pending") return theme.fg(marker, theme.bold("•"));
+		// Re-arm only while the row is drawn. A group can take over rendering a live tool.
+		if (!this.blinkTimer && !this.disposed) {
+			this.blinkTimer = setTimeout(() => {
+				this.blinkTimer = undefined;
+				this.blinkOn = !this.blinkOn;
+				this.cached = undefined;
+				this.ui.requestRender();
+			}, BLINK_INTERVAL_MS);
+			this.blinkTimer.unref?.();
+		}
+		return this.blinkOn ? theme.fg("toolTitle", "•") : theme.fg("muted", "◦");
+	}
+
+	private padding(width: number): number {
+		return Math.min(this.outputPad, Math.max(0, Math.floor((width - 3) / 2)));
+	}
+
+	override render(width: number): readonly string[] {
+		if (width < 3) return super.render(width);
+		const pad = this.padding(width);
+		const content = super.render(width - 2 * pad - 2);
+		if (content.length === 0) return content;
+		// Changing a header in regular terminal scrollback would force a full transcript redraw.
+		const marker =
+			this.ui.mode === "regular" && content.length >= this.ui.terminal.rows && this.status !== "error"
+				? "static"
+				: this.status;
+		const cached = this.cached;
+		if (cached?.content === content && cached.pad === pad && cached.marker === marker) return cached.lines;
+		const prefix = `${" ".repeat(pad)}${this.bullet(marker)} `;
+		const indent = " ".repeat(pad + 2);
+		const lines = content.map((line, index) => (index === 0 ? prefix : indent) + line);
+		this.cached = { content, pad, marker, lines };
+		return lines;
+	}
+
+	override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
+		if (event.width < 3) return super.handleMouse(event);
+		const pad = this.padding(event.width);
+		const x = event.x - pad - 2;
+		const width = event.width - 2 * pad - 2;
+		if (x < 0 || x >= width) return undefined;
+		return super.handleMouse({ ...event, x, width });
+	}
 }

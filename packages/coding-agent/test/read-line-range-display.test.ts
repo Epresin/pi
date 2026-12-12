@@ -132,7 +132,7 @@ describe("read line range display", () => {
 			{ requestRender() {} } as TUI,
 			tempDir,
 		);
-		expect(stripVTControlCharacters(tool.render(120).join("\n")).trim()).toBe("• Reading notes.txt:25-37");
+		expect(stripVTControlCharacters(tool.render(120).join("\n")).trim()).toBe("• read notes.txt:25-37");
 		tool.setExpanded(true);
 		expect(stripVTControlCharacters(tool.render(120).join("\n"))).toContain("read notes.txt:25-37");
 

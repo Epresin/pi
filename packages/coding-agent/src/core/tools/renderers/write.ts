@@ -14,8 +14,10 @@ import {
 	highlightCode,
 	type Theme,
 } from "../../../modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../../../utils/ansi.ts";
 import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
-import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
+import { normalizeDisplayText, replaceTabs, str } from "../render-utils.ts";
+import { formatFileCall } from "./call-label.ts";
 
 type WriteHighlightCache = {
 	rawPath: string | null;
@@ -100,7 +102,8 @@ function updateWriteHighlightCacheIncremental(
 }
 function trimTrailingEmptyLines(lines: readonly string[]): string[] {
 	let end = lines.length;
-	while (end > 0 && lines[end - 1] === "") {
+	// Highlighting can leave color escapes on the otherwise empty line after a final newline.
+	while (end > 0 && stripAnsi(lines[end - 1]!) === "") {
 		end--;
 	}
 	return lines.slice(0, end);
@@ -115,8 +118,7 @@ function formatWriteCall(
 ): string {
 	const rawPath = str(args?.file_path ?? args?.path);
 	const fileContent = str(args?.content);
-	const pathDisplay = renderToolPath(rawPath, theme, cwd);
-	let text = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
+	let text = formatFileCall("write", args, theme, cwd);
 
 	if (fileContent === null) {
 		text += `\n\n${theme.fg("error", "[invalid content arg - expected string]")}`;

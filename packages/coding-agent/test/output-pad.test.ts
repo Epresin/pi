@@ -49,7 +49,7 @@ const components: Array<{ name: string; create: (outputPad: number) => OutputPad
 	{ name: "tool execution", create: (outputPad) => createTool(tool, outputPad) },
 	{ name: "tool execution without a definition", create: (outputPad) => createTool(undefined, outputPad) },
 	{
-		name: "self-rendered edit result",
+		name: "edit result",
 		create: (outputPad) => {
 			const component = new ToolExecutionComponent(
 				"edit",
@@ -87,7 +87,10 @@ describe("outputPad", () => {
 	test.each(components)("$name renders at outputPad 0 and 1", ({ create }) => {
 		const component = create(0);
 		const lines = renderLines(component);
-		expect(lines.filter((line) => line.startsWith(" "))).toEqual([]);
+		// Tool content aligns under the first line, after the two-column status marker.
+		const indent = lines[0].startsWith("• ") ? "  " : "";
+		expect(lines[0]).not.toMatch(/^ /);
+		for (const line of lines.slice(1)) expect(line).toBe(indent + line.trimStart());
 		component.setOutputPad(1);
 		expect(renderLines(component)).toEqual(lines.map((line) => ` ${line}`));
 	});

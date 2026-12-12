@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { Container, type Terminal, Text, type TUI, TuiMainScreen } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createEditToolDefinition } from "../src/core/tools/edit.ts";
@@ -37,6 +38,12 @@ class FakeTerminal implements Terminal {
 
 async function waitForRender(): Promise<void> {
 	await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function renderEdit(component: ToolExecutionComponent): string {
+	const rendered = component.render(80).join("\n");
+	expect(rendered).not.toContain("\x1b[48;");
+	return stripVTControlCharacters(rendered);
 }
 
 async function waitForRenderedText(
@@ -121,11 +128,11 @@ describe("edit tool TUI rendering", () => {
 		await waitForRender();
 
 		const callOnlyRender = await waitForRenderedText(
-			() => component.render(80).join("\n"),
+			() => renderEdit(component),
 			"line 50 changed",
 			() => tui.requestRender(true),
 		);
-		expect(callOnlyRender).toContain("edit");
+		expect(callOnlyRender).toContain("• edit ");
 		expect(callOnlyRender).toContain("line 950 changed");
 
 		const redrawsBeforeResult = tui.fullRedraws;
@@ -144,13 +151,13 @@ describe("edit tool TUI rendering", () => {
 		expect(tui.fullRedraws).toBe(redrawsBeforeResult);
 		expect(terminal.fullClearCount).toBe(clearsBeforeResult);
 
-		const settledRender = component.render(80).join("\n");
-		expect(settledRender).toContain("line 50 changed");
+		const settledRender = renderEdit(component);
+		expect(settledRender.match(/line 50 changed/g)).toHaveLength(1);
 		expect(settledRender).toContain("line 950 changed");
 		expect(settledRender).not.toContain("Successfully replaced");
 	});
 
-	it("reconstructs the boxed preview from a settled result without argsComplete", async () => {
+	it("reconstructs the diff in the default shell from a settled result without argsComplete", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "pi-edit-replay-"));
 		tempDirs.push(dir);
 		const filePath = join(dir, "replay-edit.txt");
@@ -174,7 +181,7 @@ describe("edit tool TUI rendering", () => {
 			"edit",
 			"tool-call-replay",
 			{ path: filePath, edits },
-			{},
+			{ leadingSpacer: false, outputPad: 0 },
 			createEditToolDefinition(process.cwd()),
 			tui,
 			process.cwd(),
@@ -194,8 +201,10 @@ describe("edit tool TUI rendering", () => {
 		await waitForRender();
 		await waitForRender();
 
-		const rendered = component.render(80).join("\n");
-		expect(rendered).toContain("line 50 changed");
+		const rendered = renderEdit(component);
+		expect(rendered).toMatch(/^• edit /);
+		expect(rendered).toContain("\n  +");
+		expect(rendered.match(/line 50 changed/g)).toHaveLength(1);
 		expect(rendered).toContain("line 150 changed");
 	});
 
@@ -226,7 +235,7 @@ describe("edit tool TUI rendering", () => {
 		await waitForRender();
 
 		const rendered = await waitForRenderedText(
-			() => component.render(80).join("\n"),
+			() => renderEdit(component),
 			"Could not find",
 			() => tui.requestRender(true),
 		);
