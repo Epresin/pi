@@ -48,6 +48,7 @@ export type {
 	Settings,
 	TerminalSettings,
 	ThinkingBudgetsSettings,
+	TranscriptSettings,
 	TransportSetting,
 	TuiMode,
 	WarningSettings,
@@ -1025,9 +1026,7 @@ export class SettingsManager {
 
 	getDefaultProjectTrust(): DefaultProjectTrust {
 		const value = this.globalSettings.defaultProjectTrust;
-		return value === "always" || value === "never" || value === "ask"
-			? value
-			: SETTINGS_DEFAULTS.defaultProjectTrust;
+		return value === "always" || value === "never" || value === "ask" ? value : SETTINGS_DEFAULTS.defaultProjectTrust;
 	}
 
 	setDefaultProjectTrust(defaultProjectTrust: DefaultProjectTrust): void {
@@ -1414,6 +1413,14 @@ export class SettingsManager {
 		this.globalSettings.outputPad = padding;
 		this.markModified("outputPad");
 		this.save();
+	}
+
+	/** Soft limit on messages displayed in the interactive transcript, independent of model context. */
+	getTranscriptMaxMessages(): number {
+		const limit = this.settings.transcript?.maxMessages;
+		return limit !== undefined && Number.isSafeInteger(limit) && limit > 0
+			? limit
+			: SETTINGS_DEFAULTS.transcript.maxMessages;
 	}
 
 	getAutocompleteMaxVisible(): number {

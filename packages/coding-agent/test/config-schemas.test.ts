@@ -347,6 +347,19 @@ describe("generated configuration schemas", () => {
 		).toBe(true);
 	});
 
+	it("allows only positive safe integers for the transcript message limit", () => {
+		const schema = JSON.parse(renderConfigSchemas().get("schemas/settings.schema.json") ?? "");
+		expect(schema.properties.transcript.properties.maxMessages.default).toBe(3000);
+		const validator = Compile(schema);
+		expect(validator.Check({ transcript: {} })).toBe(true);
+		for (const maxMessages of [1, Number.MAX_SAFE_INTEGER]) {
+			expect(validator.Check({ transcript: { maxMessages } })).toBe(true);
+		}
+		for (const maxMessages of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "5000", null, true]) {
+			expect(validator.Check({ transcript: { maxMessages } }), String(maxMessages)).toBe(false);
+		}
+	});
+
 	it("describes legacy settings migrations accurately", () => {
 		const schema = JSON.parse(renderConfigSchemas().get("schemas/settings.schema.json") ?? "") as {
 			properties: {

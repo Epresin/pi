@@ -640,6 +640,29 @@ describe("SettingsManager", () => {
 		});
 	});
 
+	describe("transcript.maxMessages", () => {
+		it("defaults to 3000 and falls back to it for invalid limits", () => {
+			expect(SettingsManager.create(projectDir, agentDir).getTranscriptMaxMessages()).toBe(3000);
+			for (const maxMessages of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "5000", null, true]) {
+				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ transcript: { maxMessages } }));
+				const manager = SettingsManager.create(projectDir, agentDir);
+				expect(manager.getTranscriptMaxMessages(), String(maxMessages)).toBe(3000);
+			}
+		});
+
+		it("accepts positive safe integers and lets a trusted project override the global limit", () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ transcript: { maxMessages: 1 } }));
+			writeFileSync(
+				join(projectDir, ".pi", "settings.json"),
+				JSON.stringify({ transcript: { maxMessages: Number.MAX_SAFE_INTEGER } }),
+			);
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: false });
+			expect(manager.getTranscriptMaxMessages()).toBe(1);
+			manager.setProjectTrusted(true);
+			expect(manager.getTranscriptMaxMessages()).toBe(Number.MAX_SAFE_INTEGER);
+		});
+	});
+
 	describe("markdown.mermaid", () => {
 		it("defaults to streaming and persists rendering modes", async () => {
 			const manager = SettingsManager.create(projectDir, agentDir);
