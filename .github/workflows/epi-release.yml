@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v1.9.0-epr.1)'
+        description: 'Release tag to publish (e.g. v1.9.0-epr.2)'
         required: true
         type: string
 
@@ -80,10 +80,13 @@ jobs:
           cp -r packages/coding-agent/dist/core/export-html "${PKG_DIR}/dist/core/export-html"
 
           cp -rL node_modules/jiti "${PKG_DIR}/node_modules/jiti"
+          cp -rL node_modules/quickjs-wasi "${PKG_DIR}/node_modules/quickjs-wasi"
           cp -rL node_modules/@silvia-odwyer/photon-node "${PKG_DIR}/node_modules/@silvia-odwyer/photon-node"
           chmod +x "${PKG_DIR}/dist/bundle/cli.js"
 
           # Smoke test the packaged self-contained archive outside the repo
+          # --version doesn't load the Codemode VM. Resolve and compile it from the staged package.
+          (cd "${PKG_DIR}" && node -e 'new WebAssembly.Module(require("node:fs").readFileSync(require.resolve("quickjs-wasi/quickjs.wasm")))')
           SMOKE_VERSION="$(node "${PKG_DIR}/dist/bundle/cli.js" --version)"
           if [ "${SMOKE_VERSION}" != "${VERSION}" ]; then
             echo "Smoke test returned '${SMOKE_VERSION}', expected '${VERSION}'" >&2

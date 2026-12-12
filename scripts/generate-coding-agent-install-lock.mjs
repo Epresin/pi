@@ -374,9 +374,11 @@ function generateInstallLock() {
 	}
 
 	const lockPackages = rootLock.packages;
-	const codingAgentPackage = readJson(join(codingAgentDir, "package.json"));
-	const installerPackageJson = createInstallerPackageJson(codingAgentPackage);
 	const internalWorkspaces = getInternalWorkspaces(lockPackages);
+	const codingAgentPackage = internalWorkspaces.get("@earendil-works/pi-coding-agent").packageJson;
+	// EPI builds ship on GitHub only. The npm installer targets the matching upstream release.
+	codingAgentPackage.version = codingAgentPackage.version.replace(/-epr\.\d+$/, "");
+	const installerPackageJson = createInstallerPackageJson(codingAgentPackage);
 	const installLockPackages = {
 		"": createRootLockEntry(installerPackageJson),
 	};
