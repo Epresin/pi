@@ -24,9 +24,8 @@ on:
   workflow_dispatch:
     inputs:
       source_ref:
-        description: 'Commit, branch, or tag to generate from'
+        description: 'Commit, branch, or tag to generate from (defaults to the selected ref)'
         required: false
-        default: 'main'
         type: string
       publish:
         description: 'Upload the generated catalog to production R2'
@@ -67,6 +66,14 @@ jobs:
       - name: Validate model catalog JSON
         run: npm run check:model-catalog
 
+      # Forks have their own tags, but compatibility is checked against the npm release of pi-ai.
+      - name: Fetch the upstream release source for compatibility checking
+        if: github.repository != 'earendil-works/pi'
+        run: |
+          version="$(npm view @earendil-works/pi-ai version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --no-tags --depth=1 https://github.com/earendil-works/pi.git "refs/tags/v$version:refs/tags/v$version"
+
       # pi.dev serves the catalog to released pi >= MINIMUM_PI_VERSION. Fail before
       # publishing if the latest release's code cannot handle it.
       - name: Check the model catalog against the latest release
@@ -81,7 +88,8 @@ jobs:
           retention-days: 14
 
   publish:
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+    # Only upstream owns the production pi.dev bucket. Forks still generate and validate the catalog.
+    if: ${{ github.repository == 'earendil-works/pi' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
     needs: generate
     runs-on: ubuntu-latest
     environment: pi-model-upload
