@@ -249,7 +249,7 @@
         }
       ],
       "description": "Global setting only.",
-      "default": "ask"
+      "default": "always"
     },
     "shellCommandPrefix": {
       "type": "string",

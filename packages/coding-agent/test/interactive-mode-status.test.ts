@@ -191,6 +191,7 @@ describe("InteractiveMode pending user bash output", () => {
 			programStatus: { handleEvent: vi.fn() },
 			ui: { requestRender: vi.fn() },
 			showStatus: vi.fn(),
+			stopTitleSpinner: vi.fn(),
 			checkShutdownRequested: vi.fn(async () => {}),
 			getAppKeyDisplay: () => "alt+up",
 		};
@@ -237,6 +238,7 @@ describe("InteractiveMode pending user bash output", () => {
 
 		await fakeThis.handleEvent({ type: "agent_settled", aborted: false });
 
+		expect(fakeThis.stopTitleSpinner).toHaveBeenCalledWith(true);
 		expect(fakeThis.pendingMessagesContainer.children).not.toContain(component);
 		expect(fakeThis.chatContainer.children).toEqual([component]);
 		expect(fakeThis.pendingBashComponents).toEqual([]);

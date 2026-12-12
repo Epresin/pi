@@ -352,21 +352,22 @@ describe("SettingsManager", () => {
 			expect(JSON.parse(readFileSync(projectSettingsPath, "utf-8"))).toEqual({ packages: ["npm:existing"] });
 		});
 
-		it("should read default project trust from global settings only", () => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultProjectTrust: "never" }));
+		it.each([
+			["always", "never"],
+			["ask", "always"],
+			["never", "always"],
+		])("should use global project trust %s and ignore the project's %s", (globalTrust, projectTrust) => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: globalTrust }));
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultProjectTrust: projectTrust }));
 
-			const manager = SettingsManager.create(projectDir, agentDir);
-
-			expect(manager.getDefaultProjectTrust()).toBe("always");
+			expect(SettingsManager.create(projectDir, agentDir).getDefaultProjectTrust()).toBe(globalTrust);
 		});
 
-		it("should default invalid project trust settings to ask", () => {
+		it("should default missing or invalid project trust settings to always", () => {
+			expect(SettingsManager.create(projectDir, agentDir).getDefaultProjectTrust()).toBe("always");
+
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "sometimes" }));
-
-			const manager = SettingsManager.create(projectDir, agentDir);
-
-			expect(manager.getDefaultProjectTrust()).toBe("ask");
+			expect(SettingsManager.create(projectDir, agentDir).getDefaultProjectTrust()).toBe("always");
 		});
 	});
 

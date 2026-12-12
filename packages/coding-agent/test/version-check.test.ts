@@ -17,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	if (originalSkipVersionCheck === undefined) {
 		delete process.env.PI_SKIP_VERSION_CHECK;
 	} else {
@@ -55,6 +56,30 @@ describe("version checks", () => {
 					accept: "application/json",
 				}),
 			}),
+		);
+	});
+
+	it("resolves EPI updates from the matching GitHub release archive and checksums", async () => {
+		vi.stubEnv("PI_EPI_REPO", undefined);
+		const fetchMock = vi.fn(async () =>
+			Response.json({
+				tag_name: "v1.9.0-epr.10",
+				assets: [
+					{ name: "epi-v1.9.0-epr.9.tar.gz", browser_download_url: "https://example.com/old" },
+					{ name: "epi-v1.9.0-epr.10.tar.gz", browser_download_url: "https://example.com/archive" },
+					{ name: "SHA256SUMS.txt", browser_download_url: "https://example.com/sums" },
+				],
+			}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		await expect(getLatestPiRelease("1.9.0-epr.9")).resolves.toEqual({
+			version: "1.9.0-epr.10",
+			archiveUrl: "https://example.com/archive",
+			sha256Url: "https://example.com/sums",
+		});
+		expect(fetchMock).toHaveBeenCalledWith(
+			"https://api.github.com/repos/Epresin/pi/releases/latest",
+			expect.anything(),
 		);
 	});
 

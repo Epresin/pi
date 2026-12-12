@@ -3,10 +3,12 @@ import * as codemode from "@earendil-works/pi-codemode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeCodemode } from "../src/extensions/codemode/execute.ts";
 
+const defaultWorkers = 3;
 const terminate = Worker.prototype.terminate;
 const terminations = new Map<Worker, (code: number) => void>();
 
 beforeEach(() => {
+	vi.stubEnv("PI_CODEMODE_MAX_WORKERS", undefined);
 	vi.spyOn(Worker.prototype, "terminate").mockImplementation(function (this: Worker) {
 		this.ref();
 		return new Promise<number>((resolve) => {
@@ -42,7 +44,7 @@ describe("codemode worker admission", () => {
 	// #10748: fresh sandboxes must share capacity and retain it until actual worker exit.
 	it.each(["timeout", "abort", "success"] as const)("bounds surviving workers after %s", async (how) => {
 		const once = vi.spyOn(Worker.prototype, "once");
-		for (let i = 0; i < 2; i++) {
+		for (let i = 0; i < defaultWorkers; i++) {
 			const controller = new AbortController();
 			const exitListenersBefore = once.mock.calls.filter(([event]) => event === "exit").length;
 			const pending = run(
@@ -98,14 +100,14 @@ describe("codemode worker admission", () => {
 		});
 
 		expect(waitingSettled).toBe(false);
-		expect(terminations.size).toBe(2);
+		expect(terminations.size).toBe(defaultWorkers);
 
 		// Releasing one actual worker, not its result, admits exactly the waiting script.
 		await releaseOne();
 		const admitted = await waiting;
 		expect(admitted.isError).toBeUndefined();
 		expect(admitted.content).toContainEqual({ type: "text", text: "3" });
-		expect(terminations.size).toBe(2);
+		expect(terminations.size).toBe(defaultWorkers);
 	});
 
 	// #10748: timed-out launches resuming after WASM loading must not start workers.
@@ -128,8 +130,9 @@ describe("codemode worker admission", () => {
 		}
 	});
 
-	// #10748, #11184: a concurrent burst runs two workers at a time and queues the rest.
+	// #10748, #11184: a concurrent burst runs up to the configured limit and queues the rest.
 	it("queues a concurrent burst behind two workers", async () => {
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
 		const results: Awaited<ReturnType<typeof run>>[] = [];
 		const pending = Array.from({ length: 6 }, () => run("return 1").then((result) => results.push(result)));
 		for (let released = 0; released < 4; released++) {
@@ -148,13 +151,13 @@ describe("codemode worker admission", () => {
 
 	// #11184: in-process hosts with many sessions can raise the limit.
 	it("reads the limit from PI_CODEMODE_MAX_WORKERS", async () => {
-		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "3");
+		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "4");
 		const results: Awaited<ReturnType<typeof run>>[] = [];
-		const pending = Array.from({ length: 4 }, () => run("return 1").then((result) => results.push(result)));
-		await vi.waitFor(() => expect(results).toHaveLength(3));
+		const pending = Array.from({ length: 5 }, () => run("return 1").then((result) => results.push(result)));
+		await vi.waitFor(() => expect(results).toHaveLength(4));
 		await sleep(50);
-		expect(results).toHaveLength(3);
-		expect(terminations.size).toBe(3);
+		expect(results).toHaveLength(4);
+		expect(terminations.size).toBe(4);
 		await releaseOne();
 		await Promise.all(pending);
 		expect(results.every((result) => result.isError === undefined)).toBe(true);
@@ -163,10 +166,12 @@ describe("codemode worker admission", () => {
 	it("ignores an invalid PI_CODEMODE_MAX_WORKERS", async () => {
 		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "0");
 		const results: Awaited<ReturnType<typeof run>>[] = [];
-		const pending = Array.from({ length: 3 }, () => run("return 1").then((result) => results.push(result)));
-		await vi.waitFor(() => expect(results).toHaveLength(2));
+		const pending = Array.from({ length: defaultWorkers + 1 }, () =>
+			run("return 1").then((result) => results.push(result)),
+		);
+		await vi.waitFor(() => expect(results).toHaveLength(defaultWorkers));
 		await sleep(50);
-		expect(results).toHaveLength(2);
+		expect(results).toHaveLength(defaultWorkers);
 		await releaseOne();
 		await Promise.all(pending);
 	});
