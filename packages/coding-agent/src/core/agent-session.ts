@@ -265,6 +265,7 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 
 export interface AgentSessionConfig {
 	agent: Agent;
+	agentDir?: string;
 	sessionManager: SessionManager;
 	settingsManager: SettingsManager;
 	cwd: string;
@@ -311,6 +312,25 @@ export interface AgentSessionConfig {
 	extensionRunnerRef?: { current?: ExtensionRunner };
 	/** Session start event metadata emitted when extensions bind to this runtime. */
 	sessionStartEvent?: SessionStartEvent;
+}
+
+/** Internal session services for built-in extensions. The key changes on every runner replacement. */
+export interface SessionScope {
+	session: AgentSession;
+	agentDir?: string;
+	allowedToolNames?: string[];
+	excludedToolNames?: string[];
+	customTools?: ToolDefinition[];
+	beforeBranchChange?: () => Promise<void>;
+}
+
+const sessionScopes = new WeakMap<ModelRegistry, SessionScope>();
+
+/** Resolve the host of the current extension runner without exposing its internals through ctx. */
+export function getSessionScope(registry: ModelRegistry): SessionScope {
+	const scope = sessionScopes.get(registry);
+	if (!scope) throw new Error("The extension is not bound to an active session");
+	return scope;
 }
 
 export interface ExtensionBindings {
@@ -483,8 +503,8 @@ export class AgentSession {
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
 	private _lastAssistantMessage: AssistantMessage | undefined;
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
-	private _isBeforeSettle = false;
-	private _abortDuringBeforeSettle = false;
+	private _settleController?: AbortController;
+	private readonly _scope: SessionScope;
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
 
@@ -542,6 +562,13 @@ export class AgentSession {
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
 
 	constructor(config: AgentSessionConfig) {
+		this._scope = {
+			session: this,
+			agentDir: config.agentDir,
+			allowedToolNames: config.allowedToolNames,
+			excludedToolNames: config.excludedToolNames,
+			customTools: config.customTools,
+		};
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
 		this.settingsManager = config.settingsManager;
@@ -1501,6 +1528,7 @@ export class AgentSession {
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
+		this._settleController?.abort();
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -1511,6 +1539,7 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
+		sessionScopes.delete(this._extensionRunner.getModelRegistry());
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
@@ -2124,8 +2153,9 @@ export class AgentSession {
 
 	private async _runBeforeSettleBoundary(): Promise<boolean> {
 		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return this.agent.hasQueuedMessages();
-		this._isBeforeSettle = true;
-		this._abortDuringBeforeSettle = false;
+		// The low-level agent has already released its signal, but a boundary may still wait on work.
+		const controller = new AbortController();
+		this._settleController = controller;
 		try {
 			const result = await this._extensionRunner.emitBoundary(
 				{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
@@ -2134,7 +2164,7 @@ export class AgentSession {
 			this._commitBoundaryDrafts(result.entries);
 			this._flushPendingCustomMessages();
 			const finalContext = this._buildBoundaryContext([], "agent_before_settle");
-			if (this._abortDuringBeforeSettle) return false;
+			if (controller.signal.aborted) return false;
 			const shouldContinue = result.continue || this.agent.hasQueuedMessages();
 			if (shouldContinue && !finalContext.canContinue) {
 				if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
@@ -2142,7 +2172,7 @@ export class AgentSession {
 			}
 			return shouldContinue;
 		} finally {
-			this._isBeforeSettle = false;
+			this._settleController = undefined;
 		}
 	}
 
@@ -2669,7 +2699,7 @@ export class AgentSession {
 		this.abortRetry();
 		this.abortCompaction();
 		this.abortBranchSummary();
-		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
+		this._settleController?.abort();
 		this.agent.abort();
 		await this.waitForIdle();
 	}
@@ -3662,7 +3692,7 @@ export class AgentSession {
 				getScopedModels: () => this._scopedModels,
 				isIdle: () => this.isIdle,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
-				getSignal: () => this.agent.signal,
+				getSignal: () => this._settleController?.signal ?? this.agent.signal,
 				abort: () => {
 					if (this._extensionAbortHandler) {
 						this._extensionAbortHandler();
@@ -3858,12 +3888,14 @@ export class AgentSession {
 			}
 		}
 
+		const registry = new ModelRegistry(this._modelRuntime);
+		sessionScopes.set(registry, this._scope);
 		this._extensionRunner = new ExtensionRunner(
 			extensionsResult.extensions,
 			extensionsResult.runtime,
 			this._cwd,
 			this.sessionManager,
-			new ModelRegistry(this._modelRuntime),
+			registry,
 		);
 		if (this._extensionRunnerRef) {
 			this._extensionRunnerRef.current = this._extensionRunner;
@@ -3892,6 +3924,7 @@ export class AgentSession {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
+		sessionScopes.delete(oldRunner.getModelRegistry());
 		oldRunner.invalidate();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
@@ -4315,6 +4348,10 @@ export class AgentSession {
 				summaryDetails = extensionSummary.details;
 				summaryUsage = extensionSummary.usage;
 			}
+
+			// Only a committed navigation stops branch-local producers. Their final snapshots
+			// must still append to the old leaf, never to the newly selected branch.
+			if (this._scope.beforeBranchChange) await this._scope.beforeBranchChange();
 
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch

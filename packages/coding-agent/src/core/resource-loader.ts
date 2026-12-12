@@ -181,6 +181,8 @@ function omitReplacedExtensions(
 }
 
 export interface ResourceLoader {
+	/** Recreate discovery in a child without reusing the parent's mutable extension instances. */
+	getChildOptions?(): DefaultResourceLoaderOptions;
 	getExtensions(): LoadExtensionsResult;
 	getSkills(): { skills: Skill[]; diagnostics: ResourceDiagnostic[] };
 	getPrompts(): { prompts: PromptTemplate[]; diagnostics: ResourceDiagnostic[] };
@@ -460,6 +462,27 @@ export class DefaultResourceLoader implements ResourceLoader {
 		this.lastPromptPaths = [];
 		this.lastThemePaths = [];
 		this.loaded = false;
+	}
+
+	getChildOptions(): DefaultResourceLoaderOptions {
+		return {
+			cwd: this.cwd,
+			agentDir: this.agentDir,
+			extensionFactories: [...this.extensionFactories, ...this.builtinExtensions.values()],
+			additionalExtensionPaths: this.additionalExtensionPaths,
+			disabledBuiltinExtensions: [...this.disabledBuiltinExtensions],
+			noExtensions: this.noExtensions,
+			additionalSkillPaths: this.additionalSkillPaths,
+			noSkills: this.noSkills,
+			noContextFiles: this.noContextFiles,
+			systemPrompt: this.systemPromptSource,
+			appendSystemPrompt: this.appendSystemPromptSource,
+			extensionsOverride: this.extensionsOverride,
+			skillsOverride: this.skillsOverride,
+			agentsFilesOverride: this.agentsFilesOverride,
+			systemPromptOverride: this.systemPromptOverride,
+			appendSystemPromptOverride: this.appendSystemPromptOverride,
+		};
 	}
 
 	getExtensions(): LoadExtensionsResult {

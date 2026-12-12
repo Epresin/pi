@@ -454,6 +454,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	const session = new AgentSession({
 		agent,
+		agentDir,
 		sessionManager,
 		settingsManager,
 		cwd,
