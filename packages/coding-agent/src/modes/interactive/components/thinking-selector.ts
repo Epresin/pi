@@ -30,6 +30,13 @@ const LEVEL_DESCRIPTIONS: Record<ThinkingLevel, string> = {
 	max: "Maximum reasoning",
 };
 
+type ThinkingStep = {
+	title: string;
+	preselect: ThinkingLevel | "inherit";
+	confirmLabel: string;
+	onInherit?: () => void;
+};
+
 /**
  * Component that renders a thinking level selector with borders
  */
@@ -41,6 +48,7 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 	private onSelect: (level: ThinkingLevel) => void;
 	private onCancel: () => void;
 	private onSelectAsDefault?: (level: ThinkingLevel) => void;
+	private readonly step?: ThinkingStep;
 	private _focused = false;
 
 	get focused(): boolean {
@@ -53,14 +61,16 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 	}
 
 	constructor(
-		currentLevel: ThinkingLevel,
+		currentLevel: ThinkingLevel | "inherit" | undefined,
 		availableLevels: ThinkingLevel[],
 		onSelect: (level: ThinkingLevel) => void,
 		onCancel: () => void,
 		onSelectAsDefault?: (level: ThinkingLevel) => void,
 		defaultThinkingLevel?: ThinkingLevel,
+		step?: ThinkingStep,
 	) {
 		super();
+		this.step = step;
 		this.onSelect = onSelect;
 		this.onCancel = onCancel;
 		this.onSelectAsDefault = onSelectAsDefault;
@@ -71,13 +81,24 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 			description:
 				level === defaultThinkingLevel ? `${LEVEL_DESCRIPTIONS[level]} · default` : LEVEL_DESCRIPTIONS[level],
 		}));
+		if (step?.onInherit) {
+			this.allItems.unshift({
+				value: "inherit",
+				label: currentLevel === "inherit" ? "✓ inherit" : "  inherit",
+				description: "Use the parent effort when spawning",
+			});
+		}
 
 		// Add top border
 		this.addChild(new DynamicBorder());
 		this.addChild(new Spacer(1));
-		this.addChild(new Text("Thinking Level", 0, 0));
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
+		if (step) {
+			this.addChild(new Text(theme.bold(theme.fg("accent", step.title)), 0, 0));
+		} else {
+			this.addChild(new Text("Thinking Level", 0, 0));
+			this.addChild(new Spacer(1));
+			this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
+		}
 		this.addChild(new Spacer(1));
 
 		this.searchInput = new Input();
@@ -86,32 +107,29 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		this.addChild(new Spacer(1));
 
 		// Create selector
-		this.selectList = this.buildSelectList(this.allItems, currentLevel);
+		this.selectList = this.buildSelectList(this.allItems, step?.preselect ?? currentLevel);
 		this.selectListChildIndex = this.children.length;
 		this.addChild(this.selectList);
 		this.addChild(new Spacer(1));
-		this.addChild(
-			new Text(
-				theme.fg(
-					"dim",
-					`  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.thinking.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`,
-				),
-				0,
-				0,
-			),
-		);
+		const hints = [`${keyDisplayText("tui.select.confirm")} to ${step?.confirmLabel ?? "select"}`];
+		if (onSelectAsDefault) hints.push(`${keyDisplayText("app.thinking.save")} to set as default`);
+		hints.push(`${keyDisplayText("tui.select.cancel")} to ${step ? "go back" : "cancel"}`);
+		this.addChild(new Text(theme.fg("dim", `  ${hints.join(" · ")}`), 0, 0));
 
 		// Add bottom border
 		this.addChild(new DynamicBorder());
 	}
 
-	private buildSelectList(items: SelectItem[], preselect?: ThinkingLevel): SelectList {
+	private buildSelectList(items: SelectItem[], preselect?: string): SelectList {
 		const list = new SelectList(items, Math.max(1, items.length), getSelectListTheme(), THINKING_SELECT_LIST_LAYOUT);
 		const currentIndex = items.findIndex((item) => item.value === preselect);
 		if (currentIndex !== -1) {
 			list.setSelectedIndex(currentIndex);
 		}
-		list.onSelect = (item) => this.onSelect(item.value as ThinkingLevel);
+		list.onSelect = (item) => {
+			if (item.value === "inherit") this.step?.onInherit?.();
+			else this.onSelect(item.value as ThinkingLevel);
+		};
 		list.onCancel = () => this.onCancel();
 		return list;
 	}
@@ -120,7 +138,10 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		const filtered = query
 			? fuzzyFilter(this.allItems, query, (item) => `${item.value} ${item.description ?? ""}`)
 			: this.allItems;
-		const selectedValue = this.selectList.getSelectedItem()?.value as ThinkingLevel | undefined;
+		// An exact "high" search should beat the previous "xhigh" highlight.
+		const exact = query.trim().toLowerCase();
+		const selectedValue =
+			this.step && filtered.some((item) => item.value === exact) ? exact : this.selectList.getSelectedItem()?.value;
 		const newList = this.buildSelectList(filtered, selectedValue);
 		this.children[this.selectListChildIndex] = newList;
 		this.selectList = newList;
@@ -137,6 +158,8 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		const isNav =
 			kb.matches(keyData, "tui.select.up") ||
 			kb.matches(keyData, "tui.select.down") ||
+			kb.matches(keyData, "tui.select.pageUp") ||
+			kb.matches(keyData, "tui.select.pageDown") ||
 			kb.matches(keyData, "tui.select.confirm") ||
 			kb.matches(keyData, "tui.select.cancel");
 		if (isNav) {

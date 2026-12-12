@@ -26,13 +26,37 @@ Keep `auth.json` and any credential commands private. Project settings and exten
 
 ## Select a model
 
-Run `/model` to search available models. The picker shows models whose providers have usable authentication. Press `Ctrl+S` on a model to save it as the default for new sessions.
+Run `/model` or press `Ctrl+L` to search models with usable authentication. Select a model, then choose one of its supported thinking levels (reasoning efforts). Selecting the current model lets you change just its effort. Pi skips the second page if there is only one level.
+
+- Press `Enter` on both pages to apply the choice to this session only.
+- Press `Ctrl+S` on the effort page to save the default model and its entry in `modelThinkingLevels`. This does not change the global thinking level. You can also start with `Ctrl+S` on the model page, then confirm the level with `Enter`.
+- Press `Esc` on the effort page to return to your search without applying either choice. Press it again to cancel.
+
+An exact `/model provider/id` command still switches directly without opening the picker.
 
 Run `/thinking` to select the thinking level for the current model. Press `Ctrl+S` there to save the startup level. Pi limits the choices to levels supported by the selected model.
 
 `Ctrl+P` cycles through available models. Use `/scoped-models` to control that cycle and save the selection, or configure model patterns through [Settings](settings.md#model-cycling).
 
 A session records model and thinking-level changes. Resuming the session restores them without changing defaults for new sessions.
+
+## Choose subagent models
+
+Run `/subagent-models`, pick `fast`, `balanced`, or `super`, then select a model and effort. Press `Enter` to save the tier. Choose `inherit` to use the parent's current effort at spawn time, or `(not set)` in the model list to remove the tier. Tier choices do not affect the main session's defaults.
+
+Tiers live in `~/.pi/agent/codex-subagents.json`. Two tiers can use the same model with different efforts. A model string without an effort inherits the parent's level:
+
+```json
+{
+  "tiers": {
+    "fast": "local/small",
+    "balanced": { "model": "local/large", "effort": "high" },
+    "super": { "model": "local/large", "effort": "max" }
+  }
+}
+```
+
+When `spawn_agent` omits the model, it uses `balanced` if configured, otherwise the parent model. An explicit `reasoning_effort` overrides the tier. A concrete model name bypasses tier settings. Pi adjusts the requested level to the model's capabilities. Existing agents keep their model and effort for follow-up tasks.
 
 ## Connect local models
 

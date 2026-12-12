@@ -1,4 +1,5 @@
-import { type Model, modelsAreEqual } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { type Api, getSupportedThinkingLevels, type Model, modelsAreEqual } from "@earendil-works/pi-ai";
 import {
 	Container,
 	type Focusable,
@@ -35,6 +36,8 @@ interface DefaultModelReference {
 
 type ModelScope = "all" | "scoped";
 
+type ModelPickerStep = { kind: "session" } | { kind: "tier"; title: string; onUnset: () => void };
+
 const MAX_VISIBLE = 10;
 
 /**
@@ -57,7 +60,9 @@ export class ModelSelectorComponent extends Container implements Focusable {
 	private allModels: ModelItem[] = [];
 	private scopedModelItems: ModelItem[] = [];
 	private activeModels: ModelItem[] = [];
-	private filteredModels: ModelItem[] = [];
+	// A null row disables a tier; it is never a synthetic model in the catalog.
+	private filteredModels: (ModelItem | null)[] = [];
+	private readonly step?: ModelPickerStep;
 	private selectedIndex: number = 0;
 	private currentModel?: Model<any>;
 	private modelRuntime: ModelRuntime;
@@ -87,10 +92,12 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		initialSearchInput?: string,
 		onSelectAsDefault?: (model: Model<any>) => void,
 		defaultModel?: DefaultModelReference,
+		step?: ModelPickerStep,
 	) {
 		super();
 
 		this.tui = tui;
+		this.step = step;
 		this.currentModel = currentModel;
 		this.modelRuntime = modelRuntime;
 		this.scopedModels = scopedModels;
@@ -105,7 +112,9 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		this.addChild(new Spacer(1));
 
 		// Add hint about model filtering
-		if (scopedModels.length > 0) {
+		if (step?.kind === "tier") {
+			this.addChild(new Text(theme.bold(theme.fg("accent", step.title)), 0, 0));
+		} else if (scopedModels.length > 0) {
 			this.scopeText = new Text(this.getScopeText(), 0, 0);
 			this.addChild(this.scopeText);
 			this.scopeHintText = new Text(this.getScopeHintText(), 0, 0);
@@ -121,12 +130,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		if (initialSearchInput) {
 			this.searchInput.setValue(initialSearchInput);
 		}
-		this.searchInput.onSubmit = () => {
-			// Enter on search input selects the first filtered item
-			if (this.filteredModels[this.selectedIndex]) {
-				this.handleSelect(this.filteredModels[this.selectedIndex].model);
-			}
-		};
+		this.searchInput.onSubmit = () => this.handleSelect(this.onSelectCallback);
 		this.addChild(this.searchInput);
 
 		this.addChild(new Spacer(1));
@@ -138,7 +142,18 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		this.addChild(new Spacer(1));
 
 		// Hint
-		if (this.onSelectAsDefaultCallback) {
+		if (step?.kind === "tier") {
+			this.addChild(
+				new Text(
+					theme.fg(
+						"dim",
+						`  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("tui.select.cancel")} to go back`,
+					),
+					0,
+					0,
+				),
+			);
+		} else if (this.onSelectAsDefaultCallback) {
 			this.addChild(
 				new Text(
 					theme.fg(
@@ -163,11 +178,14 @@ export class ModelSelectorComponent extends Container implements Focusable {
 	}
 
 	private loadModelsFromSnapshot(): void {
-		const models = this.modelRuntime.getAvailableSnapshot().map((model: Model<any>) => ({
-			provider: model.provider,
-			id: model.id,
-			model,
-		}));
+		const available = this.modelRuntime.getAvailableSnapshot();
+		const models = (available.length || this.step?.kind !== "tier" ? available : this.modelRuntime.getModels()).map(
+			(model) => ({
+				provider: model.provider,
+				id: model.id,
+				model,
+			}),
+		);
 		this.allModels = this.sortModels(models);
 		this.scopedModels = this.scopedModels.map((scoped) => {
 			const refreshed = this.modelRuntime.getModel(scoped.model.provider, scoped.model.id);
@@ -179,8 +197,8 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			model: scoped.model,
 		}));
 		this.activeModels = this.scope === "scoped" ? this.scopedModelItems : this.allModels;
-		this.filteredModels = this.activeModels;
-		const currentIndex = this.filteredModels.findIndex((item) => modelsAreEqual(this.currentModel, item.model));
+		this.filteredModels = this.unfilteredRows();
+		const currentIndex = this.filteredModels.findIndex((item) => modelsAreEqual(this.currentModel, item?.model));
 		this.selectedIndex =
 			currentIndex >= 0 ? currentIndex : Math.min(this.selectedIndex, Math.max(0, this.filteredModels.length - 1));
 	}
@@ -209,10 +227,10 @@ export class ModelSelectorComponent extends Container implements Focusable {
 					this.refreshStatusSuccess = true;
 				}
 			}
-			const selectedModel = this.filteredModels[this.selectedIndex]?.model;
+			const selected = this.filteredModels[this.selectedIndex];
 			this.loadModelsFromSnapshot();
 			// The user may have moved while the refresh was in flight, and the refresh can shift rows.
-			this.filterModels(this.searchInput.getValue(), selectedModel);
+			this.filterModels(this.searchInput.getValue(), selected);
 			this.tui.requestRender();
 		} catch (error) {
 			if (this.closed) return;
@@ -282,7 +300,11 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}
 	}
 
-	private filterModels(query: string, preferredModel?: Model<any>): void {
+	private unfilteredRows(): (ModelItem | null)[] {
+		return this.step?.kind === "tier" ? [null, ...this.activeModels] : this.activeModels;
+	}
+
+	private filterModels(query: string, preferred?: ModelItem | null): void {
 		if (query) {
 			const filtered = fuzzyFilter(
 				this.activeModels,
@@ -304,14 +326,17 @@ export class ModelSelectorComponent extends Container implements Focusable {
 				this.filteredModels = filtered;
 			}
 		} else {
-			this.filteredModels = this.activeModels;
+			this.filteredModels = this.unfilteredRows();
 		}
 		// Keep the preferred model selected if it is still listed. Otherwise, when filtering
 		// by a query, move the selector to the top row so the best match is highlighted.
 		// When the query is cleared, keep the current position clamped to the (restored) list length.
-		const preferredIndex = preferredModel
-			? this.filteredModels.findIndex((item) => modelsAreEqual(preferredModel, item.model))
-			: -1;
+		const preferredIndex =
+			preferred === undefined
+				? -1
+				: this.filteredModels.findIndex((item) =>
+						preferred === null ? item === null : modelsAreEqual(preferred.model, item?.model),
+					);
 		if (preferredIndex >= 0) this.selectedIndex = preferredIndex;
 		else this.selectedIndex = query ? 0 : Math.min(this.selectedIndex, Math.max(0, this.filteredModels.length - 1));
 		this.updateList();
@@ -329,14 +354,19 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		// Show visible slice of filtered models
 		for (let i = startIndex; i < endIndex; i++) {
 			const item = this.filteredModels[i];
-			if (!item) continue;
-
 			const isSelected = i === this.selectedIndex;
+			const cursor = isSelected ? theme.fg("accent", "→ ") : "  ";
+			if (item === null) {
+				const marker = this.currentModel ? "  " : theme.fg("accent", "✓ ");
+				this.listContainer.addChild(
+					new Text(cursor + marker + theme.fg(isSelected ? "accent" : "muted", "(not set)"), 0, 0),
+				);
+				continue;
+			}
 			const isCurrent = modelsAreEqual(this.currentModel, item.model);
 			const isDefault = this.isDefaultModel(item.model);
 			const defaultBadge = isDefault ? theme.fg("muted", " · default") : "";
 
-			const cursor = isSelected ? theme.fg("accent", "→ ") : "  ";
 			const currentMarker = isCurrent ? theme.fg("accent", "✓ ") : "  ";
 			const modelText = isSelected ? theme.fg("accent", item.id) : item.id;
 			const name = getDistinctModelName({ id: item.id, name: item.model.name });
@@ -366,7 +396,8 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		} else {
 			const selected = this.filteredModels[this.selectedIndex];
 			this.listContainer.addChild(new Spacer(1));
-			this.listContainer.addChild(new Text(theme.fg("muted", `  Model Name: ${selected.model.name}`), 0, 0));
+			const description = selected ? `  Model Name: ${selected.model.name}` : "  Disable this tier";
+			this.listContainer.addChild(new Text(theme.fg("muted", description), 0, 0));
 		}
 		if (this.refreshStatusMessage) {
 			this.listContainer.addChild(new Spacer(1));
@@ -409,10 +440,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}
 		// Enter
 		else if (kb.matches(keyData, "tui.select.confirm")) {
-			const selectedModel = this.filteredModels[this.selectedIndex];
-			if (selectedModel) {
-				this.handleSelect(selectedModel.model);
-			}
+			this.handleSelect(this.onSelectCallback);
 		}
 		// Escape or Ctrl+C
 		else if (kb.matches(keyData, "tui.select.cancel")) {
@@ -421,11 +449,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}
 		// Select and save as default
 		else if (kb.matches(keyData, "app.models.save") && this.onSelectAsDefaultCallback) {
-			const selectedModel = this.filteredModels[this.selectedIndex];
-			if (selectedModel) {
-				this.dispose();
-				this.onSelectAsDefaultCallback(selectedModel.model);
-			}
+			this.handleSelect(this.onSelectAsDefaultCallback);
 		}
 		// Pass everything else to search input. Cursor keys leave the query as it is and must not move the selection.
 		else {
@@ -436,9 +460,29 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}
 	}
 
-	private handleSelect(model: Model<any>): void {
-		this.dispose();
-		this.onSelectCallback(model);
+	private handleSelect(select: (model: Model<Api>) => void): void {
+		const item = this.filteredModels[this.selectedIndex];
+		if (item === null && this.step?.kind === "tier") this.step.onUnset();
+		if (!item) return;
+		// The effort page can return here, including while the catalog is still refreshing.
+		if (!this.step) this.dispose();
+		select(item.model);
+	}
+
+	/** Resolve against the refreshed list, not the snapshot that opened the effort page. */
+	resolveSelection(model: Model<Api>, level?: ThinkingLevel): Model<Api> | undefined {
+		const current = this.filteredModels[this.selectedIndex]?.model;
+		if (
+			current &&
+			modelsAreEqual(current, model) &&
+			(level === undefined || getSupportedThinkingLevels(current).includes(level))
+		) {
+			return current;
+		}
+		this.refreshStatusMessage = "";
+		this.errorMessage = "Model catalog changed. Please select a model and effort again.";
+		this.updateList();
+		return undefined;
 	}
 
 	getSearchInput(): Input {

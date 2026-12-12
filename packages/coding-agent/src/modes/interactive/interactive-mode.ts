@@ -171,7 +171,7 @@ import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./c
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
-import { ModelSelectorComponent } from "./components/model-selector.ts";
+import { ModelEffortSelector } from "./components/model-effort-selector.ts";
 import {
 	type AuthSelectorProvider,
 	type AuthSelectorStatus,
@@ -5863,35 +5863,34 @@ export class InteractiveMode {
 
 	private showModelSelector(initialSearchInput?: string): void {
 		this.showSelector((done) => {
-			const selectModel = async (model: Model<any>, persist: boolean) => {
-				try {
-					await this.session.setModel(model, { persist });
-					this.updateAvailableProviderCount();
-					this.footer.invalidate();
-					this.updateEditorBorderColor();
-					done();
-					this.showStatus(persist ? `Default model: ${model.provider}/${model.id}` : `Model: ${model.id}`);
-					void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
-				} catch (error) {
-					done();
-					this.showError(error instanceof Error ? error.message : String(error));
-				}
-			};
-			const defaultProvider = this.settingsManager.getDefaultProvider();
-			const defaultModel = this.settingsManager.getDefaultModel();
-			const selector = new ModelSelectorComponent(
+			const session = this.session;
+			const selector = new ModelEffortSelector(
 				this.ui,
-				this.session.model,
-				this.session.modelRuntime,
-				this.session.scopedModels,
-				(model) => selectModel(model, false),
+				session,
+				{
+					kind: "session",
+					initialSearchInput,
+					onSelect: async (model, thinkingLevel, persist) => {
+						try {
+							await session.setModel(model, { persist, thinkingLevel });
+							this.updateAvailableProviderCount();
+							this.footer.invalidate();
+							this.updateEditorBorderColor();
+							done();
+							this.showStatus(
+								`${persist ? "Default model" : "Model"}: ${model.provider}/${model.id} · ${session.thinkingLevel}`,
+							);
+							void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
+						} catch (error) {
+							done();
+							this.showError(error instanceof Error ? error.message : String(error));
+						}
+					},
+				},
 				() => {
 					done();
 					this.ui.requestRender();
 				},
-				initialSearchInput,
-				(model) => selectModel(model, true),
-				defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
