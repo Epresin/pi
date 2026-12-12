@@ -4,7 +4,7 @@
  */
 
 import type { Model } from "@earendil-works/pi-ai";
-import { isSubagentTierKey, type SubagentTiersConfig } from "./model-tiers.ts";
+import { isSubagentTierKey, type SubagentTierKey, type SubagentTiersConfig } from "./model-tiers.ts";
 
 export interface ModelRegistryLike {
 	find(provider: string, modelId: string): Model<any> | undefined;
@@ -139,7 +139,7 @@ export function resolveModelSelection(
 	parentModel: Model<any> | undefined,
 	registry: ModelRegistryLike,
 	tiersConfig?: SubagentTiersConfig,
-): { ok: true; model: Model<any> | undefined; resolvedViaTier?: string } | { ok: false; error: string } {
+): { ok: true; model: Model<any> | undefined; resolvedViaTier?: SubagentTierKey } | { ok: false; error: string } {
 	const raw = requested?.trim();
 	if (!raw) {
 		const defaultBalanced = tiersConfig?.tiers.balanced?.model;

@@ -111,6 +111,7 @@ export async function openChildSession(
 	node.session = session;
 	node.snapshot.rootSessionFile = root.session.sessionFile;
 	node.snapshot.sessionFile = session.sessionFile;
+	node.snapshot.reasoningEffort = session.thinkingLevel;
 	if (session.model) node.snapshot.modelId = `${session.model.provider}/${session.model.id}`;
 	node.unsubscribe = session.subscribe((event) => {
 		node.mailbox.observe(event);

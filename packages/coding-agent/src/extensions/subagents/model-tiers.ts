@@ -8,12 +8,15 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 
 export const SUBAGENT_TIER_KEYS = ["fast", "balanced", "super"] as const;
 export type SubagentTierKey = (typeof SUBAGENT_TIER_KEYS)[number];
 
 export interface SubagentTierEntry {
 	model: string;
+	effort?: ThinkingLevel;
 	note?: string;
 }
 
@@ -51,6 +54,11 @@ export function getTierNote(tier: SubagentTierKey, entry?: SubagentTierEntry): s
 	return custom || TIER_DEFAULTS[tier].note;
 }
 
+export function parseSubagentEffort(value: string): ThinkingLevel | undefined {
+	const normalized = value.trim().toLowerCase();
+	return THINKING_LEVEL_OPTIONS.find((level) => level === normalized);
+}
+
 export function loadSubagentTiersConfig(configPath: string): SubagentTiersConfig {
 	if (!existsSync(configPath)) {
 		return { tiers: {} };
@@ -67,11 +75,12 @@ export function loadSubagentTiersConfig(configPath: string): SubagentTiersConfig
 			if (typeof val === "string" && val.trim()) {
 				tiers[key] = { model: val.trim() };
 			} else if (val && typeof val === "object") {
-				const model = (val as { model?: unknown }).model;
-				const note = (val as { note?: unknown }).note;
+				const { model, note, effort } = val as Record<string, unknown>;
 				if (typeof model === "string" && model.trim()) {
+					const level = typeof effort === "string" ? parseSubagentEffort(effort) : undefined;
 					tiers[key] = {
 						model: model.trim(),
+						...(level ? { effort: level } : {}),
 						...(typeof note === "string" && note.trim() ? { note: note.trim() } : {}),
 					};
 				}
@@ -88,13 +97,13 @@ export function saveSubagentTiersConfig(configPath: string, config: SubagentTier
 	if (!existsSync(dir)) {
 		mkdirSync(dir, { recursive: true });
 	}
-	const serializedTiers: Record<string, string | { model: string; note: string }> = {};
+	const serializedTiers: Record<string, string | SubagentTierEntry> = {};
 	for (const key of SUBAGENT_TIER_KEYS) {
 		const entry = config.tiers[key];
 		if (!entry?.model?.trim()) continue;
 		const model = entry.model.trim();
 		const note = entry.note?.trim();
-		serializedTiers[key] = note ? { model, note } : model;
+		serializedTiers[key] = note || entry.effort ? { model, effort: entry.effort, note: note || undefined } : model;
 	}
 	const payload = { tiers: serializedTiers };
 	writeFileSync(configPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");

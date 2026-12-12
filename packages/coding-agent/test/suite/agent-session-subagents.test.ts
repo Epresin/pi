@@ -1,11 +1,12 @@
 // Exercise the built-in agent tree with an isolated SDK host and the suite's faux model.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ENV_AGENT_DIR } from "../../src/config.ts";
 import type { AgentSession } from "../../src/core/agent-session.ts";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import type { ExtensionContext, ExtensionFactory } from "../../src/core/extensions/types.ts";
@@ -17,9 +18,11 @@ import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
 import { inChildSessionContext } from "../../src/extensions/subagents/child-context.ts";
 import { registerSubagents } from "../../src/extensions/subagents/index.ts";
 import { MAILBOX_MESSAGE_TYPE } from "../../src/extensions/subagents/mailbox.ts";
+import { getSubagentConfigPath, saveSubagentTiersConfig } from "../../src/extensions/subagents/model-tiers.ts";
+import { loadPersistedNodesFromBranch } from "../../src/extensions/subagents/persistence.ts";
 import type { CodexSubagentRuntime } from "../../src/extensions/subagents/runtime.ts";
 import { assistantMsg, userMsg } from "../utilities.ts";
-import { createHarness, getMessageText, type Harness } from "./harness.ts";
+import { createHarness, getMessageText, type Harness, type HarnessOptions } from "./harness.ts";
 
 let h: Harness;
 let root: AgentSession;
@@ -40,16 +43,17 @@ afterEach(async () => {
 
 type Options = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools"> & {
 	storage?: "disk";
+	models?: HarnessOptions["models"];
 	extension?: ExtensionFactory;
 	disabled?: string[];
 	noExtensions?: boolean;
 	mcp?: ExtensionFactory;
 };
 
-async function setup({ storage, extension, disabled, noExtensions, mcp, ...options }: Options = {}) {
-	h = await createHarness();
+async function setup({ storage, models, extension, disabled, noExtensions, mcp, ...options }: Options = {}) {
+	h = await createHarness({ models });
 	const cwd = h.tempDir;
-	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
+	vi.stubEnv(ENV_AGENT_DIR, cwd);
 	vi.stubEnv("PI_CODING_AGENT_SESSION_DIR", join(cwd, "forbidden"));
 	const controller: ExtensionFactory = (pi) => {
 		if (inChildSessionContext()) return;
@@ -115,6 +119,98 @@ function gate() {
 		},
 	};
 }
+
+describe("subagent reasoning effort", () => {
+	const models = [{ id: "reasoner", reasoning: true }, { id: "plain" }];
+	const reasoner = "faux/reasoner";
+
+	it("retains a custom note when setting or resetting effort, and removes an unset tier", async () => {
+		await setup();
+		saveSubagentTiersConfig(getSubagentConfigPath(h.tempDir), {
+			tiers: { fast: { model: "old", note: "Quick tasks" } },
+		});
+		runtime.reloadTiersConfig();
+		runtime.setTierModel("fast", reasoner, "off");
+		expect(runtime.reloadTiersConfig().tiers.fast).toEqual({ model: reasoner, effort: "off", note: "Quick tasks" });
+		runtime.setTierModel("fast", reasoner);
+		expect(runtime.reloadTiersConfig().tiers.fast).toEqual({ model: reasoner, note: "Quick tasks" });
+		runtime.setTierModel("fast", undefined);
+		expect(runtime.reloadTiersConfig().tiers).toEqual({});
+	});
+
+	it.each([
+		["fast", undefined, "low"],
+		[undefined, undefined, "medium"],
+		["super", undefined, "high"],
+		["super", "off", "off"],
+		["fast", "max", "high"],
+		[reasoner, undefined, "minimal"],
+		["faux/plain", "high", "off"],
+	])("spawns with model %s and override %s at effective effort %s", async (model, override, expected) => {
+		await setup({ models });
+		root.setThinkingLevel("minimal");
+		runtime.setTierModel("fast", reasoner, "low");
+		runtime.setTierModel("balanced", reasoner, "medium");
+		runtime.setTierModel("super", reasoner, "high");
+		h.setResponses([(_, options) => fauxAssistantMessage(options?.reasoning ?? "off")]);
+		const tool = root.agent.state.tools.find((item) => item.name === "spawn_agent")!;
+		await tool.execute("spawn", { task_name: "worker", message: "go", model, reasoning_effort: override });
+		const child = runtime.nodes.get(worker)!;
+		await child.turn?.finished;
+		expect(child.lastSummary).toBe(expected);
+		expect(child.session!.thinkingLevel).toBe(expected);
+		expect(loadPersistedNodesFromBranch(root.sessionManager).get(worker)?.reasoningEffort).toBe(expected);
+		expect(runtime.listAgents(rootPath).telemetry[0].reasoning_effort).toBe(expected);
+		expect(root.thinkingLevel).toBe("minimal");
+	});
+
+	it("rejects invalid overrides and passes max through when the model supports it", async () => {
+		await setup({ models });
+		h.getModel().thinkingLevelMap = { max: "max" };
+		const tool = root.agent.state.tools.find((item) => item.name === "spawn_agent")!;
+		const task = { task_name: "worker", message: "go" };
+		await expect(tool.execute("bad", { ...task, reasoning_effort: "invalid" })).rejects.toThrow(
+			/Invalid reasoning_effort .*max/,
+		);
+		h.setResponses([(_, options) => fauxAssistantMessage(options?.reasoning ?? "off")]);
+		await tool.execute("spawn", { ...task, reasoning_effort: "max" });
+		const child = runtime.nodes.get(worker)!;
+		await child.turn?.finished;
+		expect(child.lastSummary).toBe("max");
+	});
+
+	it("inherits the current parent level without tier effort and keeps it across followup and reload", async () => {
+		await setup({ models, storage: "disk" });
+		runtime.setTierModel("balanced", reasoner);
+		root.setThinkingLevel("low");
+		h.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		const tool = root.agent.state.tools.find((item) => item.name === "spawn_agent")!;
+		await tool.execute("spawn", { task_name: "worker", message: "go" });
+		const child = runtime.nodes.get(worker)!;
+		await child.turn?.finished;
+		expect(child.session!.thinkingLevel).toBe("low");
+		runtime.setTierModel("balanced", "faux/plain", "off");
+		root.setThinkingLevel("high");
+		await runtime.followupTask(rootPath, ctx, worker, "continue");
+		await child.turn?.finished;
+		expect(child.session!.thinkingLevel).toBe("low");
+		await root.reload();
+		expect(runtime.getTiersConfig().tiers.balanced).toEqual({ model: "faux/plain", effort: "off" });
+		// A real reload resets the API registry, including the harness's faux provider.
+		const reloaded = registerFauxProvider({ api: h.faux.api, models });
+		try {
+			reloaded.setResponses([(_, options) => fauxAssistantMessage(options?.reasoning ?? "off")]);
+			await runtime.followupTask(rootPath, ctx, worker, "continue after reload");
+			const resumed = runtime.nodes.get(worker)!;
+			await resumed.turn?.finished;
+			expect(resumed.lastSummary).toBe("low");
+			expect(resumed.modelId).toBe(reasoner);
+			expect(resumed.session!.thinkingLevel).toBe("low");
+		} finally {
+			reloaded.unregister();
+		}
+	});
+});
 
 describe("delegation policy", () => {
 	it("keeps a restricted parent's tool list, clean context and in-memory storage through grandchildren", async () => {

@@ -3,6 +3,7 @@ import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core"
 import { contentText } from "@earendil-works/pi-ai";
 import { getAgentDir } from "../../config.ts";
 import { getSessionScope, type SessionScope } from "../../core/agent-session.ts";
+import { THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 import type { ExtensionAPI, ExtensionContext, SessionShutdownEvent } from "../../core/extensions/types.ts";
 import { sessionEntryToContextMessages } from "../../core/session-manager.ts";
 import {
@@ -26,6 +27,7 @@ import { resolveModelSelection } from "./model-resolver.ts";
 import {
 	getSubagentConfigPath,
 	loadSubagentTiersConfig,
+	parseSubagentEffort,
 	type SubagentTierKey,
 	type SubagentTiersConfig,
 	saveSubagentTiersConfig,
@@ -40,8 +42,6 @@ import {
 import { AgentRegistry, DEFAULT_MAX_DEPTH, LiveAgentNode } from "./registry.ts";
 
 export type { LiveAgentNode } from "./registry.ts";
-
-export const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh"]);
 
 export type AgentListWireItem = {
 	agent_name: string;
@@ -187,12 +187,12 @@ export class CodexSubagentRuntime {
 		return this.tiersConfig;
 	}
 
-	setTierModel(tier: SubagentTierKey, modelId: string | undefined): SubagentTiersConfig {
+	setTierModel(tier: SubagentTierKey, modelId: string | undefined, effort?: ThinkingLevel): SubagentTiersConfig {
 		const nextTiers = { ...this.tiersConfig.tiers };
 		const trimmed = modelId?.trim();
 		if (trimmed) {
-			const prevNote = nextTiers[tier]?.note;
-			nextTiers[tier] = prevNote ? { model: trimmed, note: prevNote } : { model: trimmed };
+			const note = nextTiers[tier]?.note;
+			nextTiers[tier] = { model: trimmed, ...(effort ? { effort } : {}), ...(note ? { note } : {}) };
 		} else {
 			delete nextTiers[tier];
 		}
@@ -215,13 +215,14 @@ export class CodexSubagentRuntime {
 		const result = resolveModelSelection(req.model, req.callerModel, req.callerCtx.modelRegistry, this.tiersConfig);
 		if (!result.ok) throw new Error(result.error);
 		const model = result.model;
+		const tierEffort = result.resolvedViaTier ? this.tiersConfig.tiers[result.resolvedViaTier]?.effort : undefined;
 		const now = Date.now();
 		const node = new LiveAgentNode({
 			taskName: path,
 			parentPath: req.callerPath,
 			status: "running",
 			modelId: model ? `${model.provider}/${model.id}` : "default",
-			reasoningEffort: this.parseReasoningEffort(req.reasoningEffort, req.callerThinking),
+			reasoningEffort: this.parseReasoningEffort(req.reasoningEffort, tierEffort ?? req.callerThinking),
 			startedAt: now,
 			updatedAt: now,
 			toolUses: 0,
@@ -236,12 +237,10 @@ export class CodexSubagentRuntime {
 	}
 
 	private parseReasoningEffort(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
-		const normalized = raw?.trim().toLowerCase();
-		if (!normalized) return fallback;
-		if (VALID_THINKING_LEVELS.has(normalized as ThinkingLevel)) {
-			return normalized as ThinkingLevel;
-		}
-		throw new Error(`Invalid reasoning_effort "${raw}": expected one of ${[...VALID_THINKING_LEVELS].join(", ")}.`);
+		if (!raw?.trim()) return fallback;
+		const level = parseSubagentEffort(raw);
+		if (level) return level;
+		throw new Error(`Invalid reasoning_effort "${raw}": expected one of ${THINKING_LEVEL_OPTIONS.join(", ")}.`);
 	}
 
 	private target(caller: string, ref: string): LiveAgentNode {

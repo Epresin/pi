@@ -8,6 +8,7 @@
 
 import { Text } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
+import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "../../core/defaults.ts";
 import type { ToolDefinition } from "../../core/extensions/types.ts";
 import { buildSpawnAgentDescription } from "./envelope.ts";
 import { DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, type WaitResult } from "./mailbox.ts";
@@ -39,8 +40,7 @@ export const spawnAgentSchema = Type.Object(
 		),
 		reasoning_effort: Type.Optional(
 			Type.String({
-				description:
-					"Reasoning effort override (off, minimal, low, medium, high, xhigh). Omit to inherit parent effort.",
+				description: `Reasoning effort override (${THINKING_LEVEL_OPTIONS.join(", ")}). Omit to use the selected tier's effort if configured, otherwise inherit the parent's effort.`,
 			}),
 		),
 	},
@@ -197,7 +197,7 @@ export function createCodexV2Tools(options: CreateCodexV2ToolsOptions): ToolDefi
 				callerPath: selfPath,
 				callerCtx: ctx,
 				callerModel: ctx.model,
-				callerThinking: ctx.thinkingLevel ?? "medium",
+				callerThinking: ctx.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
 				taskNameSegment: params.task_name,
 				message: params.message,
 				model: params.model,

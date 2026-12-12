@@ -1,6 +1,6 @@
 // Keep semantic defaults separate from the user's explicit model selection.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
@@ -57,14 +57,43 @@ describe("subagent models", () => {
 		for (const name of ["test/neon-2", "neon-2", "neon"])
 			expect(resolveModelSelection(name, parent, registry, config)).toEqual({ ok: true, model: neon });
 	});
-	it("persists the mapping without putting provider IDs in tool descriptions", () => {
+	it("round-trips shorthand, notes and effort without exposing model IDs or effort in the prompt", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-tiers-"));
 		try {
 			const path = join(dir, "tiers.json");
-			saveSubagentTiersConfig(path, config);
+			const tiers = {
+				fast: "test/lite",
+				balanced: { model: "test/normal", note: "Routine tasks" },
+				super: { model: "test/large", effort: "max", note: "Heavy tasks" },
+			};
+			writeFileSync(path, JSON.stringify({ tiers }));
 			const actual = loadSubagentTiersConfig(path);
-			expect(actual).toEqual(config);
-			expect(formatModelTiersPrompt(actual)).not.toContain("test/");
+			expect(actual.tiers).toEqual({ ...tiers, fast: { model: tiers.fast } });
+			saveSubagentTiersConfig(path, actual);
+			expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ tiers });
+			const prompt = formatModelTiersPrompt(actual);
+			expect(prompt).toContain("Heavy tasks");
+			expect(prompt).not.toContain("test/");
+			expect(prompt).not.toContain("max");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+	it("normalizes effort and ignores invalid values without losing the model or note", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-tiers-"));
+		try {
+			const path = join(dir, "tiers.json");
+			const tiers = {
+				fast: { model: "test/lite", effort: " OFF " },
+				balanced: { model: "test/normal", effort: "invalid", note: "Routine tasks" },
+				super: { model: "test/large", effort: 42 },
+			};
+			writeFileSync(path, JSON.stringify({ tiers }));
+			expect(loadSubagentTiersConfig(path).tiers).toEqual({
+				fast: { model: "test/lite", effort: "off" },
+				balanced: { model: "test/normal", note: "Routine tasks" },
+				super: { model: "test/large" },
+			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
