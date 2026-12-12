@@ -1,5 +1,7 @@
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as outputGuard from "../src/core/output-guard.ts";
 import type { SessionShutdownEvent } from "../src/index.ts";
 import { runPrintMode } from "../src/modes/print-mode.ts";
 
@@ -13,7 +15,7 @@ type FakeExtensionRunner = {
 type FakeSession = {
 	sessionManager: { getHeader: () => object | undefined };
 	agent: { waitForIdle: () => Promise<void>; subscribe: ReturnType<typeof vi.fn> };
-	state: { messages: AssistantMessage[] };
+	state: { messages: AgentMessage[] };
 	extensionRunner: FakeExtensionRunner;
 	bindExtensions: ReturnType<typeof vi.fn>;
 	subscribe: ReturnType<typeof vi.fn>;
@@ -106,6 +108,25 @@ describe("runPrintMode", () => {
 		expect(session.prompt).toHaveBeenCalledWith("Say done", { images });
 		expect(session.extensionRunner.emit).toHaveBeenCalledTimes(1);
 		expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
+	});
+
+	it("keeps the text response when context-only mail follows it", async () => {
+		const host = createRuntimeHost(createAssistantMessage({ text: "final result" }));
+		host.session.state.messages.push({
+			role: "custom",
+			customType: "codex-subagents:mailbox",
+			content: "mail",
+			display: false,
+			timestamp: 1,
+		});
+		const output = vi.spyOn(outputGuard, "writeRawStdout").mockImplementation(() => {});
+		expect(
+			await runPrintMode(host as unknown as Parameters<typeof runPrintMode>[0], {
+				mode: "text",
+				initialMessage: "start",
+			}),
+		).toBe(0);
+		expect(output).toHaveBeenCalledWith("final result\n");
 	});
 
 	it("emits session_shutdown in json mode", async () => {

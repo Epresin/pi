@@ -144,7 +144,8 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 
 		if (mode === "text") {
 			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
+			// A context-only extension message can be committed after the final response.
+			const lastMessage = state.messages.findLast((message) => message.role !== "custom");
 
 			if (lastMessage?.role === "assistant") {
 				const assistantMsg = lastMessage as AssistantMessage;
