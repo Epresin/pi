@@ -114,6 +114,29 @@ describe("codemode renderer", () => {
 		expect(lines[6]).toBe("Full output: /tmp/out.txt");
 	});
 
+	it("stops live elapsed-time updates when a transcript preview is disposed", () => {
+		vi.useFakeTimers();
+		const requestRender = vi.fn();
+		const component = new ToolExecutionComponent(
+			"codemode",
+			"preview",
+			{ code: "return 1" },
+			{},
+			codemodeRenderers,
+			{ requestRender } as unknown as TUI,
+			"/",
+		);
+		component.setExpanded(true);
+		component.markExecutionStarted();
+		component.updateResult({ content: [], details: { calls: [] }, isError: false }, true);
+		expect(vi.getTimerCount()).toBeGreaterThan(0);
+		component.dispose();
+		requestRender.mockClear();
+		vi.advanceTimersByTime(2000);
+		expect(requestRender).not.toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	// #10708
 	it("shows the elapsed time while the script runs and the total once it finished", () => {
 		vi.useFakeTimers();

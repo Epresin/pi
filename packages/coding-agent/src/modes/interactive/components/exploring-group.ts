@@ -14,15 +14,9 @@
 
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
-import {
-	type Component,
-	Text,
-	type TUI,
-	type TuiMouseEvent,
-	type TuiMouseEventResult,
-} from "@earendil-works/pi-tui";
+import { type Component, Text, type TUI, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";
-import type { ToolExecutionComponent } from "./tool-execution.ts";
+import type { ExploringChange, ToolExecutionComponent } from "./tool-execution.ts";
 
 export type ExploringAction =
 	| { kind: "read"; target: string }
@@ -143,7 +137,21 @@ function classifyReadOnlyShellCommand(rawCommand: string, cwd: string): Explorin
 
 	// 1. rg / grep
 	if (bin === "rg" || bin === "grep" || bin === "egrep" || bin === "fgrep") {
-		const valueFlags = new Set(["-g", "--glob", "-t", "--type", "-T", "--type-not", "-A", "-B", "-C", "-m", "--max-count", "-f", "--file"]);
+		const valueFlags = new Set([
+			"-g",
+			"--glob",
+			"-t",
+			"--type",
+			"-T",
+			"--type-not",
+			"-A",
+			"-B",
+			"-C",
+			"-m",
+			"--max-count",
+			"-f",
+			"--file",
+		]);
 		let pattern: string | undefined;
 		const paths: string[] = [];
 		for (let i = 0; i < rest.length; i++) {
@@ -172,7 +180,11 @@ function classifyReadOnlyShellCommand(rawCommand: string, cwd: string): Explorin
 
 	// 2. fd / find (reject mutating flags like -exec / -delete)
 	if (bin === "fd" || bin === "find") {
-		if (rest.some((a) => a === "-delete" || a === "-exec" || a === "-execdir" || a === "-ok" || a === "-x" || a === "-X")) {
+		if (
+			rest.some(
+				(a) => a === "-delete" || a === "-exec" || a === "-execdir" || a === "-ok" || a === "-x" || a === "-X",
+			)
+		) {
 			return undefined;
 		}
 		let query: string | undefined;
@@ -279,6 +291,8 @@ export class ExploringGroupComponent implements Component {
 	private blinkOn = true;
 	private blinkTimer?: ReturnType<typeof setInterval>;
 	private lastRenderedHeight = 0;
+	private pendingItems = 0;
+	private cachedCollapsed?: { width: number; lines: readonly string[] };
 
 	constructor(
 		firstItem: ToolExecutionComponent,
@@ -289,7 +303,7 @@ export class ExploringGroupComponent implements Component {
 		this.outputPad = options.outputPad ?? 1;
 		this.leadingSpacer = options.leadingSpacer ?? true;
 		firstItem.setLeadingSpacer(this.leadingSpacer);
-		this.items.push(firstItem);
+		this.trackItem(firstItem);
 	}
 
 	get size(): number {
@@ -299,18 +313,36 @@ export class ExploringGroupComponent implements Component {
 	addItem(item: ToolExecutionComponent): void {
 		item.setLeadingSpacer(false);
 		item.setExpanded(this.expanded);
-		this.items.push(item);
+		this.trackItem(item);
 		this.syncBlinkTimer();
 	}
 
+	private trackItem(item: ToolExecutionComponent): void {
+		item.setExploringChangeListener(this.onItemChange);
+		this.items.push(item);
+		if (item.exploringPending) this.pendingItems++;
+		this.cachedCollapsed = undefined;
+	}
+
+	private readonly onItemChange = (change: ExploringChange): void => {
+		this.cachedCollapsed = undefined;
+		if (change === "content") return;
+		this.pendingItems += change === "pending" ? 1 : -1;
+		// The transcript can stop drawing this group before the result arrives.
+		this.syncBlinkTimer();
+	};
+
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
+		this.cachedCollapsed = undefined;
+		this.syncBlinkTimer();
 		for (const item of this.items) {
 			item.setExpanded(expanded);
 		}
 	}
 
 	setOutputPad(outputPad: number): void {
+		if (this.outputPad !== outputPad) this.cachedCollapsed = undefined;
 		this.outputPad = outputPad;
 		for (const item of this.items) {
 			item.setOutputPad(outputPad);
@@ -330,35 +362,38 @@ export class ExploringGroupComponent implements Component {
 	}
 
 	invalidate(): void {
+		this.cachedCollapsed = undefined;
 		for (const item of this.items) {
 			item.invalidate();
 		}
 	}
 
 	dispose(): void {
-		if (this.blinkTimer) {
-			clearInterval(this.blinkTimer);
-			this.blinkTimer = undefined;
-		}
+		this.stopBlinkTimer();
+		this.cachedCollapsed = undefined;
 		for (const item of this.items) {
+			item.setExploringChangeListener(undefined);
 			item.dispose();
 		}
 	}
 
 	private syncBlinkTimer(): void {
-		const active = this.items.length >= 2 && !this.expanded && this.items.some((item) => item.getExploringSnapshot().isPartial);
-		if (active && !this.blinkTimer) {
-			this.blinkOn = true;
+		if (this.items.length < 2 || this.expanded || this.pendingItems === 0) {
+			this.stopBlinkTimer();
+		} else if (!this.blinkTimer) {
 			this.blinkTimer = setInterval(() => {
 				this.blinkOn = !this.blinkOn;
 				this.ui.requestRender();
 			}, BLINK_INTERVAL_MS);
 			this.blinkTimer.unref?.();
-		} else if (!active && this.blinkTimer) {
-			clearInterval(this.blinkTimer);
-			this.blinkTimer = undefined;
-			this.blinkOn = true;
 		}
+	}
+
+	private stopBlinkTimer(): void {
+		if (!this.blinkTimer) return;
+		clearInterval(this.blinkTimer);
+		this.blinkTimer = undefined;
+		this.blinkOn = true;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -377,7 +412,12 @@ export class ExploringGroupComponent implements Component {
 			return undefined;
 		}
 		const offsetY = this.leadingSpacer ? 1 : 0;
-		if (event.type === "click" && event.button === "left" && event.y >= offsetY && event.y < this.lastRenderedHeight) {
+		if (
+			event.type === "click" &&
+			event.button === "left" &&
+			event.y >= offsetY &&
+			event.y < this.lastRenderedHeight
+		) {
 			this.setExpanded(true);
 			this.ui.requestRender();
 			return { handled: true };
@@ -386,8 +426,6 @@ export class ExploringGroupComponent implements Component {
 	}
 
 	render(width: number): readonly string[] {
-		this.syncBlinkTimer();
-
 		// Single item stays transparent: renders as 1 compact line (`• Read foo.ts`).
 		if (this.items.length === 1) {
 			const lines = this.items[0]!.render(width);
@@ -407,9 +445,12 @@ export class ExploringGroupComponent implements Component {
 			return lines;
 		}
 
+		// Completed groups outlive the running tools. Reuse their laid-out rows without walking the tools.
+		if (this.cachedCollapsed?.width === width) return this.cachedCollapsed.lines;
+
 		// Collapsed group (2+ items): `• Exploring` / `• Explored` + indented action rows.
 		const snapshots = this.items.map((item) => item.getExploringSnapshot());
-		const anyPending = snapshots.some((s) => s.isPartial);
+		const anyPending = this.pendingItems > 0;
 		const anyError = !anyPending && snapshots.some((s) => s.isError);
 
 		const bullet = anyPending
@@ -436,7 +477,10 @@ export class ExploringGroupComponent implements Component {
 					const cur = snapshots[idx]!;
 					const curAction = classifyExploringTool(cur.toolName, cur.args, cur.cwd);
 					if (curAction?.kind !== "read" || cur.isError) break;
-					for (const part of curAction.target.split(",").map((p) => p.trim()).filter(Boolean)) {
+					for (const part of curAction.target
+						.split(",")
+						.map((p) => p.trim())
+						.filter(Boolean)) {
 						if (!seen.has(part)) {
 							seen.add(part);
 							targets.push(part);
@@ -486,6 +530,7 @@ export class ExploringGroupComponent implements Component {
 			out.push(line);
 		}
 		this.lastRenderedHeight = out.length;
+		if (!anyPending) this.cachedCollapsed = { width, lines: out };
 		return out;
 	}
 }

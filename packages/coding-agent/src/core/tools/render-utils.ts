@@ -122,11 +122,14 @@ export function formatToolDuration(ms: number): string {
 	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainder}s`;
 }
 
+// A tool's state can also contain extension-owned timers. Only cancel the native clock.
+const elapsedInterval = Symbol("elapsedInterval");
+
 /** Renderer state of {@link startToolTimer} and {@link toolTimerText}, kept in `ToolRenderContext.state`. */
 interface ToolTimerState {
 	startedAt?: number;
 	endedAt?: number;
-	interval?: ReturnType<typeof setInterval>;
+	[elapsedInterval]?: ReturnType<typeof setInterval>;
 }
 
 /** Start the row's clock once execution starts. Call from `renderCall`. */
@@ -138,6 +141,14 @@ export function startToolTimer(context: ToolRenderContext<ToolTimerState>): void
 	}
 }
 
+/** Release a row's clock even if its preview closes before the final result. */
+export function stopToolTimer(state: ToolTimerState): void {
+	if (state[elapsedInterval]) {
+		clearInterval(state[elapsedInterval]);
+		state[elapsedInterval] = undefined;
+	}
+}
+
 /**
  * The row's timing line, from `renderResult`: `Elapsed 4.2s` while the result is partial, redrawn
  * every second, and `Took 4.2s` once it is final. Undefined when the row has no start time and no
@@ -145,15 +156,11 @@ export function startToolTimer(context: ToolRenderContext<ToolTimerState>): void
  */
 export function toolTimerText(context: ToolRenderContext<ToolTimerState>, isPartial: boolean): string | undefined {
 	const state = context.state;
-	if (state.startedAt !== undefined && isPartial && !state.interval) {
-		state.interval = setInterval(() => context.invalidate(), 1000);
-	}
 	if (!isPartial || context.isError) {
 		state.endedAt ??= Date.now();
-		if (state.interval) {
-			clearInterval(state.interval);
-			state.interval = undefined;
-		}
+		stopToolTimer(state);
+	} else if (state.startedAt !== undefined && !state[elapsedInterval]) {
+		state[elapsedInterval] = setInterval(() => context.invalidate(), 1000);
 	}
 	// A final result's recorded duration wins: it is monotonic and survives reloads. The renderer's own clock is the
 	// fallback for live progress and for results stored without one.

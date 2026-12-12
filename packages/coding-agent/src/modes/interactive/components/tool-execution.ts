@@ -15,13 +15,19 @@ import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../
 /** What this component needs from a tool: how to draw it, without executing it. */
 export type { ToolRenderers };
 
-import { formatToolCallWithArgs, getTextOutput as getRenderedTextOutput } from "../../../core/tools/render-utils.ts";
+import {
+	formatToolCallWithArgs,
+	getTextOutput as getRenderedTextOutput,
+	stopToolTimer,
+} from "../../../core/tools/render-utils.ts";
 import { ensurePngTranscoder } from "../../../utils/image-convert.ts";
 import { theme } from "../theme/theme.ts";
 import { stopCodexToolBlink, wrapCodexToolRenderers } from "./codex-tool-renderer.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 
 const FALLBACK_PREVIEW_LINES = 10;
+
+export type ExploringChange = "content" | "pending" | "finished";
 
 export interface ToolExecutionOptions {
 	showImages?: boolean;
@@ -39,7 +45,7 @@ export class ToolExecutionComponent extends Container {
 	private selfRenderHeight = 0;
 	private callRendererComponent?: Component;
 	private resultRendererComponent?: Component;
-	private rendererState: any = {};
+	private readonly rendererState = {};
 	private imageComponents: Image[] = [];
 	/** Inputs of imageComponents, so updateDisplay can reuse images and keep their converted PNG data. */
 	private imageSources: Array<{ data: string; mimeType: string; widthCells: number }> = [];
@@ -67,6 +73,7 @@ export class ToolExecutionComponent extends Container {
 		durationMs?: number;
 	};
 	private hideComponent = false;
+	private exploringChangeListener?: (change: ExploringChange) => void;
 
 	constructor(
 		toolName: string,
@@ -185,6 +192,7 @@ export class ToolExecutionComponent extends Container {
 	updateArgs(args: any): void {
 		this.args = args;
 		this.argsPending = true;
+		this.exploringChangeListener?.("content");
 		this.ui.requestRender();
 	}
 
@@ -210,8 +218,10 @@ export class ToolExecutionComponent extends Container {
 		},
 		isPartial = false,
 	): void {
+		const wasPartial = this.isPartial;
 		this.result = result;
 		this.isPartial = isPartial;
+		this.exploringChangeListener?.(isPartial === wasPartial ? "content" : isPartial ? "pending" : "finished");
 		this.updateDisplay();
 	}
 
@@ -227,6 +237,16 @@ export class ToolExecutionComponent extends Container {
 
 	setLeadingSpacer(enabled: boolean): void {
 		this.leadingSpacer = enabled;
+	}
+
+	/** Whether this tool is still pending in an exploring group. */
+	get exploringPending(): boolean {
+		return this.isPartial;
+	}
+
+	/** Let the owning exploring group update its pending count and invalidate its summary. */
+	setExploringChangeListener(listener: ((change: ExploringChange) => void) | undefined): void {
+		this.exploringChangeListener = listener;
 	}
 
 	getExploringSnapshot(): {
@@ -251,6 +271,7 @@ export class ToolExecutionComponent extends Container {
 
 	setShowImages(show: boolean): void {
 		this.showImages = show;
+		this.exploringChangeListener?.("content");
 		this.updateDisplay();
 	}
 
@@ -314,6 +335,7 @@ export class ToolExecutionComponent extends Container {
 
 	dispose(): void {
 		stopCodexToolBlink(this.rendererState);
+		stopToolTimer(this.rendererState);
 	}
 
 	private updateDisplay(): void {
