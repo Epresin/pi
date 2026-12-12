@@ -26,6 +26,7 @@ export class RootDelivery {
 	private readonly unsubscribe: () => void;
 	private timer?: ReturnType<typeof setTimeout>;
 	private closed = false;
+	private interrupted = false;
 
 	constructor(session: AgentSession, registry: AgentRegistry) {
 		this.session = session;
@@ -48,11 +49,26 @@ export class RootDelivery {
 		this.arm();
 	}
 
-	arm(): void {
-		if (this.closed || this.timer || !this.mailbox.wakesRoot || this.session.isStreaming) return;
+	onSettled(aborted: boolean): void {
+		// A late child result is mail, not authority to undo the user's interrupt.
+		this.interrupted = aborted;
+		if (aborted) {
+			clearTimeout(this.timer);
+			this.timer = undefined;
+		} else {
+			this.arm();
+		}
+	}
+
+	private get canWake(): boolean {
+		return !this.closed && !this.interrupted && !this.session.isStreaming && this.mailbox.wakesRoot;
+	}
+
+	private arm(): void {
+		if (this.timer || !this.canWake) return;
 		this.timer = setTimeout(() => {
 			this.timer = undefined;
-			if (this.closed || !this.mailbox.wakesRoot || this.session.isStreaming) return;
+			if (!this.canWake) return;
 			// Navigation and manual compaction own the context. A successful branch switch
 			// closes this delivery; a cancelled navigation still needs to process the mail.
 			if (!this.session.isIdle) {

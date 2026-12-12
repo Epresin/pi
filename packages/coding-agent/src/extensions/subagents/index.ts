@@ -113,6 +113,13 @@ export function registerSubagents(pi: ExtensionAPI): CodexSubagentRuntime {
 		await runtime.rebindRootContext(ctx);
 	});
 
+	// Let a user prompt win the idle wake race. The committed message, not this proposal,
+	// acknowledges the batch, so no separate model turn is needed just to collect it.
+	pi.on("before_agent_start", (event) => {
+		const mailbox = runtime.delivery?.mailbox;
+		if (event.messageType === "user" && mailbox?.messages.length) return { message: mailbox.message() };
+	});
+
 	pi.on("agent_start", () => {
 		runtime.delivery?.mailbox.interrupt("Interrupted by new user input.");
 	});
@@ -128,7 +135,7 @@ export function registerSubagents(pi: ExtensionAPI): CodexSubagentRuntime {
 	});
 
 	pi.on("agent_settled", ({ aborted }) => {
-		if (!aborted) runtime.delivery?.arm();
+		runtime.delivery?.onSettled(aborted);
 	});
 
 	pi.on("session_shutdown", (event) => runtime.disposeAll(event));
