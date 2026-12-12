@@ -132,6 +132,8 @@ describe("read line range display", () => {
 			{ requestRender() {} } as TUI,
 			tempDir,
 		);
+		expect(stripVTControlCharacters(tool.render(120).join("\n")).trim()).toBe("• Reading notes.txt:25-37");
+		tool.setExpanded(true);
 		expect(stripVTControlCharacters(tool.render(120).join("\n"))).toContain("read notes.txt:25-37");
 
 		const tree = new TreeSelectorComponent(

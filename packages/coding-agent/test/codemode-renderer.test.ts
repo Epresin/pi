@@ -119,11 +119,24 @@ describe("codemode renderer", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		const tui = { requestRender: () => {} } as unknown as TUI;
-		const component = new ToolExecutionComponent("codemode", "call", { code: "" }, {}, codemodeRenderers, tui, "/");
+		const component = new ToolExecutionComponent(
+			"codemode",
+			"call",
+			{ code: "const x = 1;\nprint(x);" },
+			{},
+			codemodeRenderers,
+			tui,
+			"/",
+		);
 		const text = () => stripVTControlCharacters(component.render(120).join("\n"));
 		component.markExecutionStarted();
 		component.updateResult({ content: [], details: { calls: [] }, isError: false }, true);
-		vi.advanceTimersByTime(3_000);
+		vi.advanceTimersByTime(2_000);
+		expect(text().trim()).toBe("• codemode");
+		component.setExpanded(true);
+		vi.advanceTimersByTime(1_000);
+		expect(text()).toContain("const x = 1;");
+		expect(text()).toContain("print(x);");
 		expect(text()).toContain("Elapsed 3.0s");
 
 		component.updateResult({ content: [], details: { calls: [] }, isError: false, durationMs: 5_100 }, false);

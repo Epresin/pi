@@ -11,6 +11,13 @@ import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
 import { Box, type Component, Container, Text } from "@earendil-works/pi-tui";
 import type { ToolDefinition, ToolRenderers } from "../../../core/extensions/types.ts";
+import {
+	formatReadLineRange,
+	formatToolCallWithArgs,
+	getTextOutput,
+	startToolTimer,
+	toolTimerText,
+} from "../../../core/tools/render-utils.ts";
 import { highlightCode } from "../theme/theme.ts";
 
 type ToolTheme = Parameters<NonNullable<ToolDefinition["renderCall"]>>[1];
@@ -63,10 +70,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
 }
 
-function asPositiveInt(value: unknown): number | undefined {
-	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
-}
-
 function formatShortPath(rawPath: string | undefined, cwd: string): string {
 	const trimmed = rawPath?.trim();
 	if (!trimmed) return "...";
@@ -81,12 +84,8 @@ function formatShortPath(rawPath: string | undefined, cwd: string): string {
 }
 
 function formatReadRange(offset: unknown, limit: unknown): string {
-	const start = asPositiveInt(offset);
-	const count = asPositiveInt(limit);
-	if (start !== undefined && count !== undefined) return `:${start}-${start + count - 1}`;
-	if (start !== undefined) return `:${start}+`;
-	if (count !== undefined) return `:1-${count}`;
-	return "";
+	const range = formatReadLineRange(offset, limit);
+	return range && limit == null ? `${range}+` : range;
 }
 
 function formatCommandSummary(raw: string | undefined): string {
@@ -110,15 +109,6 @@ function formatHighlightedCommand(raw: string | undefined, theme: ToolTheme): st
 function formatMcpOrGenericName(toolName: string): string {
 	const match = /^mcp__(.+?)__(.+)$/.exec(toolName);
 	return match ? `${match[1]}/${match[2]}` : toolName;
-}
-
-function extractResultText(content: Array<{ type: string; text?: string }> | undefined): string {
-	if (!Array.isArray(content)) return "";
-	return content
-		.filter((part) => part.type === "text" && typeof part.text === "string")
-		.map((part) => part.text!)
-		.join("\n")
-		.trim();
 }
 
 function formatBuiltinBody(
@@ -241,36 +231,26 @@ export function wrapCodexToolRenderers(toolName: string, base: ToolRenderers | u
 		return base;
 	}
 
+	const timed = toolName === "bash" || toolName === "powershell" || toolName === "codemode";
 	return {
 		renderShell: "self",
 		renderCall(args, theme, context) {
 			const state = context.state as CodexShellState;
-			if (!context.isPartial) {
-				stopCodexToolBlink(state);
-			}
+			if (!context.isPartial || context.expanded) stopCodexToolBlink(state);
+			// The native clock must start even if the user expands a running command later.
+			if (timed) startToolTimer(context);
 
-			if (context.expanded && base?.renderCall) {
-				if (BUILTIN_TOOLS.has(toolName)) {
-					const component = base.renderCall(args, theme, {
-						...context,
-						lastComponent: state.__baseCall,
-					});
-					state.__baseCall = component;
-					return wrapHorizontalPad(component, context.outputPad);
+			if (context.expanded) {
+				if (!base?.renderCall) {
+					return new Text(
+						formatToolCallWithArgs(formatMcpOrGenericName(toolName), args, theme, true),
+						context.outputPad,
+						0,
+					);
 				}
-				const bullet = context.isPartial
-					? getPendingBullet(context, theme)
-					: getFinalBullet(context.isError, theme);
-				const body = formatLineBody(
-					toolName,
-					base.renderCall,
-					args,
-					context.isPartial ? "pending" : context.isError ? "error" : "done",
-					theme,
-					context,
-					state,
-				);
-				return new Text(`${bullet} ${body}`, context.outputPad, 0);
+				const component = base.renderCall(args, theme, { ...context, lastComponent: state.__baseCall });
+				state.__baseCall = component;
+				return wrapHorizontalPad(component, context.outputPad);
 			}
 
 			if (!context.isPartial) {
@@ -296,28 +276,10 @@ export function wrapCodexToolRenderers(toolName: string, base: ToolRenderers | u
 					state.__baseResult = component;
 					return wrapHorizontalPad(component, context.outputPad);
 				}
-				if (options.isPartial) {
-					return new Container();
-				}
-				const bullet = getFinalBullet(context.isError, theme);
-				const body = formatLineBody(
-					toolName,
-					base?.renderCall,
-					context.args,
-					context.isError ? "error" : "done",
-					theme,
-					{ ...context, isPartial: false },
-					state,
-				);
-				const rawText = extractResultText(result.content as any);
-				const lines = base?.renderCall
-					? rawText
-						? [theme.fg(context.isError ? "error" : "toolOutput", rawText)]
-						: []
-					: rawText
-						? [`${bullet} ${body}`, theme.fg(context.isError ? "error" : "toolOutput", rawText)]
-						: [`${bullet} ${body}`];
-				return lines.length > 0 ? new Text(lines.join("\n"), context.outputPad, 0) : new Container();
+				const output = getTextOutput(result, context.showImages);
+				return output
+					? new Text(theme.fg(context.isError ? "error" : "toolOutput", output), context.outputPad, 0)
+					: new Container();
 			}
 
 			// While streaming partial updates (e.g. bash `onUpdate`), `renderCall` already
@@ -326,6 +288,8 @@ export function wrapCodexToolRenderers(toolName: string, base: ToolRenderers | u
 				return new Container();
 			}
 
+			// A row collapsed before completion may still have a native elapsed-time interval.
+			if (timed) toolTimerText(context, false);
 			const bullet = getFinalBullet(context.isError, theme);
 			const body = formatLineBody(
 				toolName,
@@ -338,12 +302,16 @@ export function wrapCodexToolRenderers(toolName: string, base: ToolRenderers | u
 			);
 
 			if (context.isError) {
-				const errText = extractResultText(result.content as any);
+				const errText = getTextOutput(result, context.showImages).trim();
 				const firstLine = errText ? errText.split(/\r?\n/)[0] : "unknown error";
 				return new Text(`${bullet} ${body} ${theme.fg("error", `— ${firstLine}`)}`, context.outputPad, 0);
 			}
 
-			return new Text(`${bullet} ${body}`, context.outputPad, 0);
+			const unsupportedBy = toolName === "read" ? result.details?.imageUnsupportedByModel : undefined;
+			const warning = unsupportedBy
+				? theme.fg("warning", ` [${unsupportedBy} does not support images; it saw a placeholder instead]`)
+				: "";
+			return new Text(`${bullet} ${body}${warning}`, context.outputPad, 0);
 		},
 	};
 }
