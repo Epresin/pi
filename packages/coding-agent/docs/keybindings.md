@@ -144,6 +144,10 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.session.rename` | `ctrl+r` | Rename session |
 | `app.session.delete` | `ctrl+d` | Delete session |
 | `app.session.deleteNoninvasive` | `ctrl+backspace` | Delete session when query is empty |
+| `app.tasks.cancel` | `x` | Cancel the selected running task in `/tasks` |
+| `app.agents.interrupt` | `x` | Interrupt the selected agent in `/agents` or its read-only preview |
+| `app.agents.previous` / `app.agents.next` | `k` / `j` | Move up or down in `/agents` (also accepts the selection arrows) |
+| `app.agents.close` | `q` | Close the agents list or return from the preview |
 
 ### Models and Thinking
 

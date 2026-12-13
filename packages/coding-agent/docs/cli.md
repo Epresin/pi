@@ -129,7 +129,7 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-The EPI CLI starts with `read`, `bash`, `edit`, `write`, and `codemode` unless settings or command-line options change the selection. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +grep,-write` keeps the other default tools, enables `grep`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools` and reapplies command-line modifiers.
+The EPI CLI starts with `read`, `bash`, `edit`, `write`, `agent`, `agent_control`, and `codemode` unless settings or command-line options change the selection. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +grep,-write` keeps the other default tools, enables `grep`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools` and reapplies command-line modifiers.
 
 <a id="mcp-tools"></a>
 
@@ -158,6 +158,7 @@ The EPI CLI loads these built-in extensions by default. [SDK sessions](sdk.md#co
 
 | Extension tools | Purpose |
 |---|---|
+| `agent`, `agent_control` | Start and manage [named subagents](subagents.md) with separate conversation histories |
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and declare the matches for the next call |
 

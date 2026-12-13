@@ -40,6 +40,10 @@ Run `/thinking` to select the thinking level for the current model. Press `Ctrl+
 
 A session records model and thinking-level changes. Resuming the session restores them without changing defaults for new sessions.
 
+## Subagent models (EPI)
+
+Run `/agents-model` to choose a model and reasoning effort for `fast`, `balanced`, or `super`. Select `inherit` to take the parent effort at creation, or `(not set)` to remove the tier. These settings do not change `/model` or an existing [agent](subagents.md).
+
 ## Connect local models
 
 Pi integrates directly with the llama.cpp router. The router discovers GGUF files and loads models on demand. Pi's `/llama` command manages the router, while `/model` selects one of its loaded models.

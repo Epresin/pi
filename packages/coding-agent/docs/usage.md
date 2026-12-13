@@ -26,6 +26,8 @@ The startup header lists the instructions and resources Pi loaded. The editor bo
 
 Pi does not ask before every tool call. Review commands and changed files, and use a sandbox for untrusted or unattended work. See [Security](security.md).
 
+Run `/agents` to view [subagents](subagents.md) separately from `/tasks`. Press `Enter` to follow a live transcript without interrupting the main conversation, `x` to interrupt the selected agent, or `Esc` to return.
+
 ## Change direction
 
 You can send more input while Pi is working:
@@ -37,7 +39,7 @@ You can send more input while Pi is working:
 | Return queued messages to the editor | Press `Alt+Up` |
 | Stop the current task | Press `Escape` |
 
-A message sent with `Enter` guides the next response once the current response and its foreground tool calls finish. In EPI, steering can move an eligible call to the background early. Run `/tasks` to see [background tasks](background-tasks.md) or `/tasks cancel <id>` to stop one. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task. Aborting returns queued messages to the editor.
+A message sent with `Enter` guides the next response once the current response and its foreground tool calls finish. In EPI, steering can move an eligible call to the background early. Run `/tasks` to see [background tasks](background-tasks.md) and press `x` to stop the selected task. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task. Aborting returns queued messages to the editor.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

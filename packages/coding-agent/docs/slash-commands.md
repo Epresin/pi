@@ -24,7 +24,9 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | `/resume` | Resume another session |
 | `/name [name]` | Set the session display name, or show the current name when omitted |
 | `/session` | Show current session information and statistics |
-| `/tasks [cancel <id>]` | List [background tasks](background-tasks.md) in EPI or cancel one by ID |
+| `/agents` | Browse [subagents](subagents.md) in EPI. `Enter` opens the read-only transcript, `x` interrupts, `Esc` returns. |
+| `/agents-model` | Configure the model and effort for each [subagent tier](models.md#subagent-models-epi). |
+| `/tasks` | List [background tasks](background-tasks.md) in EPI. Select with the arrow keys, `x` to cancel, `Esc` to close. |
 | `/tree` | Navigate the session tree |
 | `/fork` | Create a new session from an earlier user message |
 | `/clone` | Duplicate the current session at its current position |
