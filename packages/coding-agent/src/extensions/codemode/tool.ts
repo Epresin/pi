@@ -129,7 +129,8 @@ export const CODEMODE_DOCS_PATH = join(getDocsPath(), "codemode.md");
 
 /** The fixed part of the description; the details live in {@link CODEMODE_DOCS_PATH}. */
 function describeScripts(models: boolean): string {
-	const reference = `With raw JavaScript, put additional call options on that first line. When a script does not work as described: ${CODEMODE_DOCS_PATH}.`;
+	const reference = `With raw JavaScript, put additional call options on that first line. When a script does not work as described: ${CODEMODE_DOCS_PATH}.
+Only the whole script can run in the background. Do not pass the foreground wait option to \`tools.*\`; nested calls wait for their final results.`;
 	return models
 		? `${CODEMODE_DESCRIPTION}\n\`models\`: classifiers and image generation, described in the same file. ${reference}`
 		: `${CODEMODE_DESCRIPTION}\n${reference}`;

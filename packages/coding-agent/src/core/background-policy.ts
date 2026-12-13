@@ -94,11 +94,14 @@ function isArgumentObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function rejectOverride(args: unknown): void {
+function rejectOverride(args: unknown, message = "yield_time_ms is not supported for this call"): void {
 	if (isArgumentObject(args) && Object.hasOwn(args, "yield_time_ms")) {
-		throw new Error("yield_time_ms is not supported for this call");
+		throw new Error(message);
 	}
 }
+
+const NESTED_YIELD_ERROR =
+	"yield_time_ms is only supported on top-level calls. For scripts, set it on the outer codemode call or in the first-line // @options: object.";
 
 /** Keep the original schema for scripts. Open schemas must not forward a hand-written override. */
 export function asNestedTool(tool: AgentTool, policy: BackgroundPolicy): AgentTool {
@@ -106,11 +109,11 @@ export function asNestedTool(tool: AgentTool, policy: BackgroundPolicy): AgentTo
 	return {
 		...tool,
 		prepareArguments(args) {
-			rejectOverride(args);
+			rejectOverride(args, NESTED_YIELD_ERROR);
 			return tool.prepareArguments ? tool.prepareArguments(args) : args;
 		},
 		async execute(id, args, signal, onUpdate) {
-			rejectOverride(args);
+			rejectOverride(args, NESTED_YIELD_ERROR);
 			return tool.execute(id, args, signal, onUpdate);
 		},
 	};

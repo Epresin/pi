@@ -132,6 +132,7 @@ describe("top-level yield_time_ms", () => {
 				properties: { yield_time_ms: { minimum: 0, maximum: 30_000 } },
 			});
 			expect(model.description).toContain(shell.description);
+			expect(model.description).not.toContain("`tools.*`");
 			expect(model.description).toContain(range);
 			expect(model.parameters).not.toHaveProperty("properties.yield_time_ms.description");
 			const params = { command: "test", timeout: 120 };
@@ -225,7 +226,9 @@ describe("top-level yield_time_ms", () => {
 			const { tool, model, run } = fixture(policy);
 			expect(model.parameters).toBe(tool.parameters);
 			expect(model.description).toBe(tool.description);
-			expect((await call(model, { path: "p", yield_time_ms: 1 })).isError).toBe(true);
+			const rejected = await call(model, { path: "p", yield_time_ms: 1 });
+			expect(rejected.isError).toBe(true);
+			expect(rejected.result.content).toMatchObject([{ text: "yield_time_ms is not supported for this call" }]);
 			expect(run).not.toHaveBeenCalled();
 			await call(model, { path: "p" });
 			expect(run).toHaveBeenCalledWith(
@@ -275,6 +278,8 @@ describe("codemode yield_time_ms", () => {
 		expect(grammar).toMatchObject({ type: "custom", description: model.description, format: { syntax: "lark" } });
 		expect(grammar).not.toHaveProperty("parameters");
 		expect(model.description).toContain("// @options:");
+		expect(model.description).toContain("Only the whole script can run in the background");
+		expect(model.description).toContain("Do not pass the foreground wait option to `tools.*`");
 		expect(model.description.match(/yield_time_ms/g)).toHaveLength(1);
 		expect(model.description.match(/Maximum foreground wait/g)).toHaveLength(1);
 	});

@@ -334,6 +334,25 @@ describe("AgentSession background tasks", () => {
 		expect(harness.session.getBackgroundTasks()).toEqual([]);
 	});
 
+	it("explains where to set yield_time_ms without starting a misconfigured nested shell", async () => {
+		const exec = vi.fn(async () => ({ exitCode: 0 }));
+		const bash = createBashToolDefinition(process.cwd(), { operations: { exec } });
+		const harness = await setup({ extensionFactories: [createCodemodeExtension(), (pi) => pi.registerTool(bash)] });
+		harness.setResponses([
+			call("codemode", { code: 'return await tools.bash({ command: "build", yield_time_ms: 0 });' }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("build");
+		const result = getToolResult(harness, "codemode");
+		expect(result.isError).toBe(true);
+		const error = getMessageText(result);
+		expect(error).toContain("yield_time_ms");
+		expect(error).toContain("outer codemode call");
+		expect(error).toContain("// @options:");
+		expect(exec).not.toHaveBeenCalled();
+		expect(harness.session.getBackgroundTasks()).toEqual([]);
+	});
+
 	it("yields only the outer codemode script, not its tool calls", async () => {
 		const job = gatedJob();
 		const harness = await setup({ extensionFactories: [createCodemodeExtension(), job.register] });
