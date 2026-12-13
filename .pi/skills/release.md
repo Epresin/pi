@@ -1,11 +1,26 @@
 ---
 name: release
-description: Prepare, publish, verify, and recover pi releases. Use for release preparation, local release smoke tests, publishing, and failed release CI or announcements.
+description: Prepare, publish, verify, and recover EPI GitHub releases or upstream Pi releases. Use for release smoke tests, publishing, and failed release CI or announcements.
 ---
 
 # Releasing pi
 
-Run repository commands from the repo root (two directories above this skill), unless instructed otherwise.
+Run repository commands from the repo root (two directories above this skill), unless instructed otherwise. Choose one release target. If the target is unclear, ask. A request to prepare or verify a release does not authorize publishing it.
+
+## EPI: Epresin/pi, branch `epi` only
+
+EPI ships a GitHub archive, not an npm release. Do not run the upstream steps below, `release:patch`, `release:minor`, or `/cl`. Do not add changelog entries on `epi`.
+
+1. **Confirm the target.** Verify the branch is `epi`, both fetch and push URLs for `origin` point to `Epresin/pi`, and `origin/epi` has not advanced beyond the local branch. Stop on unrelated changes. For a release that includes new work, check and commit the approved changes by topic and explicit path before the version bump. Choose the next unused `X.Y.Z-epr.N` for the upstream base. Check local and remote tags and GitHub Releases for `vX.Y.Z-epr.N`; stop on a collision or failed lookup.
+2. **Update only the EPI version metadata.** As in `v1.9.0-epr.7`, change `version` in `packages/coding-agent/package.json` and the exact `@earendil-works/pi-coding-agent` dev dependency in `packages/evals/package.json`. Keep other workspace versions and the upstream installer pins unchanged. Run `npm install --package-lock-only --ignore-scripts`. Check that only the two matching workspace fields changed in `package-lock.json`. Hydrate the pinned model catalog with `node scripts/update-model-catalog-pin.mjs --hydrate-only`, then run `npm run build:offline`, `npm run check`, `npm run check:released-changelogs`, and relevant tests. Resolve failures before continuing.
+3. **Publish the branch first.** With approval to commit the lockfile and publish, stage only `packages/coding-agent/package.json`, `packages/evals/package.json`, and `package-lock.json` by explicit path. Inspect `git status` and `git diff --cached`, commit the version bump with `PI_ALLOW_LOCKFILE_CHANGE=1`, and push only `epi` to `origin`. Record the commit SHA.
+4. **Gate the tag on that SHA.** Wait for branch CI. Manually dispatch `npm-audit.yml` and `publish-model-catalog.yml` on `epi` in `Epresin/pi`, setting `source_ref` to the recorded SHA and `publish=false` for the catalog. Require successful CI, audit, and catalog generation/validation for that commit. A skipped automatic catalog run does not count. If `origin/epi` moved, stop and recheck the target.
+5. **Publish one annotated tag.** Recheck that the tag and release are unused. With release approval, run `git tag -a "$tag" "$sha" -m "EPI $tag"` and `git push origin "refs/tags/$tag"`, where `tag` includes the leading `v` and `sha` is the verified commit. Never force, move, delete, or reuse a published tag. Wait for tag CI, `EPI Release`, and `Nix`; verify `origin/stable` fast-forwarded to the release commit. Do not push `stable` manually.
+6. **Verify the release.** Review `gh release view "$tag" --repo Epresin/pi`, including the generated notes and both assets. Use `gh release edit` with a reviewed notes file if the release needs corrected notes. In a fresh temporary directory outside the repo, download the release with `gh release download "$tag" --repo Epresin/pi`. Verify `SHA256SUMS.txt` names `epi-$tag.tar.gz` and run `sha256sum -c SHA256SUMS.txt` before extracting. From `epi-$tag/`, check `README.md`, `docs/codemode.md`, and `examples/extensions/README.md`, compile the bundled QuickJS WASM as in `.github/workflows/epi-release.yml`, and smoke-test `node dist/bundle/cli.js --version` (must equal `${tag#v}`) and `--help` with a temporary home and `PI_OFFLINE=1`. Report the release URL, checks, and any failures. Do not update the local installation unless requested.
+
+For recovery, inspect failed jobs before retrying. Do not rerun `EPI Release` against an existing release: it can overwrite assets. Correct published content with a new EPI version and tag.
+
+## Upstream Pi only: earendil-works/pi, branch `main`
 
 **Lockstep versioning**: all packages share one version; every release updates all together. `patch` = fixes + additions, `minor` = breaking changes. No major releases.
 
