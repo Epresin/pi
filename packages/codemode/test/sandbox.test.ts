@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	type CodemodeOutputItem,
 	CodemodeSandbox,
 	type CodemodeSandboxBase,
 	type CodemodeSandboxBaseOptions,
@@ -153,6 +154,36 @@ describe.each(Object.keys(BACKENDS))("%s backend", (name) => {
 				type: "text",
 				text: expect.stringMatching(/^Error: bad/),
 				console: true,
+			});
+		});
+
+		it("reports output in order before the next tool call and retains it in the result", async () => {
+			const seen: CodemodeOutputItem[] = [];
+			const sandbox = createSandbox([{ name: "count", execute: () => seen.length }]);
+			const result = await sandbox.execute(
+				`text("before"); const count = await tools.count("private"); console.warn("after");
+				image("data:image/png;base64,${PNG}"); return count;`,
+				{ onOutput: (item) => seen.push(item) },
+			);
+			expect(result).toMatchObject({ ok: true, value: 1, calls: [{ name: "count", status: "ok" }] });
+			expect(seen).toEqual([
+				{ type: "text", text: "before" },
+				{ type: "text", text: "after", console: true },
+				{ type: "image", data: PNG, mimeType: "image/png" },
+			]);
+			expect(result.output).toEqual(seen);
+		});
+
+		it("stops on a throwing output callback and keeps output through the failed callback", async () => {
+			const result = await createSandbox().execute('text("first"); text("late");', {
+				onOutput() {
+					throw new Error("observer failed");
+				},
+			});
+			expect(result).toMatchObject({
+				ok: false,
+				error: { kind: "sandbox", message: "Sandbox host failed: observer failed" },
+				output: [{ type: "text", text: "first" }],
 			});
 		});
 

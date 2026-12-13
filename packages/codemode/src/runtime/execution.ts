@@ -169,7 +169,7 @@ function checkGlobals(globals: readonly CodemodeDeclaredGlobal[]): void {
 /** Callbacks of a host-controlled run: its calls go to the caller, which answers them with `deliver()`. */
 type Control = Pick<CodemodeRunOptions, "onStarted" | "onCall" | "onIdle">;
 
-interface ExecutionOptions {
+interface ExecutionOptions extends Pick<CodemodeExecuteOptions, "onOutput"> {
 	code: string;
 	tools: readonly CodemodeDeclaredTool[];
 	globals: readonly CodemodeDeclaredGlobal[];
@@ -198,6 +198,7 @@ class Execution {
 	private readonly signal: AbortSignal | undefined;
 	private readonly timer: ReturnType<typeof setTimeout> | undefined;
 	private readonly output: CodemodeOutputItem[] = [];
+	private readonly onOutput: CodemodeExecuteOptions["onOutput"];
 	private readonly calls: CodemodeCall[] = [];
 	private readonly pending = new Map<number, PendingCall>();
 	/** Whether the execution has its outcome. */
@@ -209,6 +210,7 @@ class Execution {
 		});
 		this.executors = options.executors;
 		this.control = options.control;
+		this.onOutput = options.onOutput;
 		this.signal = options.signal;
 
 		if (Number.isFinite(options.timeoutMs)) {
@@ -333,6 +335,7 @@ class Execution {
 		switch (message.type) {
 			case "output":
 				this.output.push(message.item);
+				this.onOutput?.(message.item);
 				break;
 			case "call":
 				if (this.pending.has(message.id)) throw new BridgeError(`duplicate call id ${message.id}`);
@@ -506,6 +509,7 @@ export class CodemodeSandboxBase {
 			tools: [...tools.values()],
 			globals: [...this.globalsByName.values()],
 			executors: { tools, globals: this.globalsByName },
+			onOutput: options.onOutput,
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
 			signal: options.signal,
 			memoryLimitBytes: this.memoryLimitBytes,

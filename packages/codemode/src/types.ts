@@ -244,6 +244,8 @@ export interface CodemodeRun {
 
 export interface CodemodeExecuteOptions {
 	signal?: AbortSignal;
+	/** Called synchronously as each item is added to `result.output`. Throwing ends the execution with a sandbox error. */
+	onOutput?(item: Readonly<CodemodeOutputItem>): void;
 	/** Overrides the sandbox default for this execution. */
 	timeoutMs?: number;
 	/**
