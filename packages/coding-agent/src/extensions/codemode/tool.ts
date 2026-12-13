@@ -267,6 +267,14 @@ function prepareCodemodeArguments(input: unknown): CodemodeToolInput & { yield_t
 	return { ...args, code, yield_time_ms };
 }
 
+// Extract only a call name from the first code line, never literal values or nested tool arguments.
+function scriptTaskLabel({ code }: CodemodeToolInput): string | undefined {
+	const line = code.split(/\r?\n/).find((line) => !/^\s*(?:\/\/|$)/.test(line));
+	return line?.match(
+		/^\s*(?:(?:const|let|var)\s+\w+\s*=\s*|return\s+)?(?:await\s+)?((?:tools|models|Promise)\.\w+|api)\s*\(/,
+	)?.[1];
+}
+
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
 ): BuiltinToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
@@ -278,6 +286,7 @@ export function createCodemodeToolDefinition(
 		promptGuidelines: [...codemodeToolSystemPromptContribution.guidelines],
 		parameters: codemodeSchema,
 		background: { mode: "auto", yieldMs: DEFAULT_YIELD_MS, allowOverride: true },
+		backgroundLabel: scriptTaskLabel,
 		prepareArguments: prepareCodemodeArguments,
 		// Scripts must not start other scripts.
 		exposure: "model-only",

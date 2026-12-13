@@ -568,8 +568,10 @@ export class AgentSession {
 	constructor(config: AgentSessionConfig) {
 		this._background = new BackgroundTasks({
 			steering: () => this._steeringMessages.length > 0,
-			// Raw progress must not bypass an extension that may redact the actual tool result.
-			canPreview: () => !this._extensionRunner.hasHandlers("tool_result"),
+			// Unfiltered progress must not bypass a tool hook; final summaries must also respect delivery rewrites.
+			canPreview: (kind) =>
+				!this._extensionRunner.hasHandlers("tool_result") &&
+				(kind === "progress" || !this._extensionRunner.hasHandlers("message_end")),
 			activate: () => this._activateBackgroundControls(),
 			// A completion can arrive after a model switch or a virtual model reroute.
 			source: () => {

@@ -1,17 +1,23 @@
 // Background completions are data, not another tool result for the already paired call.
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { NestedToolCalls } from "@earendil-works/pi-ai";
+import { replaceControlCharacters, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { writeOutputFile } from "../utils/output-files.ts";
 import type { CustomMessage } from "./messages.ts";
 import type { SessionEntry } from "./session-manager.ts";
-import { DEFAULT_MAX_BYTES, truncateTail } from "./tools/truncate.ts";
+import { formatToolDuration } from "./tools/render-utils.ts";
+import { DEFAULT_MAX_BYTES, sliceHead, truncateTail } from "./tools/truncate.ts";
 
 export interface BackgroundTaskInfo {
 	readonly id: string;
 	readonly toolName: string;
+	readonly label?: string;
+	/** Agent executions use the same outbox but are addressed only by name. */
+	readonly agentName?: string;
 	readonly toolCallId: string;
 	readonly status: "running" | "completed" | "failed" | "cancelled" | "interrupted";
 	readonly startedAt: number;
+	readonly endedAt?: number;
 }
 
 export interface BackgroundResult {
@@ -23,6 +29,26 @@ export interface BackgroundResult {
 export const BACKGROUND_RESULT = "background-result";
 export const BACKGROUND_COMPLETION = "background-completion";
 export const BACKGROUND_ACK = "background-ack";
+
+/** Task labels are public in both the transcript and the task list. */
+export function normalizeTaskLabel(label: string): string | undefined {
+	const text = replaceControlCharacters(stripTerminalSequences(label)).replace(/\s+/g, " ").trim();
+	return text.length > 80 ? `${sliceHead(text, 79)}…` : text || undefined;
+}
+
+export function taskIdentity(task: BackgroundTaskInfo): string {
+	return task.agentName ? `Agent ${task.agentName}` : `Background task ${task.id} (${taskTitle(task)})`;
+}
+
+export function taskTitle(task: BackgroundTaskInfo): string {
+	return task.label ? `${task.toolName}: ${task.label}` : task.toolName;
+}
+
+/** A restored interrupted call has no known end time. Never let its elapsed time grow. */
+export function taskElapsedMs(task: BackgroundTaskInfo, now: number): number | undefined {
+	const end = task.status === "running" ? now : task.endedAt;
+	return end === undefined ? undefined : Math.max(0, end - task.startedAt);
+}
 
 // Details and custom entries may come from extensions or a session file.
 function isTaskInfo(value: unknown): value is BackgroundTaskInfo {
@@ -37,6 +63,10 @@ function isTaskInfo(value: unknown): value is BackgroundTaskInfo {
 		typeof value.toolCallId === "string" &&
 		"startedAt" in value &&
 		typeof value.startedAt === "number" &&
+		(!("agentName" in value) ||
+			(typeof value.agentName === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(value.agentName))) &&
+		(!("endedAt" in value) || typeof value.endedAt === "number") &&
+		(!("label" in value) || (typeof value.label === "string" && value.label === normalizeTaskLabel(value.label))) &&
 		"status" in value &&
 		(value.status === "running" ||
 			value.status === "completed" ||
@@ -163,9 +193,15 @@ export function backgroundMessage(
 ): CustomMessage & { content: AgentToolResult["content"] } {
 	const content: AgentToolResult["content"] = [];
 	const calls: NestedToolCalls[] = [];
+	const timestamp = Date.now();
 	for (const { task, content: output, nestedCalls } of results) {
+		const elapsed = taskElapsedMs(task, timestamp);
+		const duration = elapsed === undefined ? "" : ` in ${formatToolDuration(elapsed)}`;
 		content.push(
-			{ type: "text", text: `[Background task ${task.id} (${task.toolName}) ${task.status}; tool output follows]` },
+			{
+				type: "text",
+				text: `[${taskIdentity(task)} ${task.status}${duration}; tool output follows]`,
+			},
 			...output,
 		);
 		if (nestedCalls) calls.push(nestedCalls);
@@ -174,7 +210,7 @@ export function backgroundMessage(
 		role: "custom",
 		customType: BACKGROUND_RESULT,
 		display: true,
-		timestamp: Date.now(),
+		timestamp,
 		content,
 		details: {
 			backgroundTasks: results.map((row) => row.task),

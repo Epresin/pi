@@ -701,6 +701,9 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	/** When a top-level call may return a task handle instead of waiting for completion. Default: disabled. */
 	background?: BackgroundPolicy;
 
+	/** Short public label for a yielded call. Omit private arguments; labels appear in messages and history. */
+	backgroundLabel?(params: Static<TParams>): string | undefined;
+
 	/** Execute the tool. */
 	execute(
 		toolCallId: string,

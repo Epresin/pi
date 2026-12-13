@@ -49,6 +49,7 @@ async function setup(options: HarnessOptions = {}) {
 		isInitialized: boolean;
 		chatContainer: Container;
 		footerContainer: Container;
+		editorContainer: Container;
 		defaultEditor: { onSubmit?: (text: string) => void };
 		setupEditorSubmitHandler(): void;
 		renderer: TuiAltScreen;
@@ -75,6 +76,7 @@ describe("interactive transcript", () => {
 						description: "Run a job",
 						parameters: Type.Object({ name: Type.String() }),
 						background: { mode: "always" },
+						backgroundLabel: ({ name }) => name,
 						renderCall: ({ name }) => new Text(`Job: ${name}`, 0, 0),
 						renderResult,
 						async execute(_id, { name }, signal) {
@@ -112,22 +114,32 @@ describe("interactive transcript", () => {
 		expect(text()).toContain(secondId);
 		expect(renderResult).not.toHaveBeenCalled();
 
+		const panel = () => stripAnsi(view.editorContainer.render(120).join("\n"));
+		await submit("/tasks");
+		const selector = view.editorContainer.children[0];
+		expect(panel()).toContain(firstId);
+		expect(panel()).toContain(secondId);
+		expect(panel()).toContain("x cancel");
+		expect(panel()).not.toContain("/tasks cancel");
 		release.resolve();
 		await vi.waitFor(() => expect(text()).toContain("completion received"));
 		expect(text()).toContain("finished first");
 		expect(footer()).toContain("1 running (/tasks)");
-		await submit("/tasks");
-		expect(text()).toContain(`${firstId}  job  completed`);
-		expect(text()).toContain(`${secondId}  job  running`);
-		await submit(`/tasks cancel ${secondId} extra`);
-		expect(text()).toContain("Usage: /tasks");
-		await submit(`/tasks cancel ${secondId}`);
+		expect(panel()).toMatch(/job +completed .*first/);
+		expect(panel().indexOf(secondId)).toBeLessThan(panel().indexOf(firstId));
+		// The completed selection moved down. Cancelling must not hit its replacement.
+		selector.handleInput!("x");
+		expect(session.getBackgroundTasks().find((task) => task.id === secondId)?.status).toBe("running");
+		selector.handleInput!("\x1b[A");
+		selector.handleInput!("x");
 		await vi.waitFor(() => expect(text()).toContain("cancellation received"));
 		expect(footer()).not.toContain("/tasks");
-		await submit("/tasks");
-		expect(text()).toContain(`${secondId}  job  cancelled`);
+		expect(panel()).toMatch(/job +cancelled .*second/);
+		selector.handleInput!("\x1b");
+		expect(view.editorContainer.children[0]).toBe(view.defaultEditor);
 		await submit(`/tasks cancel ${secondId}`);
-		expect(text()).toContain("No running background task");
+		expect(text()).toContain("Usage: /tasks");
+		expect(harness.faux.state.callCount).toBe(4);
 	});
 
 	it("keeps pre-compaction history in the UI but not in the next request, including after rebuild", async () => {

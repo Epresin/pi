@@ -25,6 +25,7 @@ async function setup({ mode, ...options }: HarnessOptions & { mode?: "print" | "
 			description: "Run a job.",
 			parameters: Type.Object({}),
 			background: { mode: "always" },
+			backgroundLabel: () => "sample job",
 			async execute(_id, _args, signal) {
 				signals.push(signal);
 				// Simulate a tool that still reports success after its owner has gone away.
@@ -94,6 +95,8 @@ describe("AgentSession background task lifecycle", () => {
 		const resumed = await reopen();
 		await setImmediate();
 		expect(resumed.session.getBackgroundTasks()).toEqual([task]);
+		expect(task.label).toBe("sample job");
+		expect(task.endedAt).toBeGreaterThanOrEqual(task.startedAt);
 		expect(resumed.faux.state.callCount).toBe(0);
 		expect(deliveries(resumed)).toEqual([]);
 		let received: string[] = [];
@@ -111,6 +114,7 @@ describe("AgentSession background task lifecycle", () => {
 		const again = await reopen();
 		again.setResponses([fauxAssistantMessage("done")]);
 		await again.session.prompt("next");
+		expect(again.session.getBackgroundTasks()).toEqual([task]);
 		expect(deliveries(again)).toHaveLength(1);
 		expect(outputs(again.session.messages)).toHaveLength(1);
 		expect(signals).toHaveLength(1);

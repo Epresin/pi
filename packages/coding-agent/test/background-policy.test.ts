@@ -59,6 +59,27 @@ describe("background policy declarations", () => {
 		expect(createToolDefinitionFromAgentTool(createBashTool(".")).background).toEqual(auto);
 	});
 
+	it("derives public labels without copying shell arguments or JavaScript literals", () => {
+		for (const shell of [createBashToolDefinition("."), createPowerShellToolDefinition(".")]) {
+			const label = shell.backgroundLabel!;
+			expect(label({ command: "  npm run build:offline -- --token=private" })).toBe("npm run build:offline");
+			expect(label({ command: "dotnet test Example.csproj" })).toBe("dotnet test");
+			expect(label({ command: "./gradlew build --no-daemon" })).toBe("./gradlew build");
+			expect(label({ command: "curl https://example.com/private" })).toBe("curl");
+			expect(label({ command: "TOKEN=private npm run build" })).toBeUndefined();
+		}
+		const sdk = createToolDefinitionFromAgentTool(createBashTool("."));
+		expect(sdk.backgroundLabel?.({ command: "git status --short" })).toBe("git status");
+		const script = createCodemodeToolDefinition().backgroundLabel!;
+		expect(
+			script({
+				code: '// @options: {"timeout_ms":2000}\n\n// private\nreturn await tools.bash({command:"private"})',
+			}),
+		).toBe("tools.bash");
+		expect(script({ code: "const jobs = await Promise.allSettled([])" })).toBe("Promise.allSettled");
+		expect(script({ code: 'text("private tools.secret()")' })).toBeUndefined();
+	});
+
 	it("enables only the shell tools and codemode among the built-ins", () => {
 		for (const definition of Object.values(createAllToolDefinitions("."))) {
 			expect(definition.background).toEqual(["bash", "powershell"].includes(definition.name) ? auto : disabled);

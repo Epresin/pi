@@ -282,6 +282,26 @@ export interface ShellToolConfig {
 	tempFilePrefix: string;
 }
 
+// A public task label must not copy arbitrary arguments (tokens, URLs, inline code or environment values).
+const SHELL_TASK_ACTION =
+	/^(?:build|check|clean|compile|diff|fetch|install|lint|log|publish|restore|run|show|start|status|test|typecheck|watch)$/;
+
+function shellTaskLabel({ command }: BashToolInput): string | undefined {
+	const [program, action, script] = command.trimStart().split(/\s+/, 3);
+	if (!/^(?:\.[/\\])?[\w.-]+$/.test(program)) return undefined;
+	if (!action || !SHELL_TASK_ACTION.test(action)) return program;
+	const parts = [program, action];
+	if (
+		action === "run" &&
+		/^(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?$/i.test(program) &&
+		script &&
+		/^[\w.-]+(?::[\w.-]+)*$/.test(script)
+	) {
+		parts.push(script);
+	}
+	return parts.join(" ");
+}
+
 export function createShellToolDefinition(
 	cwd: string,
 	config: ShellToolConfig,
@@ -299,6 +319,7 @@ export function createShellToolDefinition(
 		promptGuidelines: exposeSessionEnvironment && config.promptGuidelines ? [...config.promptGuidelines] : undefined,
 		parameters: bashSchema,
 		background: { mode: "auto", yieldMs: DEFAULT_YIELD_MS, allowOverride: true },
+		backgroundLabel: shellTaskLabel,
 		outputSchema: bashOutputSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(

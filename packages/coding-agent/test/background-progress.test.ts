@@ -2,9 +2,9 @@ import { runToolCall } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createBackgroundControls } from "../src/core/background-controls.ts";
+import { createBackgroundControls, formatTaskRow, orderedTasks } from "../src/core/background-controls.ts";
 import { BackgroundProgress, reportBackgroundText } from "../src/core/background-progress.ts";
-import { BackgroundTasks } from "../src/core/background-tasks.ts";
+import { type BackgroundTaskInfo, BackgroundTasks } from "../src/core/background-tasks.ts";
 import { OutputAccumulator } from "../src/core/tools/output-accumulator.ts";
 import { wrapToolDefinition } from "../src/core/tools/tool-definition-wrapper.ts";
 
@@ -34,6 +34,28 @@ describe("background output previews", () => {
 		expect(progress.remaining([fauxText(full)])).toEqual([fauxText(full)]);
 	});
 
+	it("keeps one bounded snapshot independent of wait's unread position", () => {
+		const progress = new BackgroundProgress();
+		reportBackgroundText(progress.update, "one\n");
+		expect(progress.peek()).toBe("one\n");
+		expect(progress.read(100)).toBe("one\n");
+		reportBackgroundText(progress.update, "two");
+		expect(progress.peek()).toBe("one\ntwo");
+		expect(progress.peek()).toBe("one\ntwo");
+		expect(progress.read(100)).toBe("two");
+		expect(progress.read(100)).toBe("");
+		expect(progress.peek()).toBe("one\ntwo");
+		expect(progress.remaining([fauxText("one\ntwo!")])).toEqual([fauxText("!")]);
+
+		const tail = "b".repeat(8192);
+		reportBackgroundText(progress.update, tail);
+		expect(progress.peek()).toBe(`[Earlier progress omitted]\n${tail}`);
+		expect(progress.read(8192)).toBe(tail);
+		reportBackgroundText(progress.update, "c");
+		expect(progress.read(8192)).toBe("c");
+		expect(progress.peek()).toBe(`[Earlier progress omitted]\n${tail.slice(1)}c`);
+	});
+
 	it("does not treat repeated snapshots or metadata as new output", () => {
 		const progress = new BackgroundProgress();
 		const update = { content: [fauxText("ready")], details: {} };
@@ -46,6 +68,31 @@ describe("background output previews", () => {
 		expect(progress.read(20)).toBe("");
 		const formatted = [fauxText("ready\n"), fauxText("body")];
 		expect(progress.remaining(formatted)).toEqual(formatted);
+	});
+});
+
+describe("background task rows", () => {
+	it("keeps active rows stable, orders finished tasks by end time, and never invents interrupted durations", () => {
+		const base: BackgroundTaskInfo = {
+			id: "first",
+			toolName: "bash",
+			toolCallId: "id",
+			status: "running",
+			startedAt: 1000,
+		};
+		const rows: BackgroundTaskInfo[] = [
+			{ ...base, id: "old", status: "failed", endedAt: 3100 },
+			base,
+			{ ...base, id: "unknown", status: "interrupted" },
+			{ ...base, id: "second", startedAt: 1100 },
+			{ ...base, id: "last", status: "cancelled", endedAt: 6000 },
+		];
+		const sorted = orderedTasks(rows);
+		expect(sorted.map((row) => row.id)).toEqual(["first", "second", "last", "old", "unknown"]);
+		expect(formatTaskRow(sorted[0], 9100)).toContain("8.1s");
+		expect(formatTaskRow(sorted[2], 9100)).toContain("5.0s");
+		expect(formatTaskRow(sorted[3], 9100)).toContain("2.1s");
+		expect(formatTaskRow(sorted[4], 9100)).toContain("—");
 	});
 });
 

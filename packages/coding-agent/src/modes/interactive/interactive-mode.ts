@@ -193,6 +193,7 @@ import {
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "./components/status-indicator.ts";
+import { TaskSelector } from "./components/task-selector.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
@@ -7265,19 +7266,18 @@ export class InteractiveMode {
 	}
 
 	private handleTasksCommand(text: string): void {
-		const [, action, id, extra] = text.split(/\s+/);
-		if (!action) {
-			const tasks = this.session.getBackgroundTasks();
-			const rows = tasks.map((task) => `${task.id}  ${task.toolName}  ${task.status}`);
-			if (tasks.some((task) => task.status === "running")) rows.push("Cancel with /tasks cancel <id>");
-			this.showStatus(rows.join("\n") || "No background tasks in this session.");
-		} else if (action !== "cancel" || !id || extra) {
-			this.showWarning("Usage: /tasks or /tasks cancel <id>");
-		} else if (this.session.cancelBackgroundTask(id)) {
-			this.showStatus(`Cancelled background task ${id}.`);
-		} else {
-			this.showWarning("No running background task with that ID. Use /tasks to list tasks.");
+		if (text !== "/tasks") {
+			this.showWarning("Usage: /tasks");
+			return;
 		}
+		if (!this.session.getBackgroundTasks().length) {
+			this.showStatus("No background tasks in this session.");
+			return;
+		}
+		this.showSelector((done) => {
+			const selector = new TaskSelector(this.session, done, () => this.ui.requestRender());
+			return { component: selector, focus: selector, dispose: () => selector.dispose() };
+		});
 	}
 
 	private handleSessionCommand(): void {

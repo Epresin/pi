@@ -62,6 +62,42 @@ describe("background result delivery", () => {
 		expect(harness.session.getBackgroundTasks().map((task) => task.status)).toEqual(["completed", "failed"]);
 	});
 
+	it("only labels detached calls and does not orphan work if labeling fails", async () => {
+		const label = vi.fn(({ name }: { name: string }) => {
+			if (name === "bad") throw new Error("cannot label");
+			return name.repeat(90);
+		});
+		const harness = await setup((pi) =>
+			pi.registerTool({
+				name: "generate",
+				label: "Generate",
+				description: "Generate a report.",
+				parameters: Type.Object({ name: Type.String() }),
+				background: { mode: "auto", yieldMs: 10000, allowOverride: true },
+				backgroundLabel: label,
+				async execute(_id, { name }) {
+					return { content: [fauxText(`result: ${name}`)], details: {} };
+				},
+			}),
+		);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("generate", { name: "foreground" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage(
+				["a", "bad"].map((name) => fauxToolCall("generate", { name, yield_time_ms: 0 })),
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("generate");
+		expect(label).toHaveBeenCalledTimes(2);
+		const [first, second] = harness.session.getBackgroundTasks();
+		expect(first.label).toBe(`${"a".repeat(79)}…`);
+		expect(second.label).toBeUndefined();
+		const report = deliveries(harness).map(getMessageText).join("\n");
+		expect(report).toContain(`(generate: ${first.label}) completed in`);
+		expect(report).toContain("result: bad");
+	});
+
 	it("preserves nested operations and counts direct and nested usage once against the issuing model", async () => {
 		const gate = Promise.withResolvers<void>();
 		const harness = await setup((pi) => {

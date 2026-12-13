@@ -1,8 +1,8 @@
 // A session owns the execution after a model-facing call yields. Tools never have to restart.
 import { randomUUID } from "node:crypto";
 import type { AgentMessage, AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
-import type { NestedToolCalls } from "@earendil-works/pi-ai";
-import { BackgroundProgress } from "./background-progress.ts";
+import { contentText, type NestedToolCalls } from "@earendil-works/pi-ai";
+import { BackgroundProgress, MAX_PREVIEW_CHARS } from "./background-progress.ts";
 import {
 	BACKGROUND_ACK,
 	BACKGROUND_COMPLETION,
@@ -12,9 +12,14 @@ import {
 	backgroundMessage,
 	deliveredTasks,
 	limitBackgroundContent,
+	normalizeTaskLabel,
 	restoreBackgroundResults,
+	taskElapsedMs,
+	taskIdentity,
 } from "./background-results.ts";
+import type { ToolDefinition } from "./extensions/types.ts";
 import type { SessionEntry } from "./session-manager.ts";
+import { sliceTail } from "./tools/truncate.ts";
 
 export { type BackgroundTaskInfo, isBackgroundReceipt } from "./background-results.ts";
 
@@ -23,7 +28,7 @@ type TaskSource = { provider: string; model: string } | undefined;
 interface BackgroundHost {
 	source(): TaskSource;
 	steering(): boolean;
-	canPreview(): boolean;
+	canPreview(kind: "progress" | "result"): boolean;
 	activate(): void;
 	finalize(
 		task: BackgroundTaskInfo,
@@ -56,6 +61,7 @@ export class BackgroundTasks {
 	private readonly tasks = new Map<string, BackgroundTaskInfo>();
 	private readonly running = new Map<string, { controller: AbortController; progress: BackgroundProgress }>();
 	private readonly pending = new Map<string, BackgroundResult>();
+	private readonly recentOutput = new Map<string, string>();
 	// Only one delivery can be committing at a time: wait runs sequentially, auto-delivery between batches.
 	private proposal?: { target: AgentMessage | string; tasks: BackgroundTaskInfo[] };
 	/** Only receipts we actually issued bypass the final output hook, never matching extension data. */
@@ -74,6 +80,10 @@ export class BackgroundTasks {
 	get hasPending(): boolean {
 		return this.pending.size > 0;
 	}
+	get hasOrdinaryTasks(): boolean {
+		for (const task of this.tasks.values()) if (!task.agentName) return true;
+		return false;
+	}
 	get hasTasks(): boolean {
 		return this.tasks.size > 0;
 	}
@@ -87,7 +97,7 @@ export class BackgroundTasks {
 	}
 
 	list(): readonly BackgroundTaskInfo[] {
-		return [...this.tasks.values()];
+		return [...this.tasks.values()].filter((task) => !task.agentName);
 	}
 
 	subscribe(listener: () => void): () => void {
@@ -102,13 +112,14 @@ export class BackgroundTasks {
 	}
 
 	/** Run once, forwarding abort and updates only until control returns to the model. */
-	async run(
-		tool: AgentTool,
+	async run<T extends Pick<AgentTool, "name" | "execute"> & Pick<ToolDefinition, "backgroundLabel">>(
+		tool: T,
 		yieldMs: number,
 		toolCallId: string,
 		args: Record<string, unknown>,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback,
+		agentName?: string,
 	): Promise<AgentToolResult<unknown>> {
 		signal?.throwIfAborted();
 		if (this.running.size + this.steerListeners.size >= MAX_RUNNING) {
@@ -130,9 +141,24 @@ export class BackgroundTasks {
 			const result = immediate ? undefined : await Promise.race([completion, yieldNow.promise]);
 			if (result) return result;
 			if (signal?.aborted) return await completion;
-			const first = !this.hasTasks;
+			const first = !this.hasTasks || (!agentName && !this.hasOrdinaryTasks);
 			const id = randomUUID().slice(0, 12);
-			const task: BackgroundTaskInfo = { id, toolName: tool.name, toolCallId, status: "running", startedAt };
+			let label: string | undefined;
+			try {
+				label = normalizeTaskLabel(tool.backgroundLabel?.(args) ?? "");
+			} catch (error) {
+				// Label generation must never orphan a call that has already started.
+				this.host.error(error);
+			}
+			const task: BackgroundTaskInfo = {
+				id,
+				toolName: tool.name,
+				toolCallId,
+				status: "running",
+				startedAt,
+				...(label && { label }),
+				...(agentName && { agentName }),
+			};
 			this.tasks.set(id, task);
 			this.running.set(id, { controller, progress });
 			void this.finish(task, args, completion, source).catch(this.host.error);
@@ -142,7 +168,7 @@ export class BackgroundTasks {
 				content: [
 					{
 						type: "text",
-						text: `[Background task ${id} (${tool.name}) running. Its result will be delivered automatically.]`,
+						text: `[${taskIdentity(task)} running. Its result will be delivered automatically.]`,
 					},
 				],
 				details: { backgroundTask: task },
@@ -164,25 +190,37 @@ export class BackgroundTasks {
 		source: TaskSource,
 	): Promise<void> {
 		const result = await completion;
+		const endedAt = Date.now();
 		const active = this.running.get(task.id);
 		if (!active) return;
 		try {
 			const { content, isError, nestedCalls } = await this.host.finalize(task, args, result, source);
-			this.complete({
-				task: { ...task, status: isError ? "failed" : "completed" },
-				content: active.progress.remaining(await limitBackgroundContent(content)),
-				nestedCalls,
-			});
+			const output = await limitBackgroundContent(content);
+			this.complete(
+				{
+					task: { ...task, endedAt, status: isError ? "failed" : "completed" },
+					content: task.agentName ? output : active.progress.remaining(output),
+					nestedCalls,
+				},
+				output,
+			);
 		} catch (error) {
-			this.complete({ task: { ...task, status: "failed" }, content: failure(error).content });
+			this.complete({ task: { ...task, endedAt, status: "failed" }, content: failure(error).content });
 		}
 	}
 
-	private complete(result: BackgroundResult): void {
+	private complete(result: BackgroundResult, output = result.content): void {
 		const { task } = result;
 		// Cancellation and a late tool resolution compete for one terminal transition.
 		if (!this.running.delete(task.id)) return;
 		this.tasks.set(task.id, task);
+		// Keep only the bounded, finalized text, never raw updates or structured tool details.
+		if (!task.agentName && this.host.canPreview("result")) {
+			const text = contentText(output, "\n");
+			const tail = sliceTail(text, MAX_PREVIEW_CHARS);
+			if (tail)
+				this.recentOutput.set(task.id, tail.length < text.length ? `[Earlier output omitted]\n${tail}` : tail);
+		}
 		this.pending.set(task.id, result);
 		try {
 			this.host.persist(BACKGROUND_COMPLETION, result);
@@ -195,12 +233,36 @@ export class BackgroundTasks {
 	}
 
 	cancel(id: string): boolean {
+		if (this.tasks.get(id)?.agentName) return false;
+		return this.stop(id);
+	}
+
+	/** The agent's public tool activity uses the same bounded, non-consuming snapshot as wait. */
+	agentProgress(signal: AbortSignal): string | undefined {
+		if (!this.host.canPreview("progress")) return undefined;
+		for (const active of this.running.values()) {
+			if (active.controller.signal === signal) return active.progress.peek();
+		}
+		return undefined;
+	}
+
+	/** A previous run of the same agent can still be finalizing inside a result hook. */
+	cancelAgent(signal: AbortSignal): void {
+		for (const [id, active] of this.running) {
+			if (active.controller.signal === signal && this.tasks.get(id)?.agentName) {
+				this.stop(id);
+				return;
+			}
+		}
+	}
+
+	private stop(id: string): boolean {
 		const active = this.running.get(id);
 		const task = this.tasks.get(id);
 		if (!active || !task) return false;
 		active.controller.abort();
 		this.complete({
-			task: { ...task, status: "cancelled" },
+			task: { ...task, status: "cancelled", endedAt: Date.now() },
 			content: [{ type: "text", text: "Cancellation requested." }],
 		});
 		return true;
@@ -234,23 +296,36 @@ export class BackgroundTasks {
 		}
 	}
 
+	/** A status check neither consumes new output nor proposes a delivery. */
+	inspect(id: string) {
+		const task = this.tasks.get(id);
+		if (!task || task.agentName) return undefined;
+		const progress = this.running.get(id)?.progress;
+		const text = progress ? progress.peek() : this.recentOutput.get(id);
+		return {
+			info: this.snapshot(task, Date.now(), progress),
+			text: this.host.canPreview(progress ? "progress" : "result") ? text : undefined,
+		};
+	}
+
 	/** Share a bounded progress budget across running tasks. Reading a preview never acknowledges completion. */
 	readProgress() {
 		const now = Date.now();
 		const limit = Math.floor(32_768 / Math.max(1, this.running.size));
-		const canPreview = this.host.canPreview();
-		return Array.from(this.running, ([id, { progress }]) => {
-			const task = this.tasks.get(id)!;
-			const last = progress.lastOutputAt;
-			return {
-				info: {
-					...task,
-					elapsedMs: Math.max(0, now - task.startedAt),
-					lastOutputAgoMs: last === undefined ? null : Math.max(0, now - last),
-				},
-				text: canPreview ? progress.read(limit) : undefined,
-			};
-		});
+		const canPreview = this.host.canPreview("progress");
+		return Array.from(this.running, ([id, { progress }]) => ({
+			info: this.snapshot(this.tasks.get(id)!, now, progress),
+			text: canPreview ? progress.read(limit) : undefined,
+		}));
+	}
+
+	private snapshot(task: BackgroundTaskInfo, now: number, progress?: BackgroundProgress) {
+		const last = progress?.lastOutputAt;
+		return {
+			...task,
+			elapsedMs: taskElapsedMs(task, now),
+			...(progress && { lastOutputAgoMs: last === undefined ? null : Math.max(0, now - last) }),
+		};
 	}
 
 	/** A proposal is not a receipt. Only persisting the message consumes its results. */
@@ -267,7 +342,11 @@ export class BackgroundTasks {
 		if (!proposal || (message.role !== "custom" && message.role !== "toolResult")) return;
 		if (proposal.target !== (message.role === "toolResult" ? message.toolCallId : message)) return;
 		this.proposal = undefined;
-		for (const task of proposal.tasks) this.pending.delete(task.id);
+		for (const task of proposal.tasks) {
+			this.pending.delete(task.id);
+			// Agent history belongs to /agents and must not evict recent ordinary tasks.
+			if (task.agentName) this.tasks.delete(task.id);
+		}
 		// Extensions may replace a wait result or a custom message, including its metadata. Never
 		// retry the original output in that case: it could contain data a hook deliberately removed.
 		const recorded = deliveredTasks(message.details);
@@ -279,7 +358,10 @@ export class BackgroundTasks {
 		}
 		for (const [id, task] of this.tasks) {
 			if (this.tasks.size <= RECENT_LIMIT) break;
-			if (task.status !== "running" && !this.pending.has(id)) this.tasks.delete(id);
+			if (task.status !== "running" && !this.pending.has(id)) {
+				this.tasks.delete(id);
+				this.recentOutput.delete(id);
+			}
 		}
 	}
 
@@ -289,12 +371,14 @@ export class BackgroundTasks {
 		for (const { controller } of this.running.values()) controller.abort();
 		this.running.clear();
 		this.tasks.clear();
+		this.recentOutput.clear();
 		this.pending.clear();
 		this.proposal = undefined;
 		for (const notify of this.waiters) notify();
 		if (branch) {
 			const { recent, pending } = restoreBackgroundResults(branch);
-			for (const task of recent.slice(-RECENT_LIMIT)) this.tasks.set(task.id, task);
+			for (const task of recent.filter((task) => !task.agentName).slice(-RECENT_LIMIT))
+				this.tasks.set(task.id, task);
 			for (const result of pending) {
 				this.tasks.set(result.task.id, result.task);
 				this.pending.set(result.task.id, result);

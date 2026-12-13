@@ -79,6 +79,70 @@ describe("AgentSession background wait", () => {
 		expect(report.includes("progress note")).toBe(budget > 0);
 	});
 
+	it("inspects a single task repeatedly without consuming progress or the final answer", async () => {
+		const { harness, release } = await setup((pi, gate) => {
+			pi.registerTool({
+				name: "build",
+				label: "Build",
+				description: "Build a target.",
+				parameters: Type.Object({ target: Type.String() }),
+				background: { mode: "always" },
+				backgroundLabel: ({ target }) => `  build\n\x1b[31m${target}\x1b[0m `,
+				async execute(_id, { target }, _signal, update) {
+					update?.({ content: [fauxText(`compiling ${target}\n`)], details: {} });
+					await gate;
+					return { content: [fauxText(`compiling ${target}\nfinished ${target}`)], details: {} };
+				},
+			});
+		});
+		const { session } = harness;
+		const inspect = () => call("task_control", { action: "status", id: session.getBackgroundTasks()[0].id });
+		harness.setResponses([
+			call("build", { target: "client" }),
+			call("build", { target: "server" }),
+			call("task_control", { action: "list" }),
+			inspect,
+			inspect,
+			call("wait", { timeout_ms: 0 }),
+			inspect,
+			call("wait", { timeout_ms: 0 }),
+			fauxAssistantMessage("working"),
+			fauxAssistantMessage("finished"),
+		]);
+		await session.prompt("build");
+		const controls = () => session.messages.filter((m) => m.role === "toolResult" && m.toolName === "task_control");
+		const [list, ...reports] = controls().map(getMessageText);
+		expect(list).toContain("build client");
+		expect(list).toContain("build server");
+		expect(list).not.toContain("compiling");
+		expect(reports).toHaveLength(3);
+		for (const report of reports) {
+			expect(report).toContain("compiling client");
+			expect(report).toContain("Last output:");
+			expect(report).not.toContain("server");
+		}
+		const [first, second] = waitResults(harness).map(getMessageText);
+		expect(first).toContain("build client");
+		expect(first).toContain("compiling client");
+		expect(first).toContain("compiling server");
+		expect(second).not.toContain("compiling");
+		release();
+		await vi.waitFor(() => expect(getAssistantTexts(harness)).toContain("finished"));
+		await session.waitForIdle();
+		const [task] = session.getBackgroundTasks();
+		expect(task.endedAt).toBeGreaterThanOrEqual(task.startedAt);
+		expect(task.label).toBe("build client");
+		const delivered = deliveries(harness).map(getMessageText).join("\n");
+		expect(delivered).toContain("build client");
+		expect(delivered.match(/finished client/g)).toHaveLength(1);
+		expect(delivered).not.toContain("compiling");
+		harness.setResponses([inspect, fauxAssistantMessage("done")]);
+		await session.prompt("inspect");
+		expect(getMessageText(controls().at(-1))).toContain("finished client");
+		expect(controls().at(-1)).toMatchObject({ details: { tasks: [{ elapsedMs: task.endedAt! - task.startedAt }] } });
+		expect(deliveries(harness).map(getMessageText).join("\n")).toBe(delivered);
+	});
+
 	it("withholds raw progress when a final tool result hook could redact it", async () => {
 		const { harness, release } = await setup((pi, gate) => {
 			pi.on("tool_result", (event) => {
@@ -99,12 +163,16 @@ describe("AgentSession background wait", () => {
 		});
 		harness.setResponses([
 			call("job"),
+			() => call("task_control", { action: "status", id: harness.session.getBackgroundTasks()[0].id }),
 			call("wait", { timeout_ms: 0 }),
 			fauxAssistantMessage("working"),
 			fauxAssistantMessage("finished"),
 		]);
 		await harness.session.prompt("run");
 		expect(getMessageText(waitResults(harness)[0])).toContain("withheld");
+		expect(
+			getMessageText(harness.session.messages.find((m) => m.role === "toolResult" && m.toolName === "task_control")),
+		).toContain("withheld");
 		release();
 		await vi.waitFor(() => expect(getAssistantTexts(harness)).toContain("finished"));
 		expect(harness.session.messages.map(getMessageText).join("\n")).not.toContain("private data");

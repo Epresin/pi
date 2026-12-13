@@ -1,7 +1,11 @@
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { Static, TSchema } from "typebox";
-import type { BackgroundPolicy } from "../background-policy.ts";
 import type { ExtensionToolContext, ToolDefinition } from "../extensions/types.ts";
+
+type BackgroundMetadata<TParams extends TSchema = TSchema> = Pick<
+	ToolDefinition<TParams>,
+	"background" | "backgroundLabel"
+>;
 
 /**
  * An `AgentTool` with a TypeBox parameter schema whose `execute` and `prepareArguments` are typed by TypeBox's
@@ -11,16 +15,16 @@ import type { ExtensionToolContext, ToolDefinition } from "../extensions/types.t
 export type TypeBoxAgentTool<TParams extends TSchema = TSchema, TDetails = any> = Omit<
 	AgentTool<TParams, TDetails>,
 	"prepareArguments" | "execute"
-> & {
-	background?: BackgroundPolicy;
-	prepareArguments?: (args: unknown) => Static<TParams>;
-	execute: (
-		toolCallId: string,
-		params: Static<TParams>,
-		signal?: AbortSignal,
-		onUpdate?: AgentToolUpdateCallback<TDetails>,
-	) => Promise<AgentToolResult<TDetails>>;
-};
+> &
+	BackgroundMetadata<TParams> & {
+		prepareArguments?: (args: unknown) => Static<TParams>;
+		execute: (
+			toolCallId: string,
+			params: Static<TParams>,
+			signal?: AbortSignal,
+			onUpdate?: AgentToolUpdateCallback<TDetails>,
+		) => Promise<AgentToolResult<TDetails>>;
+	};
 
 /** Creates the context for one tool call. */
 export type ToolContextFactory = (toolCallId: string, signal: AbortSignal | undefined) => ExtensionToolContext;
@@ -29,7 +33,7 @@ export type ToolContextFactory = (toolCallId: string, signal: AbortSignal | unde
 export function wrapToolDefinition<TDetails = unknown>(
 	definition: ToolDefinition<any, TDetails>,
 	ctxFactory?: ToolContextFactory,
-): AgentTool<any, TDetails> & { background?: BackgroundPolicy } {
+): AgentTool<any, TDetails> & BackgroundMetadata {
 	return {
 		name: definition.name,
 		label: definition.label,
@@ -40,6 +44,7 @@ export function wrapToolDefinition<TDetails = unknown>(
 		prepareArguments: definition.prepareArguments,
 		executionMode: definition.executionMode,
 		background: definition.background,
+		backgroundLabel: definition.backgroundLabel,
 		execute: (toolCallId, params, signal, onUpdate, ctx?: ExtensionToolContext) =>
 			definition.execute(
 				toolCallId,
@@ -66,7 +71,7 @@ export function wrapToolDefinitions(
  * provides plain AgentTool overrides that do not include prompt metadata or renderers.
  */
 export function createToolDefinitionFromAgentTool(
-	tool: AgentTool<any> & { background?: BackgroundPolicy },
+	tool: AgentTool<any> & BackgroundMetadata,
 ): ToolDefinition<any, unknown> {
 	return {
 		name: tool.name,
@@ -78,6 +83,7 @@ export function createToolDefinitionFromAgentTool(
 		prepareArguments: tool.prepareArguments,
 		executionMode: tool.executionMode,
 		background: tool.background,
+		backgroundLabel: tool.backgroundLabel,
 		execute: async (toolCallId, params, signal, onUpdate) => tool.execute(toolCallId, params, signal, onUpdate),
 	};
 }

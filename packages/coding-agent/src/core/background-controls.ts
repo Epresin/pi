@@ -1,5 +1,6 @@
 // Model-only controls. Waiting in a nested script would keep a worker parked on another job.
 import { Type } from "typebox";
+import { type BackgroundTaskInfo, taskElapsedMs, taskTitle } from "./background-results.ts";
 import type { BackgroundTasks } from "./background-tasks.ts";
 import type { BuiltinToolDefinition } from "./extensions/types.ts";
 import { formatToolDuration } from "./tools/render-utils.ts";
@@ -25,16 +26,45 @@ function waitTimeout(value: unknown): number {
 	return value;
 }
 
+/** Model and terminal use the same stable order: active first, then most recently finished. */
+export function orderedTasks(tasks: readonly BackgroundTaskInfo[]): BackgroundTaskInfo[] {
+	return tasks.toSorted((a, b) => {
+		if (a.status === "running") return b.status === "running" ? 0 : -1;
+		if (b.status === "running") return 1;
+		return (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt);
+	});
+}
+
+/** A compact list row, without any tool output. */
+export function formatTaskRow(task: BackgroundTaskInfo, now: number): string {
+	const ms = taskElapsedMs(task, now);
+	const duration = ms === undefined ? "—" : formatToolDuration(ms);
+	return [task.id, task.toolName, task.status, duration, task.label].filter(Boolean).join("  ");
+}
+
+function formatProgress(
+	info: BackgroundTaskInfo & { elapsedMs?: number; lastOutputAgoMs?: number | null },
+	text: string | undefined,
+	empty: string,
+): string {
+	const target = info.agentName ? `Agent ${info.agentName}` : `Task ${info.id} (${taskTitle(info)})`;
+	const lines = [`${target} ${info.status}`];
+	if (info.elapsedMs !== undefined) {
+		let timing = `Elapsed: ${formatToolDuration(info.elapsedMs)}`;
+		if (info.lastOutputAgoMs !== undefined) {
+			const last = info.lastOutputAgoMs === null ? "none yet" : `${formatToolDuration(info.lastOutputAgoMs)} ago`;
+			timing += ` | Last output: ${last}`;
+		}
+		lines.push(timing);
+	}
+	if (text !== undefined) lines.push(text || empty);
+	else if (info.status === "running") lines.push("[Preview withheld until result hooks run]");
+	return lines.join("\n");
+}
+
 function progressReport(tasks: BackgroundTasks) {
 	const rows = tasks.readProgress();
-	const text = rows
-		.map(({ info, text }) => {
-			const last = info.lastOutputAgoMs === null ? "none yet" : `${formatToolDuration(info.lastOutputAgoMs)} ago`;
-			const output =
-				text === undefined ? "[Preview withheld until tool result hooks run]" : text || "[No new output]";
-			return `Task ${info.id} (${info.toolName}) running\nElapsed: ${formatToolDuration(info.elapsedMs)} | Last output: ${last}\n${output}`;
-		})
-		.join("\n\n");
+	const text = rows.map(({ info, text }) => formatProgress(info, text, "[No new output]")).join("\n\n");
 	return {
 		content: [{ type: "text" as const, text }],
 		details: { timedOut: true, tasks: rows.map((row) => row.info) },
@@ -51,7 +81,7 @@ export function createBackgroundControls(tasks: BackgroundTasks) {
 		name: "wait",
 		label: "Wait",
 		description:
-			"Wait for any background task to finish. On timeout returns running status and new output. Results also arrive automatically while you work. Steering interrupts the wait, not the task.",
+			"Wait for any background task or agent to finish. On timeout returns running status and new output. Results also arrive automatically while you work. Steering interrupts the wait, not the task.",
 		parameters: waitSchema,
 		background: { mode: "disabled" },
 		exposure: "model-only",
@@ -75,18 +105,24 @@ export function createBackgroundControls(tasks: BackgroundTasks) {
 		name: "task_control",
 		label: "Task control",
 		description:
-			"List recent background tasks in this session, inspect status, or cancel a running task by ID. Checking status does not consume its result.",
+			"List running and recent tasks in this session, check status and recent output by ID without consuming them, or cancel a running task.",
 		parameters: controlSchema,
 		background: { mode: "disabled" },
 		exposure: "model-only",
 		async execute(_callId, { action, id }) {
-			if (action !== "list" && !id) throw new Error(`Task ID required for ${action}`);
-			if (action === "cancel" && id && !tasks.cancel(id)) throw new Error(`No running background task: ${id}`);
-			const rows = tasks.list().filter((task) => action === "list" || id === task.id);
-			if (action !== "list" && rows.length === 0) throw new Error(`Unknown background task: ${id}`);
-			const text =
-				rows.map((task) => `${task.id} ${task.toolName}: ${task.status}`).join("\n") || "No background tasks.";
-			return { content: [{ type: "text", text }], details: { tasks: rows } };
+			if (action === "list") {
+				const rows = orderedTasks(tasks.list());
+				const now = Date.now();
+				const text = rows.map((task) => formatTaskRow(task, now)).join("\n") || "No background tasks.";
+				return { content: [{ type: "text", text }], details: { tasks: rows } };
+			}
+			if (!id) throw new Error(`Task ID required for ${action}`);
+			if (action === "cancel" && !tasks.cancel(id)) throw new Error(`No running background task: ${id}`);
+			const snapshot = tasks.inspect(id);
+			if (!snapshot) throw new Error(`Unknown background task: ${id}`);
+			const { info, text } = snapshot;
+			const report = formatProgress(info, action === "cancel" ? undefined : text, "[No output yet]");
+			return { content: [{ type: "text", text: report }], details: { tasks: [info] } };
 		},
 	};
 	return [wait, control];

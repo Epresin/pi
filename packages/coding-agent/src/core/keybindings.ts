@@ -117,6 +117,7 @@ const APP_KEYBINDINGS = {
 		defaultKeys: "ctrl+backspace",
 		description: "Delete session when query is empty",
 	},
+	"app.tasks.cancel": { defaultKeys: "x", description: "Cancel selected background task" },
 	"app.models.save": {
 		defaultKeys: "ctrl+s",
 		description: "Save model selection",
