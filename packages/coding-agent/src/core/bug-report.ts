@@ -366,10 +366,5 @@ export async function generateBugReportSummary(options: GenerateBugReportSummary
 	if (response.stopReason === "aborted") throw new Error("Bug report summary was cancelled");
 	const failure = getSummarizationFailure(response, "Bug report summary");
 	if (failure) throw new Error(failure);
-	if (response.content.some((block) => block.type === "toolCall")) {
-		throw new Error("Bug report summary attempted to call a tool");
-	}
-	const text = contentText(response.content).trim();
-	if (!text) throw new Error("Bug report summary was empty");
-	return text;
+	return contentText(response.content).trim();
 }

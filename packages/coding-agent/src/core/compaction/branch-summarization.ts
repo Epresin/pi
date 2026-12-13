@@ -24,8 +24,8 @@ import {
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
 import {
 	computeFileLists,
+	createFileOpCollector,
 	createFileOps,
-	extractFileOpsFromMessage,
 	type FileOperations,
 	formatFileOperations,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -164,9 +164,7 @@ export function collectEntriesForBranchSummary(
 function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): AgentMessage | undefined {
 	switch (entry.type) {
 		case "message":
-			// Skip tool results - context is in assistant's tool call
-			if (entry.message.role === "toolResult") return undefined;
-			return edit ? projectContextEntry(entry, edit)[0] : entry.message;
+			return projectContextEntry(entry, edit)[0];
 
 		case "custom_message":
 			if (edit) return projectContextEntry(entry, edit)[0];
@@ -195,7 +193,7 @@ function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): Agen
  * This ensures we keep the most recent context when the branch is too long.
  *
  * Also collects file operations from:
- * - Tool calls in assistant messages
+ * - Successful direct and nested tool calls
  * - Existing branch_summary entries' details (for cumulative tracking)
  *
  * @param entries - Entries in chronological order
@@ -231,13 +229,15 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	}
 
 	// Second pass: walk from newest to oldest, adding messages until token budget
+	const collect = createFileOpCollector(fileOps);
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		const message = getMessageFromEntry(entry, edits.get(entry.id));
 		if (!message) continue;
 
-		// Extract file ops from assistant messages (tool calls)
-		extractFileOpsFromMessage(message, fileOps);
+		// Results confirm file operations, but their bodies do not consume the branch summary budget.
+		collect(message);
+		if (message.role === "toolResult") continue;
 
 		const tokens = estimateTokens(message);
 
@@ -377,9 +377,6 @@ export async function generateBranchSummary(
 	if (failure) {
 		return { error: failure };
 	}
-	if (response.content.some((block) => block.type === "toolCall")) {
-		return { error: "Branch summarization attempted to call a tool" };
-	}
 
 	let summary = contentText(response.content);
 
@@ -391,7 +388,7 @@ export async function generateBranchSummary(
 	summary += formatFileOperations(readFiles, modifiedFiles);
 
 	return {
-		summary: summary || "No summary generated",
+		summary,
 		usage: response.usage,
 		readFiles,
 		modifiedFiles,

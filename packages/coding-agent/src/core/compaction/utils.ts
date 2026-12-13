@@ -24,25 +24,27 @@ export function createFileOps(): FileOperations {
 	};
 }
 
-/**
- * Extract file operations from tool calls in an assistant message, or from the nested calls
- * recorded on a tool result.
- */
-export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOperations): void {
-	if (message.role === "toolResult") {
-		// Calls made from codemode scripts are recorded on the script's result.
-		for (const call of message.nestedCalls?.calls ?? []) addFileOp(call.name, call.arguments, fileOps);
-		return;
-	}
-	if (message.role !== "assistant") return;
-	if (!("content" in message) || !Array.isArray(message.content)) return;
-
-	for (const block of message.content) {
-		if (typeof block !== "object" || block === null) continue;
-		if (!("type" in block) || block.type !== "toolCall") continue;
-		if (!("arguments" in block) || !("name" in block)) continue;
-		addFileOp(block.name, block.arguments as Record<string, unknown> | undefined, fileOps);
-	}
+/** Collect confirmed file operations while walking projected messages from newest to oldest. */
+export function createFileOpCollector(fileOps: FileOperations): (message: AgentMessage) => void {
+	const successfulResults = new Map<string, string>();
+	return (message) => {
+		if (message.role === "toolResult") {
+			// A script can fail after some of its nested operations succeeded.
+			for (const call of message.nestedCalls?.calls ?? []) {
+				if (call.status === "ok") addFileOp(call.name, call.arguments, fileOps);
+			}
+			if (message.isError === false) successfulResults.set(message.toolCallId, message.toolName);
+			return;
+		}
+		if (message.role !== "assistant") return;
+		for (const block of message.content) {
+			if (block.type === "toolCall" && successfulResults.get(block.id) === block.name) {
+				addFileOp(block.name, block.arguments, fileOps);
+			}
+		}
+		// Call IDs can repeat across assistant turns. Missing or omitted results prove nothing.
+		successfulResults.clear();
+	};
 }
 
 function addFileOp(toolName: string, args: Record<string, unknown> | undefined, fileOps: FileOperations): void {
