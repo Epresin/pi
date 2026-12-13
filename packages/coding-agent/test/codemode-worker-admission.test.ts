@@ -1,178 +1,117 @@
 import { Worker } from "node:worker_threads";
 import * as codemode from "@earendil-works/pi-codemode";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
 import { executeCodemode } from "../src/extensions/codemode/execute.ts";
 
-const defaultWorkers = 3;
-const terminate = Worker.prototype.terminate;
-const terminations = new Map<Worker, (code: number) => void>();
-
-beforeEach(() => {
-	vi.stubEnv("PI_CODEMODE_MAX_WORKERS", undefined);
-	vi.spyOn(Worker.prototype, "terminate").mockImplementation(function (this: Worker) {
-		this.ref();
-		return new Promise<number>((resolve) => {
-			terminations.set(this, resolve);
-		});
-	});
-});
-
-afterEach(async () => {
+afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
-	vi.unstubAllEnvs();
-	await Promise.all(
-		[...terminations].map(async ([worker, resolve]) => {
-			resolve(await terminate.call(worker));
-		}),
-	);
-	terminations.clear();
 });
 
-const run = (code: string, signal?: AbortSignal) =>
-	executeCodemode("worker-admission", { code }, signal, undefined, undefined);
+const run = (code: string, signal?: AbortSignal, ctx?: ExtensionToolContext) =>
+	executeCodemode("worker", { code }, signal, undefined, ctx);
 
-/** Let the first held worker actually exit. */
-async function releaseOne(): Promise<void> {
-	const [worker, resolve] = [...terminations][0];
-	terminations.delete(worker);
-	resolve(await terminate.call(worker));
+type ScriptResult = Awaited<ReturnType<typeof run>>;
+
+/** A session tool can await another session's script, even though tools.codemode itself is hidden. */
+function gateContext(gate: (signal?: AbortSignal) => Promise<ScriptResult>): ExtensionToolContext {
+	const executeTool: ExtensionToolContext["executeTool"] = async (name, _args, options) => {
+		const result = await gate(options?.signal);
+		return { toolCall: { type: "toolCall", name, id: "gate", arguments: {} }, result, isError: !!result.isError };
+	};
+	return {
+		tools: [{ name: "gate", description: "Wait for a result", parameters: { type: "object" } }],
+		sessionManager: { getBranch: () => [] },
+		executeTool,
+	} as unknown as ExtensionToolContext;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-describe("codemode worker admission", () => {
-	// #10748: fresh sandboxes must share capacity and retain it until actual worker exit.
-	it.each(["timeout", "abort", "success"] as const)("bounds surviving workers after %s", async (how) => {
-		const once = vi.spyOn(Worker.prototype, "once");
-		for (let i = 0; i < defaultWorkers; i++) {
-			const controller = new AbortController();
-			const exitListenersBefore = once.mock.calls.filter(([event]) => event === "exit").length;
-			const pending = run(
-				how === "timeout"
-					? '// @options: {"timeout_ms": 200}\nwhile (true) {}'
-					: how === "abort"
-						? "while (true) {}"
-						: "return 1",
-				controller.signal,
-			);
-			if (how === "abort") {
-				await vi.waitFor(() =>
-					expect(once.mock.calls.filter(([event]) => event === "exit").length).toBeGreaterThan(
-						exitListenersBefore,
-					),
-				);
-				controller.abort();
-			}
-			const result = await pending;
-			if (how === "success") expect(result.isError).toBeUndefined();
-			else {
-				expect(result.isError).toBe(true);
-				expect(result.content).toContainEqual({
-					type: "text",
-					text: expect.stringContaining(how === "timeout" ? "Script timed out:" : "Script aborted:"),
-				});
-			}
-			expect(terminations.size).toBe(i + 1);
+describe("codemode workers", () => {
+	// #11184: a process-wide cap can deadlock scripts waiting for a subagent in the same process.
+	it("lets four running scripts wait for a fifth script in another session", async () => {
+		const terminate = vi.spyOn(Worker.prototype, "terminate");
+		const gate = Promise.withResolvers<ScriptResult>();
+		let waiting = 0;
+		const ctx = gateContext((signal) => {
+			if (++waiting === 4) gate.resolve(run("return 42", signal));
+			return gate.promise;
+		});
+		const results = await Promise.all(
+			Array.from({ length: 4 }, () =>
+				run('// @options: {"timeout_ms": 5000}\nreturn await tools.gate({})', undefined, ctx),
+			),
+		);
+		for (const result of results) {
+			expect(result.isError).toBeUndefined();
+			expect(result.content[1]).toEqual({
+				type: "text",
+				text: expect.stringMatching(/^Script completed[\s\S]*42$/),
+			});
+			expect(result.details.calls).toMatchObject([{ name: "gate", status: "ok" }]);
 		}
-
-		// #11184: at capacity, a script waits for a worker instead of failing.
-		let waitingSettled = false;
-		const waiting = run("return 3").finally(() => {
-			waitingSettled = true;
-		});
-
-		const abortWhileWaiting = new AbortController();
-		const aborted = run("while (true) {}", abortWhileWaiting.signal);
-		await sleep(50);
-		abortWhileWaiting.abort();
-		const abortedResult = await aborted;
-		expect(abortedResult.isError).toBe(true);
-		expect(abortedResult.content).toContainEqual({
-			type: "text",
-			text: expect.stringMatching(/Script aborted:[\s\S]*The script did not start\./),
-		});
-
-		const timedOut = await run('// @options: {"timeout_ms": 50}\nreturn 1');
-		expect(timedOut.isError).toBe(true);
-		expect(timedOut.content).toContainEqual({
-			type: "text",
-			text: expect.stringContaining("Execution timed out after 50 ms while waiting for a free codemode worker"),
-		});
-
-		expect(waitingSettled).toBe(false);
-		expect(terminations.size).toBe(defaultWorkers);
-
-		// Releasing one actual worker, not its result, admits exactly the waiting script.
-		await releaseOne();
-		const admitted = await waiting;
-		expect(admitted.isError).toBeUndefined();
-		expect(admitted.content).toContainEqual({ type: "text", text: "3" });
-		expect(terminations.size).toBe(defaultWorkers);
+		expect(terminate).toHaveBeenCalledTimes(5);
 	});
 
-	// #10748: timed-out launches resuming after WASM loading must not start workers.
-	it("starts no worker for a launch that resumes after its result timed out", async () => {
+	it.each(["abort", "timeout"] as const)("cancels pending calls and terminates the worker on %s", async (how) => {
+		vi.useFakeTimers();
+		const terminate = vi.spyOn(Worker.prototype, "terminate");
+		const called = Promise.withResolvers<AbortSignal | undefined>();
+		const ctx = gateContext((signal) => {
+			called.resolve(signal);
+			return new Promise(() => {});
+		});
+		const controller = new AbortController();
+		const pending = run(
+			'// @options: {"timeout_ms": 200}\ntext("partial"); await tools.gate({})',
+			controller.signal,
+			ctx,
+		);
+		const signal = await called.promise;
+		if (how === "abort") controller.abort(new Error("cancelled"));
+		else await vi.advanceTimersByTimeAsync(200);
+		const result = await pending;
+		expect(result.isError).toBe(true);
+		expect(result.content[1]).toEqual({
+			type: "text",
+			text: expect.stringContaining(
+				`partial\nScript error:\n${how === "abort" ? "Script aborted: cancelled" : "Script timed out: Execution timed out after 200 ms"}`,
+			),
+		});
+		expect(result.details.calls).toMatchObject([{ name: "gate", status: "cancelled" }]);
+		expect(signal?.aborted).toBe(true);
+		expect(terminate).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not load WASM or start a worker for an already aborted script", async () => {
+		const load = vi.spyOn(codemode, "loadQuickJSWasm");
+		const result = await run("return 1", AbortSignal.abort(new Error("cancelled")));
+		expect(result.isError).toBe(true);
+		expect(result.content[1]).toEqual({ type: "text", text: expect.stringContaining("Script aborted: cancelled") });
+		expect(load).not.toHaveBeenCalled();
+	});
+
+	// #10748: late WASM loads must not launch workers for finished scripts.
+	it("starts no worker when WASM loading resumes after timeout or cancellation", async () => {
 		const wasm = await codemode.loadQuickJSWasm();
 		const loading = Promise.withResolvers<codemode.CodemodeWasmModule>();
 		vi.spyOn(codemode, "loadQuickJSWasm").mockReturnValue(loading.promise);
+		const terminate = vi.spyOn(Worker.prototype, "terminate");
 		try {
-			const results = await Promise.all(
-				Array.from({ length: 3 }, () => run('// @options: {"timeout_ms": 20}\nwhile (true) {}')),
-			);
+			const controller = new AbortController();
+			const aborted = run("while (true) {}", controller.signal);
+			controller.abort();
+			const results = await Promise.all([
+				aborted,
+				...Array.from({ length: 3 }, () => run('// @options: {"timeout_ms": 20}\nwhile (true) {}')),
+			]);
 			expect(results.every((result) => result.isError)).toBe(true);
-			expect(terminations.size).toBe(0);
+			expect(terminate).not.toHaveBeenCalled();
 			loading.resolve(wasm);
 			expect((await run("return 1")).isError).toBeUndefined();
-			// Only the last script's worker started.
-			expect(terminations.size).toBe(1);
+			expect(terminate).toHaveBeenCalledTimes(1);
 		} finally {
 			loading.resolve(wasm);
 		}
-	});
-
-	// #10748, #11184: a concurrent burst runs up to the configured limit and queues the rest.
-	it("queues a concurrent burst behind two workers", async () => {
-		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "2");
-		const results: Awaited<ReturnType<typeof run>>[] = [];
-		const pending = Array.from({ length: 6 }, () => run("return 1").then((result) => results.push(result)));
-		for (let released = 0; released < 4; released++) {
-			await vi.waitFor(() => {
-				expect(terminations.size).toBe(2);
-				expect(results).toHaveLength(released + 2);
-			});
-			await sleep(50);
-			expect(results).toHaveLength(released + 2);
-			await releaseOne();
-		}
-		await Promise.all(pending);
-		expect(results.every((result) => result.isError === undefined)).toBe(true);
-		expect(terminations.size).toBe(2);
-	});
-
-	// #11184: in-process hosts with many sessions can raise the limit.
-	it("reads the limit from PI_CODEMODE_MAX_WORKERS", async () => {
-		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "4");
-		const results: Awaited<ReturnType<typeof run>>[] = [];
-		const pending = Array.from({ length: 5 }, () => run("return 1").then((result) => results.push(result)));
-		await vi.waitFor(() => expect(results).toHaveLength(4));
-		await sleep(50);
-		expect(results).toHaveLength(4);
-		expect(terminations.size).toBe(4);
-		await releaseOne();
-		await Promise.all(pending);
-		expect(results.every((result) => result.isError === undefined)).toBe(true);
-	});
-
-	it("ignores an invalid PI_CODEMODE_MAX_WORKERS", async () => {
-		vi.stubEnv("PI_CODEMODE_MAX_WORKERS", "0");
-		const results: Awaited<ReturnType<typeof run>>[] = [];
-		const pending = Array.from({ length: defaultWorkers + 1 }, () =>
-			run("return 1").then((result) => results.push(result)),
-		);
-		await vi.waitFor(() => expect(results).toHaveLength(defaultWorkers));
-		await sleep(50);
-		expect(results).toHaveLength(defaultWorkers);
-		await releaseOne();
-		await Promise.all(pending);
 	});
 });
