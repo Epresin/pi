@@ -9,12 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-a
 import type { RetryCallbacks, RetryPolicy } from "@earendil-works/pi-ai";
 import { contentText, normalizeContext } from "@earendil-works/pi-ai";
 import type { Model, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai/compat";
-import {
-	convertToLlm,
-	createBranchSummaryMessage,
-	createCompactionSummaryMessage,
-	createCustomMessage,
-} from "../messages.ts";
+import { createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage } from "../messages.ts";
 import {
 	type ContextEditEntry,
 	projectContextEntry,
@@ -28,6 +23,7 @@ import {
 	createFileOps,
 	type FileOperations,
 	formatFileOperations,
+	isBackgroundResult,
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversation,
 } from "./utils.ts";
@@ -237,7 +233,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 
 		// Results confirm file operations, but their bodies do not consume the branch summary budget.
 		collect(message);
-		if (message.role === "toolResult") continue;
+		if (message.role === "toolResult" || isBackgroundResult(message)) continue;
 
 		const tokens = estimateTokens(message);
 
@@ -329,15 +325,16 @@ export async function generateBranchSummary(
 	const tokenBudget = contextWindow - reserveTokens;
 
 	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
+	const files = computeFileLists(fileOps);
+	const fileSummary = formatFileOperations(files.readFiles, files.modifiedFiles);
 
+	// An abandoned branch may consist entirely of results delivered after the fork.
 	if (messages.length === 0) {
-		return { summary: "No content to summarize" };
+		if (!fileSummary) return { summary: "No content to summarize" };
+		return { summary: BRANCH_SUMMARY_PREAMBLE.trimEnd() + fileSummary, ...files };
 	}
 
-	// Transform to LLM-compatible messages, then serialize to text
-	// Serialization prevents the model from treating it as a conversation to continue
-	const llmMessages = convertToLlm(messages);
-	const conversationText = serializeConversation(llmMessages);
+	const conversationText = serializeConversation(messages);
 
 	// Build prompt
 	let instructions: string;
@@ -378,19 +375,9 @@ export async function generateBranchSummary(
 		return { error: failure };
 	}
 
-	let summary = contentText(response.content);
-
-	// Prepend preamble to provide context about the branch summary
-	summary = BRANCH_SUMMARY_PREAMBLE + summary;
-
-	// Compute file lists and append to summary
-	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
-	summary += formatFileOperations(readFiles, modifiedFiles);
-
 	return {
-		summary,
+		summary: BRANCH_SUMMARY_PREAMBLE + contentText(response.content) + fileSummary,
 		usage: response.usage,
-		readFiles,
-		modifiedFiles,
+		...files,
 	};
 }

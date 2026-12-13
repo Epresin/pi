@@ -24,6 +24,8 @@ export {
 	type SessionStats,
 } from "./core/agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
+export type { BackgroundPolicy } from "./core/background-policy.ts";
+export { type BackgroundTaskInfo, isBackgroundReceipt } from "./core/background-tasks.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction
 export {
@@ -110,7 +112,6 @@ export type {
 	ExtensionToolContext,
 	ExtensionUIContext,
 	ExtensionUIDialogOptions,
-	SessionPreviewOptions,
 	ExtensionVirtualModel,
 	ExtensionWidgetOptions,
 	FindToolCallEvent,
@@ -165,6 +166,7 @@ export type {
 	SessionCompactEvent,
 	SessionCompactFailedEvent,
 	SessionInfoChangedEvent,
+	SessionPreviewOptions,
 	SessionShutdownEvent,
 	SessionStartEvent,
 	SessionTreeEvent,

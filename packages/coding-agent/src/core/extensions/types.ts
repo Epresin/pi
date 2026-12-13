@@ -57,6 +57,7 @@ import type {
 } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
+import type { BackgroundPolicy } from "../background-policy.ts";
 import type { BashResult } from "../bash-executor.ts";
 import type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../cache-warmer.ts";
 import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
@@ -396,7 +397,10 @@ export interface ExtensionContext {
 	isIdle(): boolean;
 	/** Whether project-local trust is active for this context. */
 	isProjectTrusted(): boolean;
-	/** The current abort signal, or undefined when the agent is not streaming. */
+	/**
+	 * In a tool's `execute`, the call's own abort signal takes precedence and may outlive the agent run.
+	 * Otherwise this is the current agent signal, or undefined when idle.
+	 */
 	signal: AbortSignal | undefined;
 	/** Abort the current agent operation */
 	abort(): void;
@@ -414,7 +418,7 @@ export interface ExtensionContext {
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
 export interface ExecuteToolOptions {
-	/** Defaults to the calling tool's signal. */
+	/** Additional abort signal. Aborting either this signal or the calling tool's signal cancels the nested call. */
 	signal?: AbortSignal;
 	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */
 	onUpdate?: AgentToolUpdateCallback;
@@ -694,6 +698,9 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 */
 	executionMode?: ToolExecutionMode;
 
+	/** When a top-level call may return a task handle instead of waiting for completion. Default: disabled. */
+	background?: BackgroundPolicy;
+
 	/** Execute the tool. */
 	execute(
 		toolCallId: string,
@@ -714,6 +721,16 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 		context: ToolRenderContext<TState, Static<TParams>>,
 	) => Component;
 }
+
+/**
+ * Built-ins, including built-in extensions, must choose a policy. Like `defineTool`, retain the
+ * erased renderer signatures so the UI can collect tools with different argument schemas.
+ */
+export type BuiltinToolDefinition<
+	TParams extends TSchema = TSchema,
+	TDetails = unknown,
+	TState = unknown,
+> = ToolDefinition<TParams, TDetails, TState> & ToolRenderers & { background: BackgroundPolicy };
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;
 
@@ -2163,7 +2180,7 @@ export type GetActiveToolsHandler = () => string[];
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
 export type ToolInfo = Pick<
 	ToolDefinition,
-	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "reachesTools"
+	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "reachesTools" | "background"
 > & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;

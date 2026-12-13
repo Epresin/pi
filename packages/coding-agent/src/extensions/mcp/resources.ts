@@ -23,7 +23,7 @@ import {
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import type { TSchema } from "typebox";
-import type { ToolAnnotations, ToolDefinition } from "../../core/extensions/types.ts";
+import type { BuiltinToolDefinition, ToolAnnotations } from "../../core/extensions/types.ts";
 import {
 	LIST_MCP_RESOURCE_TEMPLATES_TOOL,
 	LIST_MCP_RESOURCES_TOOL,
@@ -199,7 +199,7 @@ async function jsonResult(
 export function createMcpResourceToolDefinitions(options: {
 	exposure: McpExposure;
 	servers: () => readonly McpResourceServer[];
-}): ToolDefinition<TSchema, McpToolDetails>[] {
+}): BuiltinToolDefinition<TSchema, McpToolDetails>[] {
 	const readOnly: ToolAnnotations = { readOnlyHint: true };
 
 	const findServer = (name: string): McpResourceServer => {
@@ -255,8 +255,9 @@ export function createMcpResourceToolDefinitions(options: {
 		return { [key]: items, ...(errors.length > 0 ? { errors } : {}) };
 	};
 
-	const listResources: ToolDefinition<TSchema, McpToolDetails> = {
+	const listResources: BuiltinToolDefinition<TSchema, McpToolDetails> = {
 		name: LIST_MCP_RESOURCES_TOOL,
+		background: { mode: "disabled" },
 		label: LIST_MCP_RESOURCES_TOOL,
 		description:
 			"Lists resources provided by MCP servers. Resources allow servers to share data that provides context to language models, such as files, database schemas, or application-specific information. Prefer resources over web search when possible.",
@@ -279,8 +280,9 @@ export function createMcpResourceToolDefinitions(options: {
 		},
 	};
 
-	const listTemplates: ToolDefinition<TSchema, McpToolDetails> = {
+	const listTemplates: BuiltinToolDefinition<TSchema, McpToolDetails> = {
 		name: LIST_MCP_RESOURCE_TEMPLATES_TOOL,
+		background: { mode: "disabled" },
 		label: LIST_MCP_RESOURCE_TEMPLATES_TOOL,
 		description:
 			"Lists resource templates provided by MCP servers. Parameterized resource templates allow servers to share data that takes parameters and provides context to language models, such as files, database schemas, or application-specific information. Prefer resource templates over web search when possible.",
@@ -303,8 +305,9 @@ export function createMcpResourceToolDefinitions(options: {
 		},
 	};
 
-	const readResource: ToolDefinition<TSchema, McpToolDetails> = {
+	const readResource: BuiltinToolDefinition<TSchema, McpToolDetails> = {
 		name: READ_MCP_RESOURCE_TOOL,
+		background: { mode: "disabled" },
 		label: READ_MCP_RESOURCE_TOOL,
 		description: "Read a specific resource from an MCP server given the server name and resource URI.",
 		parameters: READ_PARAMETERS as unknown as TSchema,

@@ -1,5 +1,6 @@
 import type { AgentTool, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { Static, TSchema } from "typebox";
+import type { BackgroundPolicy } from "../background-policy.ts";
 import type { ExtensionToolContext, ToolDefinition } from "../extensions/types.ts";
 
 /**
@@ -11,6 +12,7 @@ export type TypeBoxAgentTool<TParams extends TSchema = TSchema, TDetails = any> 
 	AgentTool<TParams, TDetails>,
 	"prepareArguments" | "execute"
 > & {
+	background?: BackgroundPolicy;
 	prepareArguments?: (args: unknown) => Static<TParams>;
 	execute: (
 		toolCallId: string,
@@ -27,7 +29,7 @@ export type ToolContextFactory = (toolCallId: string, signal: AbortSignal | unde
 export function wrapToolDefinition<TDetails = unknown>(
 	definition: ToolDefinition<any, TDetails>,
 	ctxFactory?: ToolContextFactory,
-): AgentTool<any, TDetails> {
+): AgentTool<any, TDetails> & { background?: BackgroundPolicy } {
 	return {
 		name: definition.name,
 		label: definition.label,
@@ -37,6 +39,7 @@ export function wrapToolDefinition<TDetails = unknown>(
 		constrainedSampling: definition.constrainedSampling,
 		prepareArguments: definition.prepareArguments,
 		executionMode: definition.executionMode,
+		background: definition.background,
 		execute: (toolCallId, params, signal, onUpdate, ctx?: ExtensionToolContext) =>
 			definition.execute(
 				toolCallId,
@@ -62,7 +65,9 @@ export function wrapToolDefinitions(
  * This keeps AgentSession's internal registry definition-first even when a caller
  * provides plain AgentTool overrides that do not include prompt metadata or renderers.
  */
-export function createToolDefinitionFromAgentTool(tool: AgentTool<any>): ToolDefinition<any, unknown> {
+export function createToolDefinitionFromAgentTool(
+	tool: AgentTool<any> & { background?: BackgroundPolicy },
+): ToolDefinition<any, unknown> {
 	return {
 		name: tool.name,
 		label: tool.label,
@@ -72,6 +77,7 @@ export function createToolDefinitionFromAgentTool(tool: AgentTool<any>): ToolDef
 		constrainedSampling: tool.constrainedSampling,
 		prepareArguments: tool.prepareArguments,
 		executionMode: tool.executionMode,
+		background: tool.background,
 		execute: async (toolCallId, params, signal, onUpdate) => tool.execute(toolCallId, params, signal, onUpdate),
 	};
 }

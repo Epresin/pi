@@ -26,6 +26,7 @@ import {
 } from "@earendil-works/pi-codemode";
 import { DISCOVERY_GLOBALS, type DiscoveryCatalog, discover } from "@earendil-works/pi-codemode/discovery";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
+import { reportBackgroundText } from "../../core/background-progress.ts";
 import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
@@ -532,6 +533,7 @@ export async function executeCodemode(
 ): Promise<AgentToolResult<CodemodeToolDetails>> {
 	const startedAt = performance.now();
 	const { code, options: sourceOptions } = parseCodemodeSource(input.code);
+	const maxOutputTokens = sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
 	const calls: CodemodeNestedCall[] = [];
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
 	let modelUsage: Usage | undefined;
@@ -642,7 +644,19 @@ export async function executeCodemode(
 			},
 		});
 		const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
-		result = await sandbox.execute(code, { signal, store });
+		// Progress follows emission order, not the final layout. Share one budget across all updates.
+		let remaining = maxOutputTokens * CHARS_PER_TOKEN;
+		result = await sandbox.execute(code, {
+			signal,
+			store,
+			onOutput(item) {
+				if (!onUpdate || remaining <= 0 || item.type !== "text" || !item.text) return;
+				const { text } = item;
+				const newline = text.length < remaining && !text.endsWith("\n");
+				reportBackgroundText(onUpdate, newline ? `${text}\n` : sliceHead(text, remaining));
+				remaining -= text.length + (newline ? 1 : 0);
+			},
+		});
 	} finally {
 		await sandbox?.close();
 		if (reserved) {
@@ -673,10 +687,7 @@ export async function executeCodemode(
 		});
 	}
 
-	const truncated = await truncateOutput(
-		joinAdjacentText(items),
-		sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
-	);
+	const truncated = await truncateOutput(joinAdjacentText(items), maxOutputTokens);
 	// After truncation, which joins the text items and moves images after them, so each path stays
 	// next to its image and is never cut.
 	const output = joinAdjacentText(await saveImages(truncated.items));

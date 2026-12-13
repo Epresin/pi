@@ -63,6 +63,15 @@ import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
+import { createBackgroundControls } from "./background-controls.ts";
+import {
+	asNestedTool,
+	type BackgroundPolicy,
+	normalizeBackgroundPolicy,
+	withBackgroundPolicy,
+} from "./background-policy.ts";
+import { BACKGROUND_RESULT, type BackgroundTaskInfo, isBackgroundReceipt } from "./background-results.ts";
+import { BackgroundTasks } from "./background-tasks.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { generateBugReportSummary } from "./bug-report.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
@@ -149,7 +158,7 @@ import {
 } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
-import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
+import { createToolDefinitionFromAgentTool, wrapToolDefinition } from "./tools/tool-definition-wrapper.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
 import {
 	findLatestResponse,
@@ -314,25 +323,6 @@ export interface AgentSessionConfig {
 	sessionStartEvent?: SessionStartEvent;
 }
 
-/** Internal session services for built-in extensions. The key changes on every runner replacement. */
-export interface SessionScope {
-	session: AgentSession;
-	agentDir?: string;
-	allowedToolNames?: string[];
-	excludedToolNames?: string[];
-	customTools?: ToolDefinition[];
-	beforeBranchChange?: () => Promise<void>;
-}
-
-const sessionScopes = new WeakMap<ModelRegistry, SessionScope>();
-
-/** Resolve the host of the current extension runner without exposing its internals through ctx. */
-export function getSessionScope(registry: ModelRegistry): SessionScope {
-	const scope = sessionScopes.get(registry);
-	if (!scope) throw new Error("The extension is not bound to an active session");
-	return scope;
-}
-
 export interface ExtensionBindings {
 	uiContext?: ExtensionUIContext;
 	mode?: ExtensionMode;
@@ -401,6 +391,7 @@ export interface SessionStats {
 
 interface ToolDefinitionEntry {
 	definition: ToolDefinition;
+	background: BackgroundPolicy;
 	sourceInfo: SourceInfo;
 }
 
@@ -510,7 +501,10 @@ export class AgentSession {
 	private _lastAssistantMessage: AssistantMessage | undefined;
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _settleController?: AbortController;
-	private readonly _scope: SessionScope;
+	private readonly _background: BackgroundTasks;
+	private _backgroundWake?: NodeJS.Immediate;
+	private _backgroundPaused = true;
+	private _waitForBackground = false;
 	private _isEmittingAgentSettled = false;
 	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
 
@@ -557,6 +551,8 @@ export class AgentSession {
 
 	// Tool registry for extension getTools/setTools
 	private _toolRegistry: Map<string, AgentTool> = new Map();
+	/** Only the model-facing view decorates schemas and may return a running receipt. */
+	private _modelTools = new Map<string, AgentTool>();
 	/** Created on the first `ctx.executeTool()` call. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/** Declared tools whose declarations requests leave out, from `prepareLoadout` hooks. */
@@ -570,13 +566,55 @@ export class AgentSession {
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
 
 	constructor(config: AgentSessionConfig) {
-		this._scope = {
-			session: this,
-			agentDir: config.agentDir,
-			allowedToolNames: config.allowedToolNames,
-			excludedToolNames: config.excludedToolNames,
-			customTools: config.customTools,
-		};
+		this._background = new BackgroundTasks({
+			steering: () => this._steeringMessages.length > 0,
+			// Raw progress must not bypass an extension that may redact the actual tool result.
+			canPreview: () => !this._extensionRunner.hasHandlers("tool_result"),
+			activate: () => this._activateBackgroundControls(),
+			// A completion can arrive after a model switch or a virtual model reroute.
+			source: () => {
+				const response = this._lastAssistantMessage;
+				return response && { provider: response.provider, model: response.model };
+			},
+			finalize: async (task, args, result, source) => {
+				const nested = this._nestedToolCalls?.takeRecord(task.toolCallId);
+				const override = await this._afterToolCall({
+					toolCall: { id: task.toolCallId, name: task.toolName },
+					args,
+					result,
+					isError: result.isError === true,
+				});
+				const direct = override?.usage ?? result.usage;
+				const usage = direct && nested?.usage ? combineUsage(direct, nested.usage) : (direct ?? nested?.usage);
+				if (usage && source && this._background.isRunning(task.id)) {
+					const entry = this.sessionManager.appendUsage(
+						"background",
+						source.provider,
+						source.model,
+						usage,
+						task.toolName,
+					);
+					this._emit({ type: "entry_appended", entry });
+				}
+				return {
+					content: override?.content ?? result.content ?? [],
+					isError: override?.isError ?? result.isError === true,
+					nestedCalls: nested?.calls,
+				};
+			},
+			persist: (type, result) => {
+				const entry = this.sessionManager.getEntry(this.sessionManager.appendCustomEntry(type, result));
+				if (entry) this._emit({ type: "entry_appended", entry });
+			},
+			ready: () => this._scheduleBackgroundWake(),
+			error: (error) =>
+				this._extensionRunner.emitError({
+					extensionPath: "<background>",
+					event: "background_task",
+					error: String(error),
+				}),
+		});
+		this._background.reset(config.sessionManager.getBranch());
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
 		this.settingsManager = config.settingsManager;
@@ -617,6 +655,7 @@ export class AgentSession {
 			includeAllExtensionTools: true,
 		});
 		if (this._usesDefaultTools) this._restoreToolsFromTranscript(this._defaultToolModifiers);
+		if (this._background.hasTasks) this._activateBackgroundControls();
 	}
 
 	get modelRuntime(): ModelRuntime {
@@ -773,7 +812,9 @@ export class AgentSession {
 	 */
 	private _installAgentToolHooks(): void {
 		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
-		this.agent.afterToolCall = (context) => this._afterToolCall(context);
+		// A receipt isn't the tool's output. The real result goes through the hook at completion.
+		this.agent.afterToolCall = (context) =>
+			this._background.isReceipt(context.result) ? Promise.resolve(undefined) : this._afterToolCall(context);
 	}
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
@@ -804,7 +845,14 @@ export class AgentSession {
 
 	/** `tool_result` handlers and image normalization. `parentToolCallId` is set for calls another tool made. */
 	private async _afterToolCall(
-		{ toolCall, args, result, isError }: AfterToolCallContext,
+		{
+			toolCall,
+			args,
+			result,
+			isError,
+		}: Pick<AfterToolCallContext, "args" | "result" | "isError"> & {
+			toolCall: Pick<AfterToolCallContext["toolCall"], "id" | "name">;
+		},
 		parentToolCallId?: string,
 	): Promise<AfterToolCallResult | undefined> {
 		const runner = this._extensionRunner;
@@ -1012,7 +1060,12 @@ export class AgentSession {
 			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			if (previousDecision?.action === "end") return previousDecision;
-			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
+			if (
+				extensionContinue ||
+				previousDecision?.action === "continue" ||
+				(!this._agentRunAbortRequested && this._background.hasPending)
+			)
+				return { action: "continue" };
 			return undefined;
 		};
 	}
@@ -1024,6 +1077,8 @@ export class AgentSession {
 				? async (_turn: PrepareNextTurnContext, signal?: AbortSignal) => await this.agent.prepareNextTurn?.(signal)
 				: undefined);
 		this.agent.prepareNextTurnWithContext = async (turn, signal) => {
+			// Commit interrupted tools before stopping. Do not make another request just to report their abort.
+			if (turn.toolResults.length > 0) signal?.throwIfAborted();
 			const context = await this._compactBeforeNextAssistantResponse(turn.context);
 			const previousSnapshot = await previousPrepareNextTurnWithContext?.({ ...turn, context }, signal);
 			const nextContext = previousSnapshot?.context ?? context;
@@ -1037,6 +1092,10 @@ export class AgentSession {
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
+			const messages = [...(previousSnapshot?.messages ?? [])];
+			if (updateMessage) messages.push(updateMessage);
+			const background = !signal?.aborted && this._background.message();
+			if (background) messages.push(background);
 
 			return {
 				...previousSnapshot,
@@ -1044,9 +1103,7 @@ export class AgentSession {
 					...nextContext,
 					tools: this.agent.state.tools.slice(),
 				},
-				messages: updateMessage
-					? [...(previousSnapshot?.messages ?? []), updateMessage]
-					: previousSnapshot?.messages,
+				messages,
 				model: this.agent.state.model,
 				thinkingLevel: this.agent.state.thinkingLevel,
 			};
@@ -1188,6 +1245,7 @@ export class AgentSession {
 	}
 
 	private _resolveIdleWaitIfIdle(): void {
+		this._scheduleBackgroundWake();
 		if (!this.isIdle || !this._resolveIdleWait) {
 			return;
 		}
@@ -1228,14 +1286,18 @@ export class AgentSession {
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
 		// Record the calls a tool made through ctx.executeTool() and their usage on its result message.
 		if (this._nestedToolCalls) {
-			if (event.type === "message_start" && event.message.role === "toolResult") {
+			if (
+				event.type === "message_start" &&
+				event.message.role === "toolResult" &&
+				!isBackgroundReceipt(event.message.details)
+			) {
 				const message = event.message;
 				const summary = this._nestedToolCalls.takeRecord(message.toolCallId);
 				if (summary?.calls) message.nestedCalls = summary.calls;
 				if (summary?.usage) {
 					message.usage = message.usage ? combineUsage(message.usage, summary.usage) : summary.usage;
 				}
-			} else if (event.type === "agent_end") {
+			} else if (event.type === "agent_end" && !this._background.hasRunning) {
 				this._nestedToolCalls.clear();
 			}
 		}
@@ -1291,6 +1353,7 @@ export class AgentSession {
 				entryId = this.sessionManager.appendMessage(event.message);
 			}
 			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+			if (entryId) this._background.acknowledge(event.message);
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
 			if (event.message.role === "assistant") {
@@ -1547,7 +1610,9 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
-		sessionScopes.delete(this._extensionRunner.getModelRegistry());
+		this._backgroundPaused = true;
+		clearImmediate(this._backgroundWake);
+		this._background.reset();
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
@@ -1572,6 +1637,65 @@ export class AgentSession {
 	/** Full agent state */
 	get state(): AgentState {
 		return this.agent.state;
+	}
+
+	/** Running tasks and recent outcomes on the active branch, without consuming results. */
+	getBackgroundTasks(): readonly BackgroundTaskInfo[] {
+		return this._background.list();
+	}
+
+	/** Cancel a detached call without interrupting a model request. */
+	cancelBackgroundTask(id: string): boolean {
+		return this._background.cancel(id);
+	}
+
+	/** Subscribe to background status changes. */
+	subscribeBackgroundTasks(listener: () => void): () => void {
+		return this._background.subscribe(listener);
+	}
+
+	private _activateBackgroundControls(): void {
+		// Do not refresh the whole registry: reapplying an allowlist can reactivate tools an extension disabled.
+		const names = this.getActiveToolNames();
+		for (const control of createBackgroundControls(this._background)) {
+			const name = control.name;
+			if (!this._isAllowedTool(name) || this._removedDefaultTools.has(name)) continue;
+			const registered = this._toolDefinitions.get(name);
+			if (registered && registered.definition !== this._baseToolDefinitions.get(name)) continue;
+			if (!registered) {
+				this._baseToolDefinitions.set(name, control);
+				this._toolDefinitions.set(name, {
+					definition: control,
+					background: control.background,
+					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
+				});
+				const tool = wrapToolDefinition(control);
+				this._toolRegistry.set(name, tool);
+				this._modelTools.set(name, tool);
+			}
+			if (!names.includes(name)) names.push(name);
+		}
+		this._setActiveTools(names);
+	}
+
+	/** Allow a simultaneous user prompt to collect the batch instead of starting a competing run. */
+	private _scheduleBackgroundWake(): void {
+		if (this._backgroundPaused || this._backgroundWake || !this.isIdle || !this._background.hasPending) return;
+		this._backgroundWake = setImmediate(() => {
+			this._backgroundWake = undefined;
+			if (this._backgroundPaused || !this.isIdle || this._promptPreflightCount || this._isEmittingAgentSettled)
+				return;
+			const message = this._background.message();
+			if (!message) return;
+			void this._startRun({ messageType: "custom", message }).catch((error) => {
+				this._backgroundPaused = true;
+				this._extensionRunner.emitError({
+					extensionPath: "<background>",
+					event: "background_result",
+					error: String(error),
+				});
+			});
+		});
 	}
 
 	/** Current cache-warming state and the policy inputs that produced it. */
@@ -1640,7 +1764,8 @@ export class AgentSession {
 	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
-		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
+		return Array.from(this._toolDefinitions.values()).map(({ definition, background, sourceInfo }) => ({
+			background,
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,
@@ -1732,7 +1857,7 @@ export class AgentSession {
 		const requested = new Set(toolNames);
 		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
 		const tools = [...new Set([...kept, ...requested])].flatMap((name) => {
-			const tool = this._toolRegistry.get(name);
+			const tool = this._modelTools.get(name);
 			return tool && this._getToolExposure(name) !== "hidden" && this._isActivatable(name) ? [tool] : [];
 		});
 		const hooks = tools.flatMap((tool) => {
@@ -2017,6 +2142,7 @@ export class AgentSession {
 	 */
 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
 		this._isAgentRunActive = true;
+		this._backgroundPaused = false;
 		this._agentRunAbortRequested = false;
 		let messages: AgentMessage[];
 		try {
@@ -2048,12 +2174,33 @@ export class AgentSession {
 					await this.agent.continue();
 					continue;
 				}
-				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
-				await this.agent.continue();
+				if (await this._runBeforeSettleBoundary()) {
+					if (this._agentRunAbortRequested) break;
+					await this.agent.continue();
+					continue;
+				}
+				if (this._agentRunAbortRequested || this._lastActivityOutcome !== "completed") break;
+				// The boundary may have explicitly left queued messages without runnable context.
+				if (this.agent.hasQueuedMessages()) break;
+				// Single-shot hosts cannot exit between the receipt and the final result.
+				if (this._waitForBackground && this._background.hasRunning) {
+					this._settleController = new AbortController();
+					try {
+						await this._background.wait(this._settleController.signal);
+					} finally {
+						this._settleController = undefined;
+					}
+				}
+				if (this._agentRunAbortRequested) break;
+				const background = this._background.message();
+				if (background) await this.agent.prompt(background);
+				else if (this.agent.hasQueuedMessages()) await this.agent.continue();
+				else break;
 			}
 		} finally {
 			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			if (this._agentRunAbortRequested || this._lastActivityOutcome !== "completed") this._backgroundPaused = true;
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
 			this._flushPendingBashMessages();
@@ -2100,6 +2247,10 @@ export class AgentSession {
 				content: [{ type: "text", text }, ...normalized.images],
 				timestamp: Date.now(),
 			});
+		}
+		if (trigger.messageType === "user" || trigger.message.customType !== BACKGROUND_RESULT) {
+			const background = this._background.message();
+			if (background) messages.push(background);
 		}
 		// Inject any pending "nextTurn" messages as context alongside the starting message
 		messages.push(...this._pendingNextTurnMessages);
@@ -2275,6 +2426,7 @@ export class AgentSession {
 			await this._validateModelAndAuth();
 		} finally {
 			this._promptPreflightCount--;
+			this._scheduleBackgroundWake();
 		}
 		// Check again: validating auth and returning from the awaits above yield, so a prompt sent in
 		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
@@ -2499,6 +2651,7 @@ export class AgentSession {
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent.steer(message);
+		this._background.steer();
 	}
 
 	/**
@@ -2579,6 +2732,7 @@ export class AgentSession {
 				this.agent.followUp(appMessage);
 			} else {
 				this.agent.steer(appMessage);
+				this._background.steer();
 			}
 		} else if (options?.triggerTurn) {
 			if (this._isEmittingAgentSettled) {
@@ -2701,6 +2855,7 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
+		this._backgroundPaused = true;
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 		}
@@ -3035,7 +3190,7 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
-		await this.abort();
+		if (!this.isIdle) await this.abort();
 		this._compactionAbortController = new AbortController();
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
@@ -3530,6 +3685,7 @@ export class AgentSession {
 		}
 		if (bindings.mode !== undefined) {
 			this._extensionMode = bindings.mode;
+			this._waitForBackground = bindings.mode === "print" || bindings.mode === "json";
 		}
 		if (bindings.commandContextActions !== undefined) {
 			this._extensionCommandContextActions = bindings.commandContextActions;
@@ -3790,6 +3946,7 @@ export class AgentSession {
 					name,
 					{
 						definition,
+						background: normalizeBackgroundPolicy(definition.background),
 						sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
 					},
 				]),
@@ -3797,6 +3954,7 @@ export class AgentSession {
 		for (const tool of allCustomTools) {
 			definitionRegistry.set(tool.definition.name, {
 				definition: tool.definition,
+				background: normalizeBackgroundPolicy(tool.definition.background),
 				sourceInfo: tool.sourceInfo,
 			});
 		}
@@ -3835,7 +3993,19 @@ export class AgentSession {
 		for (const tool of wrappedExtensionTools as AgentTool[]) {
 			toolRegistry.set(tool.name, tool);
 		}
+		const modelTools = new Map<string, AgentTool>();
+		for (const [name, tool] of toolRegistry) {
+			const policy = definitionRegistry.get(name)!.background;
+			toolRegistry.set(name, asNestedTool(tool, policy));
+			modelTools.set(
+				name,
+				withBackgroundPolicy(tool, policy, (ms, id, args, signal, update) =>
+					this._background.run(tool, ms, id, args, signal, update),
+				),
+			);
+		}
 		this._toolRegistry = toolRegistry;
+		this._modelTools = modelTools;
 
 		const nextActiveToolNames = (
 			options?.activeToolNames ? [...options.activeToolNames] : [...previousActiveToolNames]
@@ -3913,7 +4083,6 @@ export class AgentSession {
 		}
 
 		const registry = new ModelRegistry(this._modelRuntime);
-		sessionScopes.set(registry, this._scope);
 		this._extensionRunner = new ExtensionRunner(
 			extensionsResult.extensions,
 			extensionsResult.runtime,
@@ -3955,10 +4124,12 @@ export class AgentSession {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
+		this._backgroundPaused = true;
+		this._background.reset(this.sessionManager.getBranch());
+		this._nestedToolCalls = undefined;
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
-		sessionScopes.delete(oldRunner.getModelRegistry());
 		oldRunner.invalidate();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
@@ -3983,6 +4154,7 @@ export class AgentSession {
 			flagValues: previousFlagValues,
 			includeAllExtensionTools: true,
 		});
+		if (this._background.hasTasks) this._activateBackgroundControls();
 
 		if (this._extensionsBound) {
 			await options?.beforeSessionStart?.();
@@ -4383,9 +4555,10 @@ export class AgentSession {
 				summaryUsage = extensionSummary.usage;
 			}
 
-			// Only a committed navigation stops branch-local producers. Their final snapshots
-			// must still append to the old leaf, never to the newly selected branch.
-			if (this._scope.beforeBranchChange) await this._scope.beforeBranchChange();
+			// Crossing a committed branch boundary invalidates any in-flight results on the old branch.
+			this._backgroundPaused = true;
+			this._background.reset([]);
+			this._nestedToolCalls = undefined;
 
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
@@ -4420,7 +4593,9 @@ export class AgentSession {
 
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
+			this._background.reset(this.sessionManager.getBranch());
 			this._restoreToolsFromTranscript();
+			if (this._background.hasTasks) this._activateBackgroundControls();
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.
 			this._branchSummaryAbortController = undefined;

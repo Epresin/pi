@@ -3,7 +3,9 @@
  */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { contentText, type Message } from "@earendil-works/pi-ai";
+import { contentText } from "@earendil-works/pi-ai";
+import { BACKGROUND_RESULT, isBackgroundReceipt } from "../background-results.ts";
+import { type CustomMessage, convertToLlm } from "../messages.ts";
 import { sliceHead } from "../tools/truncate.ts";
 
 // ============================================================================
@@ -24,15 +26,31 @@ export function createFileOps(): FileOperations {
 	};
 }
 
+/** Recognize tool output before conversion to a provider's user-role message loses its provenance. */
+export function isBackgroundResult(
+	message: AgentMessage,
+): message is CustomMessage & { customType: typeof BACKGROUND_RESULT } {
+	return message.role === "custom" && message.customType === BACKGROUND_RESULT;
+}
+
 /** Collect confirmed file operations while walking projected messages from newest to oldest. */
 export function createFileOpCollector(fileOps: FileOperations): (message: AgentMessage) => void {
 	const successfulResults = new Map<string, string>();
 	return (message) => {
-		if (message.role === "toolResult") {
-			// A script can fail after some of its nested operations succeeded.
-			for (const call of message.nestedCalls?.calls ?? []) {
-				if (call.status === "ok") addFileOp(call.name, call.arguments, fileOps);
+		if (message.role === "toolResult" && isBackgroundReceipt(message.details)) return;
+		if (isBackgroundResult(message) || (message.role === "toolResult" && message.toolName === "wait")) {
+			const details = message.details;
+			if (
+				details &&
+				typeof details === "object" &&
+				"backgroundNestedCalls" in details &&
+				Array.isArray(details.backgroundNestedCalls)
+			) {
+				for (const record of details.backgroundNestedCalls) addNestedFileOps(record, fileOps);
 			}
+		}
+		if (message.role === "toolResult") {
+			addNestedFileOps(message.nestedCalls, fileOps);
 			if (message.isError === false) successfulResults.set(message.toolCallId, message.toolName);
 			return;
 		}
@@ -45,6 +63,14 @@ export function createFileOpCollector(fileOps: FileOperations): (message: AgentM
 		// Call IDs can repeat across assistant turns. Missing or omitted results prove nothing.
 		successfulResults.clear();
 	};
+}
+
+// Records come from unvalidated session files or extension details. A failed script can have successful calls.
+function addNestedFileOps(record: unknown, fileOps: FileOperations): void {
+	if (!record || typeof record !== "object" || !("calls" in record) || !Array.isArray(record.calls)) return;
+	for (const call of record.calls) {
+		if (call?.status === "ok") addFileOp(call.name, call.arguments, fileOps);
+	}
 }
 
 function addFileOp(toolName: string, args: Record<string, unknown> | undefined, fileOps: FileOperations): void {
@@ -107,9 +133,9 @@ function truncateForSummary(text: string, maxChars: number): string {
 }
 
 /**
- * Serialize LLM messages to text for summarization.
+ * Serialize messages to text for summarization.
  * This prevents the model from treating it as a conversation to continue.
- * Call convertToLlm() first to handle custom message types.
+ * Pass agent messages directly so background results retain their tool attribution.
  *
  * Tool results are truncated to keep the summarization request within
  * reasonable token budgets. Full content is not needed for summarization.
@@ -120,14 +146,11 @@ function truncateForSummary(text: string, maxChars: number): string {
  * summarization request larger than the context it summarizes. Visible text,
  * tool calls, and tool results record what happened.
  */
-export function serializeConversation(messages: Message[]): string {
+export function serializeConversation(messages: AgentMessage[]): string {
 	const parts: string[] = [];
 
 	for (const msg of messages) {
-		if (msg.role === "user") {
-			const content = contentText(msg.content, "");
-			if (content) parts.push(`[User]: ${content}`);
-		} else if (msg.role === "assistant") {
+		if (msg.role === "assistant") {
 			const toolCalls: string[] = [];
 
 			for (const block of msg.content) {
@@ -146,11 +169,16 @@ export function serializeConversation(messages: Message[]): string {
 			if (toolCalls.length > 0) {
 				parts.push(`[Assistant tool calls]: ${toolCalls.join("; ")}`);
 			}
-		} else if (msg.role === "toolResult") {
+		} else if (msg.role === "toolResult" || isBackgroundResult(msg)) {
 			const content = contentText(msg.content, "");
 			if (content) {
 				parts.push(`[Tool result]: ${truncateForSummary(content, TOOL_RESULT_MAX_CHARS)}`);
 			}
+		} else {
+			const user = msg.role === "user" ? msg : convertToLlm([msg])[0];
+			if (user?.role !== "user") continue;
+			const content = contentText(user.content, "");
+			if (content) parts.push(`[User]: ${content}`);
 		}
 	}
 

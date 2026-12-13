@@ -60,19 +60,22 @@ export class OutputAccumulator {
 		this.tempFilePrefix = options.tempFilePrefix ?? "pi-output";
 	}
 
-	append(data: Buffer): void {
+	/** Return the newly decoded text, keeping any incomplete UTF-8 character for the next chunk. */
+	append(data: Buffer): string {
 		if (this.finished) {
 			throw new Error("Cannot append to a finished output accumulator");
 		}
 
 		this.totalRawBytes += data.length;
-		this.appendDecodedText(this.decoder.decode(data, { stream: true }));
+		const text = this.decoder.decode(data, { stream: true });
+		this.appendDecodedText(text);
 
 		if (this.tempFile || this.shouldUseTempFile()) {
 			this.ensureTempFile().write(data);
 		} else if (data.length > 0) {
 			this.rawChunks.push(data);
 		}
+		return text;
 	}
 
 	finish(): void {

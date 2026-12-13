@@ -25,8 +25,8 @@ import {
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import type {
+	BuiltinToolDefinition,
 	ToolAnnotations,
-	ToolDefinition,
 	ToolExposure,
 	ToolNamespace,
 	ToolRenderers,
@@ -129,13 +129,14 @@ export function createMcpToolDefinition(options: {
 	getClient: () => Promise<McpToolCaller>;
 	/** Whether `read_mcp_resource` can read the server's resources. */
 	readableResources?: () => boolean;
-}): ToolDefinition<TSchema, McpToolDetails> {
+}): BuiltinToolDefinition<TSchema, McpToolDetails> {
 	const { server, tool } = options;
 	const title = tool.title ?? tool.annotations?.title;
 	const annotations = toToolAnnotations(tool);
 	const label = `${server}/${tool.name}`;
 	return {
 		name: options.name,
+		background: { mode: "disabled" },
 		label,
 		description: tool.description?.trim() || title || `MCP tool ${tool.name} from server ${server}`,
 		// An object schema, which is what TypeBox schemas are at runtime.

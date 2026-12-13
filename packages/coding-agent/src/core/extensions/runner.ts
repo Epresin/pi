@@ -977,12 +977,19 @@ export class ExtensionRunner {
 
 	/**
 	 * Create the context for executing the tool call `toolCallId`: the extension context plus
-	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
+	 * `tools` and `executeTool()`. The call's signal also cancels its nested calls.
 	 */
 	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
 		const runner = this;
 		// createContext() returns a fresh object, so adding properties does not affect other contexts.
 		return Object.defineProperties(this.createContext() as ExtensionToolContext, {
+			signal: {
+				get() {
+					runner.assertActive();
+					// A background tool can outlive the agent run that started it.
+					return signal ?? runner.getSignalFn();
+				},
+			},
 			tools: {
 				get() {
 					runner.assertActive();
@@ -992,17 +999,22 @@ export class ExtensionRunner {
 			executeTool: {
 				value: async (name: string, args: unknown, options: ExecuteToolOptions = {}) => {
 					runner.assertActive();
-					if (!runner.executeToolFn) {
+					const nestedSignal =
+						signal && options.signal && signal !== options.signal
+							? AbortSignal.any([signal, options.signal])
+							: (options.signal ?? signal);
+					// Do not allocate a recorder or emit a start event after the caller was cancelled.
+					if (!runner.executeToolFn || nestedSignal?.aborted) {
+						const text = nestedSignal?.aborted
+							? "Operation aborted"
+							: "Nested tool calls are not available in this context";
 						return {
 							toolCall: { type: "toolCall", id: `${toolCallId}/0`, name, arguments: {} },
-							result: {
-								content: [{ type: "text", text: "Nested tool calls are not available in this context" }],
-								details: {},
-							},
+							result: { content: [{ type: "text", text }], details: {} },
 							isError: true,
 						};
 					}
-					return runner.executeToolFn(toolCallId, name, args, { ...options, signal: options.signal ?? signal });
+					return runner.executeToolFn(toolCallId, name, args, { ...options, signal: nestedSignal });
 				},
 			},
 		});

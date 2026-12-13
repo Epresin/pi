@@ -26,11 +26,12 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { CodemodeJsonSchema, CodemodeTool } from "@earendil-works/pi-codemode";
 import { describeToolOutput, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
 import { CODEMODE_DESCRIPTION, codemodeSection } from "@earendil-works/pi-codemode/discovery";
-import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
+import { CODEMODE_OPTIONS_PREFIX, CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
 import { getDocsPath } from "../../config.ts";
+import { DEFAULT_YIELD_MS } from "../../core/background-policy.ts";
 import type {
-	ToolDefinition,
+	BuiltinToolDefinition,
 	ToolInfo,
 	ToolLoadout,
 	ToolLoadoutChanges,
@@ -128,7 +129,7 @@ export const CODEMODE_DOCS_PATH = join(getDocsPath(), "codemode.md");
 
 /** The fixed part of the description; the details live in {@link CODEMODE_DOCS_PATH}. */
 function describeScripts(models: boolean): string {
-	const reference = `When a script does not work as described: ${CODEMODE_DOCS_PATH}.`;
+	const reference = `With raw JavaScript, put additional call options on that first line. When a script does not work as described: ${CODEMODE_DOCS_PATH}.`;
 	return models
 		? `${CODEMODE_DESCRIPTION}\n\`models\`: classifiers and image generation, described in the same file. ${reference}`
 		: `${CODEMODE_DESCRIPTION}\n${reference}`;
@@ -244,9 +245,30 @@ function getScriptReach(code: unknown): "all" | readonly string[] {
 	return (code.match(/\w+(?:\s*\.\s*\w+)*/g) ?? []).map((chain) => chain.replace(/\s*\.\s*/g, "__"));
 }
 
+/** Grammar providers send only `code`. Move the session option out before the sandbox parses script options. */
+function prepareCodemodeArguments(input: unknown): CodemodeToolInput & { yield_time_ms?: unknown } {
+	const args = typeof input === "string" ? { code: input } : (input as CodemodeToolInput);
+	if (typeof args?.code !== "string") return args;
+	const newline = args.code.indexOf("\n");
+	if (newline === -1) return args;
+	const first = args.code.slice(0, newline).trimStart();
+	if (!first.startsWith(CODEMODE_OPTIONS_PREFIX)) return args;
+	let options: unknown;
+	try {
+		options = JSON.parse(first.slice(CODEMODE_OPTIONS_PREFIX.length));
+	} catch {
+		// Leave malformed options to the script parser for its usual diagnostics.
+		return args;
+	}
+	if (!options || typeof options !== "object" || !("yield_time_ms" in options)) return args;
+	const { yield_time_ms, ...rest } = options;
+	const code = `${CODEMODE_OPTIONS_PREFIX} ${JSON.stringify(rest)}${args.code.slice(newline)}`;
+	return { ...args, code, yield_time_ms };
+}
+
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
-): ToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
+): BuiltinToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
 	return {
 		name: CODEMODE_TOOL_NAME,
 		label: CODEMODE_TOOL_NAME,
@@ -254,6 +276,8 @@ export function createCodemodeToolDefinition(
 		promptSnippet: codemodeToolSystemPromptContribution.snippet,
 		promptGuidelines: [...codemodeToolSystemPromptContribution.guidelines],
 		parameters: codemodeSchema,
+		background: { mode: "auto", yieldMs: DEFAULT_YIELD_MS, allowOverride: true },
+		prepareArguments: prepareCodemodeArguments,
 		// Scripts must not start other scripts.
 		exposure: "model-only",
 		prepareLoadout: (loadout) => prepareCodemodeLoadout(loadout, options),
