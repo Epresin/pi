@@ -6,7 +6,7 @@ This reference lists commands accepted on stdin in [RPC mode](rpc.md). Each comm
 
 ### prompt
 
-Send a user prompt to the agent. The command response is emitted after the prompt is accepted, queued, or handled. Events continue streaming asynchronously after acceptance.
+Send a user prompt to the agent. The command response is emitted after the prompt is accepted, queued, or handled. Events continue streaming asynchronously after acceptance. [`agent_settled`](rpc.md#run-lifecycle) marks the end of the current run, but a background task result can start a new turn.
 
 ```json
 {"id": "req-1", "type": "prompt", "message": "Hello, world!"}

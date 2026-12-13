@@ -129,7 +129,7 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-Default enabled tools are `read`, `bash`, `edit`, and `write`, unless `defaultTools` changes them. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+The EPI CLI starts with `read`, `bash`, `edit`, `write`, and `codemode` unless settings or command-line options change the selection. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +grep,-write` keeps the other default tools, enables `grep`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools` and reapplies command-line modifiers.
 
 <a id="mcp-tools"></a>
 
@@ -152,28 +152,18 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 | `find` | Find paths using glob patterns |
 | `ls` | List directory contents |
 
-Built-in extensions add two more tools. They are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
+In EPI, `bash`, `powershell`, and `codemode` calls that take longer than 10 seconds continue as [background tasks](background-tasks.md) by default. The model can then use `wait` and `task_control` unless tool selection excludes them.
 
-| Built-in extension | Purpose |
+The EPI CLI loads these built-in extensions by default. [SDK sessions](sdk.md#codemode-mcp) do not load them automatically.
+
+| Extension tools | Purpose |
 |---|---|
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and declare the matches for the next call |
 
 ### Enable codemode
 
-To turn on `codemode` for every session, add it to the default tools in `~/.pi/agent/settings.json` or a project's `.pi/settings.json`:
-
-```json
-{
-  "defaultTools": ["+codemode"]
-}
-```
-
-This keeps `read`, `bash`, `edit`, and `write` and adds `codemode`. For one invocation, add it with `--tools`:
-
-```sh
-pi --tools +codemode
-```
+`codemode` is active by default, even without MCP. `pi --tools -codemode` or `"defaultTools": ["-codemode"]` removes it from the default selection, but [MCP](mcp.md#control-tool-exposure) can activate the registered tool later unless `autoEnableCodemode` is `false`. Use `pi --exclude-tools codemode` to exclude it for the entire run.
 
 Codemode is useful without MCP: scripts can run several tool calls in parallel, filter large output before it reaches the model, call decision models such as TypeSafe's Jev through `models.classify()` (see [Use decision models](models.md#use-decision-models)), and generate images through `models.generateImages()` (see [Use image models](models.md#use-image-models)).
 

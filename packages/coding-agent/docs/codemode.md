@@ -1,6 +1,6 @@
 # Codemode
 
-The `codemode` tool lets the model write a JavaScript script that calls pi's other tools and runs non-LLM models, such as decision models and image models. Only the script's output reaches the model, so a script can run calls in parallel and filter large results before the model sees them. To turn it on, see [Enable codemode](cli.md#enable-codemode).
+The `codemode` tool lets the model write a JavaScript script that calls pi's other tools and runs non-LLM models, such as decision models and image models. Only the script's output reaches the model, so a script can run calls in parallel and filter large results before the model sees them. The [EPI CLI](cli.md#enable-codemode) enables it by default, even without MCP. [SDK sessions](sdk.md#codemode-mcp) need the codemode extension.
 
 ## Scripts
 
@@ -13,9 +13,10 @@ A script may start with an options line. It must be the first line; an options l
 ```
 
 - `max_output_tokens` (default 10000) limits the output. Longer output keeps its start and end, and the full text is written to a temp file whose path is included in the result. A script fails when its output passes 16777216 characters of text and base64 image data or 100000 `text()`, `image()`, and `console` calls; write large data to a file with a tool instead.
+- `yield_time_ms` sets how long EPI waits before moving the script to the [background](background-tasks.md) (default 10000 ms, `0` yields immediately). Positive values are clamped to 3000–30000 ms (10000–30000 ms on native Windows). The script keeps its worker, and calls through `tools` still resolve to their final results.
 - `timeout_ms` is a hard deadline for the whole script, including any wait for a free worker. It is unset by default. Image generation can take minutes, so do not set a short deadline for scripts that generate images.
 
-The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and image items appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:` and the error. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
+The final result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and image items appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:` and the error. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
 
 ## Globals
 
@@ -46,7 +47,7 @@ What a call resolves to depends on the tool:
 - `read` resolves to the file's text, or for an image to an image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints.
 - Other tools, such as `edit` and `write`, resolve to their text output.
 
-A call that fails, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. Use `Promise.allSettled()` to keep the results of the calls that succeed.
+A failed call rejects with an `Error` unless its structured result reports the failure, such as a nonzero `bash` `exit_code` or MCP `isError`. With `Promise.allSettled()`, a fulfilled promise can therefore still represent a failed tool call. For a rejected promise, return `String(result.reason)` to preserve the error message in JSON.
 
 ## Find tools
 
@@ -60,7 +61,7 @@ Scripts look up APIs with `await api(...)`, which answers in compact TypeScript.
 - `{ namespace }`: the namespace;
 - any other string: a search for it.
 
-Signatures show the first sentence of a description, marked `…` when there is more (search hits show up to 600 characters whole), and parameter notes up to 120 characters; outputs in lists are shown two levels deep. Ask for everything at once: `return await api("github", { query: "latest release" })`. `searchTools()`, `describeTool()`, `describeNamespace()`, and `ALL_TOOLS` answer as before.
+Signatures show the first sentence of a description, marked `…` when there is more (search hits show up to 600 characters whole), and parameter notes up to 120 characters; outputs in lists are shown two levels deep. One lookup can combine names and queries: `return await api("github", { query: "latest release" })`. `searchTools()`, `describeTool()`, `describeNamespace()`, and `ALL_TOOLS` answer as before.
 
 While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) decides how the other tools are presented. With `on` (default) declared tools stay declared, and the descriptions of those that resolve to a value say how scripts call them and what the call resolves to; tools that resolve to their text say nothing, as text is the default. With `only` they are hidden from the model and listed in the `codemode` section instead, so the model calls them through scripts. Tool declarations in the `codemode` section, `api()`, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
 
@@ -249,6 +250,6 @@ for (const block of result.output) {
 
 - A script's VM has 256 MB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
 - On Bun, stopping a script or reaching its deadline ends the call promptly, but a built-in that does not poll QuickJS's interrupt handler can keep computing in its worker until it returns.
-- At most two codemode workers may be alive across all sessions in one pi process; `PI_CODEMODE_MAX_WORKERS` changes the limit. A cancelled worker occupies its slot until it exits. At capacity, new scripts wait for a free worker in arrival order. A script that gets no worker within 60 seconds, or before its `timeout_ms`, fails without running.
+- By default, at most three codemode workers may be alive across all sessions in one pi process. Set `PI_CODEMODE_MAX_WORKERS` to a positive integer to change the limit. A cancelled worker occupies its slot until it exits. At capacity, new scripts wait for a free worker in arrival order. A script that gets no worker within 60 seconds, or before its `timeout_ms`, fails without running.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.

@@ -11,6 +11,7 @@ New to Pi? Follow the [Quickstart](quickstart.md) to install Pi, connect a model
 If Pi is already installed, choose what you want to do:
 
 - [Use Pi interactively](usage.md) to add files, run commands, direct ongoing work, and export results.
+- [Manage background tasks in EPI](background-tasks.md) while long tool calls run.
 - [Choose a model](models.md) or connect a subscription, API key, local model, or compatible endpoint.
 - [Continue or branch a session](sessions.md) to resume work or explore another approach without losing history.
 - [Configure Pi](configuration.md) for your preferences, working folders, instructions, and reusable resources.

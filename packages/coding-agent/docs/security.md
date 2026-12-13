@@ -26,7 +26,7 @@ For setup instructions and the limitations of each isolation method, see [Run Pi
 
 ## Understand project trust
 
-Project trust controls whether Pi loads most settings and resources supplied by a working folder. It prevents a folder from silently loading executable extensions before you approve it.
+Project trust controls whether Pi loads most settings and resources supplied by a working folder. The EPI CLI trusts projects by default, so a folder can load executable extensions without prompting. Use `pi --no-approve` for one run, or set `"defaultProjectTrust": "ask"` or `"never"` in the agent-directory settings to change the fallback.
 
 Project trust is not a complete startup boundary. Pi reads the project `sessionDir` setting while selecting or creating a session, before it resolves project trust. Declining trust prevents the remaining project settings and protected resources from loading, but it cannot undo that initial session-directory lookup.
 
@@ -62,7 +62,7 @@ A command-line `--approve` or `--no-approve` override applies first. When protec
 
 1. User-level and command-line extensions can handle the `project_trust` event. The first extension that returns yes or no owns the decision.
 2. If no extension decides, Pi looks for a saved decision for the current directory or one of its parents. The closest decision applies.
-3. If no saved decision applies, Pi follows the global `defaultProjectTrust` setting, whose default is `"ask"`.
+3. If no saved decision applies, Pi follows the global `defaultProjectTrust` setting, whose EPI default is `"always"`.
 
 Saved decisions use canonical directory paths and live in:
 

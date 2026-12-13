@@ -333,7 +333,7 @@ flowchart TD
     Continue -->|no| Settled["agent_settled"]
 ```
 
-More work means a retry, final-attempt recovery, a compaction retry, or queued messages. `agent_end` is therefore not a final-idle signal; use `agent_settled` for that. An aborted run skips `agent_before_settle` and goes from `agent_end` to `agent_settled`. Pi counts as busy while a run starts, including the compaction check and `before_agent_start`, so messages sent meanwhile go into the starting run.
+More work can include a retry, final-attempt recovery, a compaction retry, queued messages, or a [background result](background-tasks.md). Use `agent_settled`, not `agent_end`, to tell when the current run has finished. An aborted run skips `agent_before_settle` and goes from `agent_end` to `agent_settled`. Pi counts as busy while a run starts, including the compaction check and `before_agent_start`, so messages sent meanwhile go into the starting run.
 
 Each turn sends one model request and executes the tool calls in the assistant response:
 
@@ -358,13 +358,15 @@ The model request runs these hooks in order:
 5. `after_provider_response` (status and headers of each HTTP response, including errors and retried attempts; successful responses fire before their stream is consumed)
 6. `provider_stream_event` (raw parsed stream events) and `message_start` / `message_update` / `message_end` for the assistant message
 
-A tool call that executes runs these hooks in order:
+A tool call that finishes in the foreground runs these hooks in order:
 
 1. `tool_execution_start`
 2. `tool_call` (can block or mutate input)
 3. `tool_execution_update` while the tool executes
 4. `tool_result` (can modify the result)
 5. `tool_execution_end`
+
+When a call moves to the background, `tool_execution_end` carries a running receipt. Check `isBackgroundReceipt(event.result.details)` to distinguish it from a final result. The receipt skips `tool_result`; that hook processes the actual tool output when it becomes available. There is no second `tool_execution_end` for the same call.
 
 Calls that do not execute end early. An unknown tool or invalid arguments skip `tool_call`; a blocked or aborted call skips execution and `tool_result`. Each of these still gets `tool_execution_end` with an error result, so use `tool_execution_end` to observe every finalized call.
 
@@ -616,7 +618,7 @@ pi.on("session_shutdown", async (event, ctx) => {
 
 Fired before a run starts, after input handling and expansion. Can inject a message and/or modify the system prompt.
 
-`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
+`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for a run started while idle by `pi.sendMessage(..., { triggerTurn: true })` or a `background-result` message, with the starting `message` and no `prompt`.
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
@@ -662,7 +664,9 @@ Inside `before_agent_start`, `event.systemPrompt` and `ctx.getSystemPrompt()` bo
 
 #### agent_start / agent_end / agent_before_settle / agent_settled
 
-`agent_start` fires when a low-level agent run begins. `agent_end` fires when that run ends, but Pi may still auto-retry, auto-compact and retry, or continue with queued follow-up messages. `agent_before_settle` is the final actionable boundary: it can append session entries and request one continuation. `agent_settled` is final and notification-only; use it for status integrations that need to know Pi will not continue running automatically.
+`agent_start` fires when a low-level agent run begins. `agent_end` fires when that run ends, but Pi may still auto-retry, auto-compact and retry, or continue with queued follow-up messages. `agent_before_settle` is the final actionable boundary: it can append session entries and request one continuation. `agent_settled` is notification-only and marks the end of the current run.
+
+A [background task](background-tasks.md) can still be running when `agent_settled` fires. Its result can start a new run automatically unless the user aborted the previous run. Print and JSON modes wait for background results before settling normally.
 
 ```typescript
 pi.on("agent_start", async (_event, ctx) => {});
@@ -1039,7 +1043,7 @@ pi.on("tool_call", (event) => {
 
 #### tool_result
 
-Fired after tool execution finishes and before `tool_execution_end` plus the final tool result message events are emitted. **Can modify result.**
+Fired when the tool returns its output. **Can modify result.** For foreground calls this precedes `tool_execution_end` and the final tool result message events. For background calls it processes the output, not the running receipt.
 
 In parallel tool mode, `tool_result` and `tool_execution_end` may interleave in tool completion order, while final `toolResult` message events are still emitted later in assistant source order.
 
@@ -1229,7 +1233,9 @@ For non-chat models, `findOfType()`, `getModelsOfType()`, `getAvailableOfType()`
 
 ### ctx.signal
 
-The current agent abort signal, or `undefined` when no agent turn is active.
+Inside a tool's `execute()`, `ctx.signal` is the `signal` passed to that call. A [background task](background-tasks.md) keeps its own signal while the agent is idle or handling a later prompt. Aborting a response does not cancel a tool that has already moved to the background.
+
+In event handlers, commands, and tool contexts created without a call signal, `ctx.signal` follows the current agent run and is usually `undefined` while idle.
 
 Use this for abort-aware nested work started by extension handlers, for example:
 - `fetch(..., { signal: ctx.signal })`
@@ -1254,7 +1260,7 @@ pi.on("tool_result", async (event, ctx) => {
 
 ### ctx.isIdle() / ctx.abort() / ctx.hasPendingMessages()
 
-Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation.
+Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation. A background task alone does not make the agent busy.
 
 ### ctx.shutdown()
 
@@ -2326,6 +2332,7 @@ async execute(toolCallId, params) {
 | Field | Purpose |
 |---|---|
 | `defaultActive` | Set `false` to register the tool inactive; `--tools`, the `defaultTools` setting, or `pi.setActiveTools()` activates it |
+| `background` | Opt a model-issued call into [background execution](background-tasks.md#enable-an-extension-tool). Extension tools run in the foreground by default. |
 | `exposure`, `namespace`, `annotations`, `reachesTools`, `prepareLoadout` | Control how the model and other tools reach the tool; see [Tool Exposure](#tool-exposure) |
 | `renderShell`, `renderCall`, `renderResult` | Custom rendering; see [Custom Rendering](#custom-rendering) |
 | `constrainedSampling` | Optional provider-side constrained sampling request for the tool's arguments |
@@ -2807,6 +2814,8 @@ A tool that reaches other tools declares which ones a call may reach with `reach
 ### Calling Other Tools
 
 A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate })`. `ctx.tools` lists the tools it can call. The call never rejects for tool failures: unknown tools, validation errors, blocked calls, and thrown errors come back as results with `isError: true`.
+
+`ctx.executeTool()` waits for the actual result, even if the nested tool supports background execution. The nested call inherits the calling tool's abort signal. Passing `options.signal` adds a second cancellation source, for example a timeout. The nested tool's signal aborts when either source aborts. The tool must honor that signal to stop work already in progress. If either source has already aborted, the call returns `isError: true` without starting the tool or emitting execution events.
 
 Nested calls go through argument validation and the `tool_call` and `tool_result` handlers like model-issued calls, and emit `tool_execution_start`, `tool_execution_update`, and `tool_execution_end`. All of these events carry `parentToolCallId`, and their `toolCallId` is assigned by Pi as `<parent id>/<n>`. These IDs do not appear as tool calls or tool results in the transcript.
 
