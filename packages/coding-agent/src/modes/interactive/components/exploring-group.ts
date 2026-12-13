@@ -470,13 +470,13 @@ export class ExploringGroupComponent implements Component {
 			const action = classifyExploringTool(snap.toolName, snap.args, snap.cwd);
 
 			// Merge consecutive non-error reads into one deduplicated line (`Read a.ts, b.ts`).
-			if (action?.kind === "read" && !snap.isError) {
+			if (action?.kind === "read" && !snap.isError && !snap.receiptText) {
 				const targets: string[] = [];
 				const seen = new Set<string>();
 				while (idx < snapshots.length) {
 					const cur = snapshots[idx]!;
 					const curAction = classifyExploringTool(cur.toolName, cur.args, cur.cwd);
-					if (curAction?.kind !== "read" || cur.isError) break;
+					if (curAction?.kind !== "read" || cur.isError || cur.receiptText) break;
 					for (const part of curAction.target
 						.split(",")
 						.map((p) => p.trim())
@@ -507,7 +507,9 @@ export class ExploringGroupComponent implements Component {
 				rowText = `${theme.fg("muted", "Search")} ${q}${p}`;
 			}
 
-			if (!snap.isPartial && snap.isError) {
+			if (snap.receiptText) {
+				rowText += ` ${theme.fg("toolOutput", `— ${snap.receiptText}`)}`;
+			} else if (!snap.isPartial && snap.isError) {
 				const firstErr = (snap.errorText || "failed").split(/\r?\n/)[0] ?? "failed";
 				rowText += ` ${theme.fg("error", `— ${firstErr}`)}`;
 			}

@@ -8,6 +8,7 @@ import {
 	Text,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import { isBackgroundReceipt } from "../../../core/background-results.ts";
 import type {
 	AgentToolResult,
 	ToolDefinition,
@@ -75,6 +76,7 @@ export class ToolExecutionComponent extends Container {
 	/** `updateArgs()` ran since the last display update; the next render applies it. */
 	private argsPending = false;
 	private result?: DisplayResult;
+	private receiptText?: string;
 	private disposed = false;
 	private exploringChangeListener?: (change: ExploringChange) => void;
 
@@ -187,6 +189,12 @@ export class ToolExecutionComponent extends Container {
 		const wasPartial = this.isPartial;
 		this.result = result;
 		this.isPartial = isPartial;
+		this.receiptText = !isPartial && isBackgroundReceipt(result.details) ? this.getTextOutput() : undefined;
+		if (this.receiptText !== undefined) {
+			// The tool's final renderResult normally stops its clock and replaces partial output.
+			stopToolTimer(this.rendererState);
+			this.resultRendererComponent = undefined;
+		}
 		this.exploringChangeListener?.(isPartial === wasPartial ? "content" : isPartial ? "pending" : "finished");
 		this.updateDisplay();
 	}
@@ -224,6 +232,7 @@ export class ToolExecutionComponent extends Container {
 		isPartial: boolean;
 		isError: boolean;
 		errorText: string;
+		receiptText?: string;
 	} {
 		const args = this.args && typeof this.args === "object" ? (this.args as Record<string, unknown>) : undefined;
 		const isError = Boolean(this.result?.isError);
@@ -234,6 +243,7 @@ export class ToolExecutionComponent extends Container {
 			isPartial: this.isPartial,
 			isError,
 			errorText: isError ? this.getTextOutput().trim() : "",
+			receiptText: this.receiptText,
 		};
 	}
 
@@ -286,7 +296,10 @@ export class ToolExecutionComponent extends Container {
 		}
 		this.body.addChild(this.callRendererComponent ?? this.createCallFallback());
 
-		if (this.result) {
+		if (this.receiptText !== undefined) {
+			// A receipt belongs to the session, not the tool's result schema.
+			this.body.addChild(new Text(theme.fg("toolOutput", this.receiptText), 0, 0));
+		} else if (this.result) {
 			const renderResult = this.toolDefinition?.renderResult;
 			if (renderResult) {
 				try {

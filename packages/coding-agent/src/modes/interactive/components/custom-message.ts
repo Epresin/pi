@@ -1,11 +1,26 @@
 import type { TextContent } from "@earendil-works/pi-ai";
 import type { Component } from "@earendil-works/pi-tui";
-import { Box, Container, Markdown, type MarkdownTheme, Spacer, Text } from "@earendil-works/pi-tui";
+import {
+	Box,
+	Container,
+	getCapabilities,
+	Image,
+	Markdown,
+	type MarkdownTheme,
+	Spacer,
+	Text,
+} from "@earendil-works/pi-tui";
+import { BACKGROUND_RESULT } from "../../../core/background-results.ts";
 import type { MarkdownTransformer, MessageRenderer } from "../../../core/extensions/types.ts";
 import type { CustomMessage } from "../../../core/messages.ts";
+import type { SettingsManager } from "../../../core/settings-manager.ts";
+import { getTextOutput, replaceTabs } from "../../../core/tools/render-utils.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { keyHint, keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
+import { VisualLinePreview } from "./visual-truncate.ts";
+
+type ImageSettings = Pick<SettingsManager, "getShowImages" | "getImageWidthCells">;
 
 /**
  * Component that renders a custom message entry from extensions.
@@ -22,6 +37,8 @@ export class CustomMessageComponent extends Container {
 	private markdownTransformers: readonly MarkdownTransformer[];
 	private messageId?: string;
 	private timestamp?: string;
+	private readonly imageSettings?: ImageSettings;
+	private images?: Container;
 
 	constructor(
 		message: CustomMessage<unknown>,
@@ -31,6 +48,7 @@ export class CustomMessageComponent extends Container {
 		markdownTransformers: readonly MarkdownTransformer[] = [],
 		messageId?: string,
 		timestamp?: string,
+		imageSettings?: ImageSettings,
 	) {
 		super();
 		this.message = message;
@@ -40,6 +58,7 @@ export class CustomMessageComponent extends Container {
 		this.markdownTransformers = markdownTransformers;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
+		this.imageSettings = imageSettings;
 
 		this.addChild(new Spacer(1));
 
@@ -68,7 +87,15 @@ export class CustomMessageComponent extends Container {
 		this.rebuild();
 	}
 
+	refreshImages(): void {
+		if (this.message.customType === BACKGROUND_RESULT && !this.customComponent) this.rebuild();
+	}
+
 	private rebuild(): void {
+		if (this.images) {
+			this.removeChild(this.images);
+			this.images = undefined;
+		}
 		// Remove previous content component
 		if (this.customComponent) {
 			this.removeChild(this.customComponent);
@@ -105,6 +132,11 @@ export class CustomMessageComponent extends Container {
 		this.box.addChild(new Text(label, 0, 0));
 		this.box.addChild(new Spacer(1));
 
+		if (this.message.customType === BACKGROUND_RESULT) {
+			this.renderBackgroundResult(this.message.content);
+			return;
+		}
+
 		// Extract text content
 		let text: string;
 		if (typeof this.message.content === "string") {
@@ -134,5 +166,49 @@ export class CustomMessageComponent extends Container {
 				},
 			),
 		);
+	}
+
+	// Background output is tool data, not authored Markdown. Keep the task ID at the start of the preview.
+	private renderBackgroundResult(content: CustomMessage["content"]): void {
+		const blocks =
+			typeof content === "string"
+				? [{ type: "text" as const, text: content }]
+				: content.map((block) => {
+						// Session data: image protocols embed the payload verbatim and fallbacks echo the MIME type.
+						if (
+							block.type === "image" &&
+							(!/^[A-Za-z0-9+/=]+$/.test(block.data) || /\p{Cc}/u.test(block.mimeType))
+						) {
+							return { type: "text" as const, text: "[Invalid image]" };
+						}
+						return block;
+					});
+		const showImages = !!getCapabilities().images && !!this.imageSettings?.getShowImages();
+		const text = theme.fg("toolOutput", replaceTabs(getTextOutput({ content: blocks }, showImages)));
+		this.box.addChild(
+			this._expanded
+				? new Text(text, 0, 0)
+				: new VisualLinePreview({
+						text,
+						maxVisualLines: 10,
+						keep: "start",
+						formatHint: (hidden) =>
+							theme.fg("muted", `... (${hidden} more lines, ${keyHint("app.tools.expand", "to expand")})`),
+					}),
+		);
+		if (!showImages) return;
+		for (const block of blocks) {
+			if (block.type !== "image") continue;
+			this.images ??= new Container();
+			this.images.addChild(
+				new Image(
+					block.data,
+					block.mimeType,
+					{ fallbackColor: (s) => theme.fg("toolOutput", s) },
+					{ maxWidthCells: this.imageSettings?.getImageWidthCells() },
+				),
+			);
+		}
+		if (this.images) this.addChild(this.images);
 	}
 }

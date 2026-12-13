@@ -3668,6 +3668,11 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (text === "/tasks" || text.startsWith("/tasks ")) {
+				this.handleTasksCommand(text);
+				this.editor.setText("");
+				return;
+			}
 			if (text === "/changelog") {
 				this.handleChangelogCommand();
 				this.editor.setText("");
@@ -3808,7 +3813,8 @@ export class InteractiveMode {
 	}
 
 	private subscribeToAgent(): void {
-		this.unsubscribe = this.session.subscribe(async (event) => {
+		const session = this.session;
+		const unsubscribeAgent = session.subscribe(async (event) => {
 			await this.handleEvent(event);
 			// Tool results are persisted by turn_end. An idle extension message has no turn_end.
 			if (
@@ -3819,6 +3825,20 @@ export class InteractiveMode {
 				this.trimTranscript();
 			}
 		});
+		const updateTasks = () => {
+			let running = 0;
+			for (const task of session.getBackgroundTasks()) {
+				if (task.status === "running") running++;
+			}
+			this.footer.setRunningTaskCount(running);
+			this.ui.requestRender();
+		};
+		const unsubscribeTasks = session.subscribeBackgroundTasks(updateTasks);
+		this.unsubscribe = () => {
+			unsubscribeAgent();
+			unsubscribeTasks();
+		};
+		updateTasks();
 	}
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
@@ -4314,6 +4334,7 @@ export class InteractiveMode {
 						this.getMarkdownTransformers(),
 						options?.messageId,
 						options?.timestamp,
+						this.settingsManager,
 					);
 					component.setExpanded(this.toolOutputExpanded);
 					this.chatContainer.addChild(component);
@@ -5487,6 +5508,8 @@ export class InteractiveMode {
 						for (const child of this.chatContainer.children) {
 							if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) {
 								child.setShowImages(enabled);
+							} else if (child instanceof CustomMessageComponent) {
+								child.refreshImages();
 							}
 						}
 					},
@@ -5495,6 +5518,8 @@ export class InteractiveMode {
 						for (const child of this.chatContainer.children) {
 							if (child instanceof ToolExecutionComponent || child instanceof ExploringGroupComponent) {
 								child.setImageWidthCells(width);
+							} else if (child instanceof CustomMessageComponent) {
+								child.refreshImages();
 							}
 						}
 					},
@@ -7237,6 +7262,22 @@ export class InteractiveMode {
 		const displayName = sessionName ?? name;
 		this.chatContainer.addChild(new ThemedText(() => theme.fg("dim", `Session name set: ${displayName}`), 1, 0));
 		this.ui.requestRender();
+	}
+
+	private handleTasksCommand(text: string): void {
+		const [, action, id, extra] = text.split(/\s+/);
+		if (!action) {
+			const tasks = this.session.getBackgroundTasks();
+			const rows = tasks.map((task) => `${task.id}  ${task.toolName}  ${task.status}`);
+			if (tasks.some((task) => task.status === "running")) rows.push("Cancel with /tasks cancel <id>");
+			this.showStatus(rows.join("\n") || "No background tasks in this session.");
+		} else if (action !== "cancel" || !id || extra) {
+			this.showWarning("Usage: /tasks or /tasks cancel <id>");
+		} else if (this.session.cancelBackgroundTask(id)) {
+			this.showStatus(`Cancelled background task ${id}.`);
+		} else {
+			this.showWarning("No running background task with that ID. Use /tasks to list tasks.");
+		}
 	}
 
 	private handleSessionCommand(): void {

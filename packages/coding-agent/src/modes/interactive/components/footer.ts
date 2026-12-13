@@ -61,6 +61,7 @@ interface SessionStats {
  */
 export class FooterComponent implements Component {
 	private autoCompactEnabled = true;
+	private runningTaskCount = 0;
 	private session: AgentSession;
 	private footerData: ReadonlyFooterDataProvider;
 	private sessionStats?: SessionStats;
@@ -72,6 +73,10 @@ export class FooterComponent implements Component {
 
 	setSession(session: AgentSession): void {
 		this.session = session;
+	}
+
+	setRunningTaskCount(count: number): void {
+		this.runningTaskCount = count;
 	}
 
 	setAutoCompactEnabled(enabled: boolean): void {
@@ -178,6 +183,7 @@ export class FooterComponent implements Component {
 
 		// Build stats line
 		const statsParts = [];
+		if (this.runningTaskCount) statsParts.push(`${this.runningTaskCount} running (/tasks)`);
 		if (usageTotals.input) statsParts.push(`↑${formatTokens(usageTotals.input)}`);
 		if (usageTotals.output) statsParts.push(`↓${formatTokens(usageTotals.output)}`);
 		if (usageTotals.cacheRead) statsParts.push(`R${formatTokens(usageTotals.cacheRead)}`);

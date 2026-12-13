@@ -21,6 +21,20 @@ describe("export HTML tool output whitespace", () => {
 		expect(ansiLinesToHtml(["one", "two"])).toBe('<div class="ansi-line">one</div><div class="ansi-line">two</div>');
 	});
 
+	it("falls back to raw receipt text instead of passing it to an incompatible native renderer", () => {
+		const renderer = createToolHtmlRenderer({
+			getToolRenderers: () => ({ renderResult: () => ({ render: () => ["already finished"], invalidate() {} }) }),
+			theme: {} as Theme,
+			cwd: "/tmp",
+		});
+		const details = {
+			backgroundTask: { id: "task", toolName: "bash", toolCallId: "call", startedAt: 1, status: "running" },
+		};
+		expect(
+			renderer.renderResult("call", "bash", [{ type: "text", text: "running" }], details, false),
+		).toBeUndefined();
+	});
+
 	it("trims TUI spacing lines from custom tool result HTML", () => {
 		const component: Component = {
 			render: () => ["", "\u001b[31mone\u001b[0m", "two", "\u001b[0m\u001b]8;;\u0007"],

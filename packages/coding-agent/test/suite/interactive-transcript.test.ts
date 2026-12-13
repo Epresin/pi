@@ -1,6 +1,7 @@
 // Drive the real chat subscriber and render into memory, without starting an interactive terminal.
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type Container, getKeybindings, setKeybindings, type TuiAltScreen } from "@earendil-works/pi-tui";
+import { type Container, getKeybindings, setKeybindings, Text, type TuiAltScreen } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
@@ -47,6 +48,9 @@ async function setup(options: HarnessOptions = {}) {
 	const view = mode as unknown as {
 		isInitialized: boolean;
 		chatContainer: Container;
+		footerContainer: Container;
+		defaultEditor: { onSubmit?: (text: string) => void };
+		setupEditorSubmitHandler(): void;
 		renderer: TuiAltScreen;
 		subscribeToAgent(): void;
 		rebuildChatFromMessages(): void;
@@ -59,6 +63,73 @@ async function setup(options: HarnessOptions = {}) {
 }
 
 describe("interactive transcript", () => {
+	it("shows receipts, tracks running tasks and handles /tasks locally", async () => {
+		const release = Promise.withResolvers<void>();
+		const renderResult = vi.fn(() => new Text("tool-specific result", 0, 0));
+		const { session, text, view } = await setup({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "job",
+						label: "job",
+						description: "Run a job",
+						parameters: Type.Object({ name: Type.String() }),
+						background: { mode: "always" },
+						renderCall: ({ name }) => new Text(`Job: ${name}`, 0, 0),
+						renderResult,
+						async execute(_id, { name }, signal) {
+							if (name === "first") await release.promise;
+							else await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve()));
+							return { content: [{ type: "text", text: `finished ${name}` }], details: {} };
+						},
+					});
+				},
+			],
+		});
+		view.setupEditorSubmitHandler();
+		const submit = view.defaultEditor.onSubmit!;
+		const footer = () => stripAnsi(view.footerContainer.render(120).join("\n"));
+		await submit("/tasks");
+		expect(text()).toContain("No background tasks");
+		expect(footer()).not.toContain("/tasks");
+		const first = fauxToolCall("job", { name: "first" });
+		const second = fauxToolCall("job", { name: "second" });
+		harness.setResponses([
+			fauxAssistantMessage([first, second], { stopReason: "toolUse" }),
+			fauxAssistantMessage("jobs started"),
+			fauxAssistantMessage("completion received"),
+			fauxAssistantMessage("cancellation received"),
+		]);
+		await session.prompt("start jobs");
+		const tasks = session.getBackgroundTasks();
+		const firstId = tasks.find((task) => task.toolCallId === first.id)!.id;
+		const secondId = tasks.find((task) => task.toolCallId === second.id)!.id;
+		expect(footer()).toContain("2 running (/tasks)");
+		expect(text()).toContain("Job: first");
+		expect(text()).toContain(firstId);
+		view.rebuildChatFromMessages();
+		expect(text()).toContain("Job: second");
+		expect(text()).toContain(secondId);
+		expect(renderResult).not.toHaveBeenCalled();
+
+		release.resolve();
+		await vi.waitFor(() => expect(text()).toContain("completion received"));
+		expect(text()).toContain("finished first");
+		expect(footer()).toContain("1 running (/tasks)");
+		await submit("/tasks");
+		expect(text()).toContain(`${firstId}  job  completed`);
+		expect(text()).toContain(`${secondId}  job  running`);
+		await submit(`/tasks cancel ${secondId} extra`);
+		expect(text()).toContain("Usage: /tasks");
+		await submit(`/tasks cancel ${secondId}`);
+		await vi.waitFor(() => expect(text()).toContain("cancellation received"));
+		expect(footer()).not.toContain("/tasks");
+		await submit("/tasks");
+		expect(text()).toContain(`${secondId}  job  cancelled`);
+		await submit(`/tasks cancel ${secondId}`);
+		expect(text()).toContain("No running background task");
+	});
+
 	it("keeps pre-compaction history in the UI but not in the next request, including after rebuild", async () => {
 		const { session, text, view } = await setup({
 			settings: { compaction: { keepRecentTokens: 1 } },

@@ -7,6 +7,7 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createShellRenderers } from "../src/core/tools/renderers/bash.ts";
 import { ExploringGroupComponent } from "../src/modes/interactive/components/exploring-group.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
@@ -120,6 +121,37 @@ describe("ExploringGroupComponent", () => {
 		expect(renderText(group)).toContain("• Exploring");
 		group.dispose();
 		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("keeps background receipts visible in collapsed reads and stops the partial shell clock", () => {
+		vi.useFakeTimers();
+		const { ui } = createUi();
+		const group = new ExploringGroupComponent(createRead(ui, "first.ts", "done"), ui);
+		const shell = new ToolExecutionComponent(
+			"bash",
+			"call-1",
+			{ command: "tail -f log.txt" },
+			{},
+			createShellRenderers("$"),
+			ui,
+			process.cwd(),
+		);
+		group.addItem(shell);
+		shell.markExecutionStarted();
+		shell.updateResult({ content: [{ type: "text", text: "partial" }], isError: false }, true);
+		const backgroundTask = { id: "task-1", toolName: "bash", toolCallId: "call-1", status: "running", startedAt: 1 };
+		shell.updateResult({
+			content: [{ type: "text", text: "Started task-1" }],
+			details: { backgroundTask },
+			isError: false,
+		});
+		expect(vi.getTimerCount()).toBe(0);
+		expect(renderText(group)).toContain("Read log.txt — Started task-1");
+		group.setExpanded(true);
+		expect(renderText(group)).toContain("tail -f log.txt");
+		expect(renderText(group)).toContain("Started task-1");
+		expect(renderText(group)).not.toContain("partial");
+		group.dispose();
 	});
 
 	test("delegates single tools and invalidates completed rows when a pending tool is appended", () => {
