@@ -118,6 +118,10 @@ const APP_KEYBINDINGS = {
 		description: "Delete session when query is empty",
 	},
 	"app.tasks.cancel": { defaultKeys: "x", description: "Cancel selected background task" },
+	"app.agents.interrupt": { defaultKeys: "x", description: "Interrupt selected subagent" },
+	"app.agents.previous": { defaultKeys: "k", description: "Select previous subagent" },
+	"app.agents.next": { defaultKeys: "j", description: "Select next subagent" },
+	"app.agents.close": { defaultKeys: "q", description: "Close subagent list or preview" },
 	"app.models.save": {
 		defaultKeys: "ctrl+s",
 		description: "Save model selection",

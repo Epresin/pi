@@ -319,6 +319,22 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Cancel selected background task"
     },
+    "app.agents.interrupt": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Interrupt selected subagent"
+    },
+    "app.agents.previous": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Select previous subagent"
+    },
+    "app.agents.next": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Select next subagent"
+    },
+    "app.agents.close": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Close subagent list or preview"
+    },
     "app.models.save": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Save model selection"

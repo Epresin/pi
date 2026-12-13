@@ -1,21 +1,28 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
-import { TuiMainScreen } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, it } from "vitest";
+import { getKeybindings, setKeybindings, TuiMainScreen } from "@earendil-works/pi-tui";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
 import type { SessionPreviewOptions } from "../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../src/core/keybindings.ts";
 import { createCompactionSummaryMessage } from "../src/core/messages.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { createSessionPreviewView } from "../src/modes/interactive/session-preview.ts";
 import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { userMsg } from "./utilities.ts";
 
-function preview(messages: SessionPreviewOptions["messages"], maxMessages: number, isRunning = false) {
+function preview(
+	messages: SessionPreviewOptions["messages"],
+	maxMessages: number,
+	isRunning = false,
+	onInterrupt?: SessionPreviewOptions["onInterrupt"],
+) {
 	let emit!: Parameters<NonNullable<SessionPreviewOptions["subscribe"]>>[0];
 	let canTrim = true;
 	const view = createSessionPreviewView(
 		{
 			messages,
 			isRunning: () => isRunning,
+			onInterrupt,
 			subscribe: (listener) => {
 				emit = listener;
 				return () => {};
@@ -50,6 +57,23 @@ function preview(messages: SessionPreviewOptions["messages"], maxMessages: numbe
 beforeAll(() => initTheme("dark"));
 
 describe("session transcript preview", () => {
+	it("uses the configured subagent interrupt key in the read-only bar", () => {
+		const previous = getKeybindings();
+		const interrupt = vi.fn();
+		const view = preview([], 10, true, interrupt);
+		try {
+			setKeybindings(new KeybindingsManager({ "app.agents.interrupt": "v" }));
+			expect(view.readOnlyBar.render(160).join("\n")).toContain("v interrupt");
+			view.readOnlyBar.handleInput?.("x");
+			expect(interrupt).not.toHaveBeenCalled();
+			view.readOnlyBar.handleInput?.("v");
+			expect(interrupt).toHaveBeenCalledOnce();
+		} finally {
+			setKeybindings(previous);
+			view.dispose();
+		}
+	});
+
 	it("replaces the waiting notice when a live session receives its first message", () => {
 		const view = preview([], 10, true);
 		try {

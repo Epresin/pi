@@ -189,6 +189,18 @@ function getDefaultAgentDir(): string {
  * ```
  */
 export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
+	return createSession(options, "main");
+}
+
+/** A child owns its tools and context, not the shared provider catalog or an idle warming schedule. */
+export function createSubagentSession(options: CreateAgentSessionOptions): Promise<CreateAgentSessionResult> {
+	return createSession(options, "child");
+}
+
+async function createSession(
+	options: CreateAgentSessionOptions,
+	owner: "main" | "child",
+): Promise<CreateAgentSessionResult> {
 	const cwd = resolvePath(options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());
 	const agentDir = options.agentDir ? resolvePath(options.agentDir) : getDefaultAgentDir();
 	let resourceLoader = options.resourceLoader;
@@ -331,12 +343,15 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	};
 
 	const extensionRunnerRef: { current?: ExtensionRunner } = {};
-	const cacheWarmer = new CacheWarmer(
-		modelRuntime,
-		sessionManager,
-		() => settingsManager.getCacheWarmingMode(),
-		async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
-	);
+	const cacheWarmer =
+		owner === "child"
+			? undefined
+			: new CacheWarmer(
+					modelRuntime,
+					sessionManager,
+					() => settingsManager.getCacheWarmingMode(),
+					async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
+				);
 	const buildRequestOptions = (options: ModelsSimpleStreamOptions = {}): ModelsSimpleStreamOptions => {
 		const providerRetrySettings = settingsManager.getProviderRetrySettings();
 		const httpIdleTimeoutMs = settingsManager.getHttpIdleTimeoutMs();
@@ -417,7 +432,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
-				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
+				cacheWarmer?.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
 			}
 			return modelRuntime.streamSimple(model, context, requestOptions);
 		},
@@ -453,6 +468,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	}
 
 	const session = new AgentSession({
+		isSubagent: owner === "child",
 		agent,
 		agentDir,
 		sessionManager,

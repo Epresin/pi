@@ -149,6 +149,8 @@ import {
 } from "./settings-manager.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { BUILTIN_PATH_PREFIX, createSyntheticSourceInfo, isSyntheticPath, type SourceInfo } from "./source-info.ts";
+import { type SubagentHost, subagentBindings } from "./subagents/binding.ts";
+import type { SubagentManager } from "./subagents/manager.ts";
 import {
 	buildSystemPrompt,
 	buildSystemPromptSections,
@@ -275,6 +277,8 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 export interface AgentSessionConfig {
 	agent: Agent;
 	agentDir?: string;
+	/** A child shares its parent's provider catalog and drains its jobs before returning. */
+	isSubagent?: boolean;
 	sessionManager: SessionManager;
 	settingsManager: SettingsManager;
 	cwd: string;
@@ -502,6 +506,9 @@ export class AgentSession {
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
 	private _settleController?: AbortController;
 	private readonly _background: BackgroundTasks;
+	private readonly _isSubagent: boolean;
+	private readonly _subagentHost: SubagentHost;
+	private _subagents?: SubagentManager;
 	private _backgroundWake?: NodeJS.Immediate;
 	private _backgroundPaused = true;
 	private _waitForBackground = false;
@@ -617,6 +624,18 @@ export class AgentSession {
 				}),
 		});
 		this._background.reset(config.sessionManager.getBranch());
+		this._isSubagent = config.isSubagent ?? false;
+		this._waitForBackground = this._isSubagent;
+		this._subagentHost = {
+			session: this,
+			background: this._background,
+			cwd: config.cwd,
+			agentDir: config.agentDir,
+			customTools: config.customTools,
+			allowedToolNames: config.allowedToolNames,
+			excludedToolNames: config.excludedToolNames,
+			emitEntry: (entry) => this._emit({ type: "entry_appended", entry }),
+		};
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
 		this.settingsManager = config.settingsManager;
@@ -1614,6 +1633,7 @@ export class AgentSession {
 
 		this._backgroundPaused = true;
 		clearImmediate(this._backgroundWake);
+		this._subagents?.dispose();
 		this._background.reset();
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
@@ -1661,6 +1681,7 @@ export class AgentSession {
 		const names = this.getActiveToolNames();
 		for (const control of createBackgroundControls(this._background)) {
 			const name = control.name;
+			if (name === "task_control" && !this._background.hasOrdinaryTasks) continue;
 			if (!this._isAllowedTool(name) || this._removedDefaultTools.has(name)) continue;
 			const registered = this._toolDefinitions.get(name);
 			if (registered && registered.definition !== this._baseToolDefinitions.get(name)) continue;
@@ -2513,7 +2534,7 @@ export class AgentSession {
 		if (options.streamingBehavior === "followUp") {
 			await this._queueFollowUp(text, images);
 		} else {
-			await this._queueSteer(text, images);
+			this._queueSteer(text, images);
 		}
 		options.preflightResult?.("queued");
 	}
@@ -2600,7 +2621,7 @@ export class AgentSession {
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
 		if (behavior === "steer") {
-			await this._queueSteer(expandedText, processedInput.images);
+			this._queueSteer(expandedText, processedInput.images);
 		} else {
 			await this._queueFollowUp(expandedText, processedInput.images);
 		}
@@ -2641,9 +2662,15 @@ export class AgentSession {
 	}
 
 	/**
-	 * Internal: Queue a steering message (already expanded, no extension command check).
+	 * Queue a parent's instruction verbatim. Admission and the active-run check must not straddle an await.
+	 * @internal
 	 */
-	private async _queueSteer(text: string, images?: ImageContent[]): Promise<void> {
+	steerFromParent(text: string): void {
+		this._queueSteer(text);
+	}
+
+	/** Queue a steering message (already expanded, no extension command check). */
+	private _queueSteer(text: string, images?: ImageContent[]): void {
 		this._steeringMessages.push(text);
 		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
@@ -3687,7 +3714,7 @@ export class AgentSession {
 		}
 		if (bindings.mode !== undefined) {
 			this._extensionMode = bindings.mode;
-			this._waitForBackground = bindings.mode === "print" || bindings.mode === "json";
+			this._waitForBackground = this._isSubagent || bindings.mode === "print" || bindings.mode === "json";
 		}
 		if (bindings.commandContextActions !== undefined) {
 			this._extensionCommandContextActions = bindings.commandContextActions;
@@ -3899,28 +3926,37 @@ export class AgentSession {
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 			},
-			{
-				registerProvider: (name, config) => {
-					this._modelRuntime.registerProvider(name, config);
-					this._refreshCurrentModelFromRegistry();
-				},
-				registerNativeProvider: (provider) => {
-					this._modelRuntime.registerNativeProvider(provider);
-					this._refreshCurrentModelFromRegistry();
-				},
-				unregisterProvider: (name) => {
-					this._modelRuntime.unregisterProvider(name);
-					this._refreshCurrentModelFromRegistry();
-				},
-				registerVirtualModel: (definition) => {
-					this._modelRuntime.registerVirtualModel(definition);
-					this._refreshCurrentModelFromRegistry();
-				},
-				unregisterVirtualModel: (provider, id) => {
-					this._modelRuntime.unregisterVirtualModel(provider, id);
-					this._refreshCurrentModelFromRegistry();
-				},
-			},
+			// A freshly loaded child extension must not replace or unregister the parent's live providers.
+			this._isSubagent
+				? {
+						registerProvider() {},
+						registerNativeProvider() {},
+						unregisterProvider() {},
+						registerVirtualModel() {},
+						unregisterVirtualModel() {},
+					}
+				: {
+						registerProvider: (name, config) => {
+							this._modelRuntime.registerProvider(name, config);
+							this._refreshCurrentModelFromRegistry();
+						},
+						registerNativeProvider: (provider) => {
+							this._modelRuntime.registerNativeProvider(provider);
+							this._refreshCurrentModelFromRegistry();
+						},
+						unregisterProvider: (name) => {
+							this._modelRuntime.unregisterProvider(name);
+							this._refreshCurrentModelFromRegistry();
+						},
+						registerVirtualModel: (definition) => {
+							this._modelRuntime.registerVirtualModel(definition);
+							this._refreshCurrentModelFromRegistry();
+						},
+						unregisterVirtualModel: (provider, id) => {
+							this._modelRuntime.unregisterVirtualModel(provider, id);
+							this._refreshCurrentModelFromRegistry();
+						},
+					},
 		);
 	}
 
@@ -3934,6 +3970,15 @@ export class AgentSession {
 		const allowedTools = this._allowedTools;
 
 		const registeredTools = this._extensionRunner.getAllRegisteredTools();
+		// The two commands can still inspect prior work when --tools excludes both model tools.
+		if (!this._isSubagent && !this._subagents) {
+			for (const { definition } of registeredTools) {
+				const binding = subagentBindings.get(definition);
+				if (!binding) continue;
+				this._subagents = binding.connect(this._subagentHost);
+				break;
+			}
+		}
 		const allCustomTools = [
 			...registeredTools,
 			...this._customTools.map((definition) => ({
@@ -3997,8 +4042,20 @@ export class AgentSession {
 		}
 		const modelTools = new Map<string, AgentTool>();
 		for (const [name, tool] of toolRegistry) {
-			const policy = definitionRegistry.get(name)!.background;
+			const { definition, background: policy } = definitionRegistry.get(name)!;
+			// Only launching a new run detaches. A send to a busy agent returns its acknowledgement inline.
 			toolRegistry.set(name, asNestedTool(tool, policy));
+			const binding = subagentBindings.get(definition);
+			if (binding && !this._isSubagent) {
+				const direct = wrapToolDefinition(binding.model);
+				modelTools.set(
+					name,
+					withBackgroundPolicy(direct, policy, (_ms, id, args, signal, update) =>
+						direct.execute(id, args, signal, update),
+					),
+				);
+				continue;
+			}
 			modelTools.set(
 				name,
 				withBackgroundPolicy(tool, policy, (ms, id, args, signal, update) =>
@@ -4127,6 +4184,8 @@ export class AgentSession {
 		}
 
 		this._backgroundPaused = true;
+		await this._subagents?.shutdown();
+		this._subagents = undefined;
 		this._background.reset(this.sessionManager.getBranch());
 		this._nestedToolCalls = undefined;
 		const oldRunner = this._extensionRunner;
@@ -4559,6 +4618,7 @@ export class AgentSession {
 
 			// Crossing a committed branch boundary invalidates any in-flight results on the old branch.
 			this._backgroundPaused = true;
+			await this._subagents?.shutdown();
 			this._background.reset([]);
 			this._nestedToolCalls = undefined;
 
@@ -4596,6 +4656,7 @@ export class AgentSession {
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
 			this._background.reset(this.sessionManager.getBranch());
+			this._subagents?.restore();
 			this._restoreToolsFromTranscript();
 			if (this._background.hasTasks) this._activateBackgroundControls();
 

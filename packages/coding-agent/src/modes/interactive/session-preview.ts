@@ -13,9 +13,7 @@ import {
 	type Component,
 	Container,
 	getKeybindings,
-	Key,
 	type MarkdownTheme,
-	matchesKey,
 	Spacer,
 	Text,
 	type TUI,
@@ -140,11 +138,11 @@ class ReadOnlyPreviewBar implements Component {
 	}
 
 	handleInput(data: string): void {
-		if (matchesKey(data, Key.escape) || data === "q") {
+		const keybindings = getKeybindings();
+		if (keybindings.matches(data, "tui.select.cancel") || keybindings.matches(data, "app.agents.close")) {
 			this.onClose();
 			return;
 		}
-		const keybindings = getKeybindings();
 		if (keybindings.matches(data, "app.tools.expand") || data === "o") {
 			this.onToggleTools();
 			return;
@@ -153,7 +151,7 @@ class ReadOnlyPreviewBar implements Component {
 			this.onToggleThinking();
 			return;
 		}
-		if (data === "x" && this.onInterrupt && this.isRunning?.()) {
+		if (keybindings.matches(data, "app.agents.interrupt") && this.onInterrupt && this.isRunning?.()) {
 			void Promise.resolve(this.onInterrupt()).catch(() => {});
 		}
 		// Swallow all other keys so the preview remains strictly read-only.
@@ -168,7 +166,8 @@ class ReadOnlyPreviewBar implements Component {
 			? ` ${statusPrefix} ${theme.fg("dim", "·")} ${theme.fg("accent", theme.bold(this.label))}`
 			: ` ${statusPrefix}`;
 
-		const interruptHint = running && this.onInterrupt ? " · x interrupt" : "";
+		const interruptKey = keyText("app.agents.interrupt");
+		const interruptHint = running && this.onInterrupt && interruptKey ? ` · ${interruptKey} interrupt` : "";
 		const right = `${theme.fg(
 			"dim",
 			`${keyText("app.tools.expand")} tools(${this.getToolsExpanded() ? "open" : "compact"}) · ${keyText("app.thinking.toggle")} thinking(${this.getHideThinking() ? "off" : "on"})${interruptHint} · Esc back`,
