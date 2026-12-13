@@ -4,10 +4,9 @@
  * The CLI loads `codemode`, `tool_search`, and MCP as built-in extensions. SDK sessions add
  * them to the resource loader's extension factories.
  *
- * `codemode` and `tool_search` are registered inactive. Enable them through the `defaultTools` setting
- * (`tools` would also restrict the session to the named tools, which hides MCP tools), or let the
- * MCP extension activate them: `codemode` for servers with `codemode` exposure, `tool_search` for
- * servers with `deferred` exposure.
+ * Once registered, `codemode` is active by default and `tool_search` is opt-in. This example
+ * explicitly enables both, regardless of the user's default selection. MCP can also activate
+ * `codemode` for servers with `codemode` exposure and `tool_search` for `deferred` servers.
  */
 
 import {

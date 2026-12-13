@@ -9,6 +9,7 @@ import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { type CreateAgentSessionOptions, createAgentSession, type InlineExtension } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
 
@@ -29,7 +30,7 @@ describe("defaultTools setting", () => {
 	});
 
 	async function createSession(
-		defaultTools: string[],
+		defaultTools: string[] | undefined,
 		options: ToolOptions = {},
 		extensionFactories: InlineExtension[] = [],
 	) {
@@ -191,6 +192,65 @@ describe("defaultTools setting", () => {
 		toolLess.dispose();
 	});
 
+	it.each([
+		{ defaults: undefined, tools: ["-codemode"] },
+		{ defaults: ["-codemode"], tools: undefined },
+		{ defaults: ["+codemode"], tools: ["-codemode"] },
+		{ defaults: ["read", "+codemode", "-codemode"], tools: ["+grep"] },
+		{ defaults: ["read"], tools: ["+codemode", "-codemode"] },
+	])("keeps codemode inactive with defaultTools $defaults and tools $tools", async ({ defaults, tools }) => {
+		const session = await createSession(defaults, { tools }, [createCodemodeExtension({ mode: "only" })]);
+		expect(session.getActiveToolNames()).not.toContain("codemode");
+		expect(session.systemPrompt).toContain("- read:");
+		expect(session.systemPrompt).not.toContain("- codemode:");
+		await session.reload();
+		expect(session.getActiveToolNames()).not.toContain("codemode");
+
+		// A selection modifier still allows explicit activation, e.g. by MCP discovery.
+		session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
+		expect(session.getActiveToolNames()).toContain("codemode");
+		session.dispose();
+	});
+
+	it("lets later selections restore codemode but not override exclusions", async () => {
+		const extensions = [createCodemodeExtension()];
+		const enabled = await createSession(["-codemode"], { tools: ["-codemode", "+codemode"] }, extensions);
+		expect(enabled.getActiveToolNames()).toContain("codemode");
+		await enabled.reload();
+		expect(enabled.getActiveToolNames()).toContain("codemode");
+		enabled.dispose();
+
+		const denied = await createSession(
+			["-codemode"],
+			{ tools: ["+codemode"], excludeTools: ["codemode"] },
+			extensions,
+		);
+		denied.setActiveToolsByName(["codemode"]);
+		expect(denied.getActiveToolNames()).toEqual([]);
+		expect(denied.getToolDefinition("codemode")).toBeUndefined();
+		denied.dispose();
+	});
+
+	it("remembers removals when an extension registers a tool at session_start", async () => {
+		const session = await createSession(undefined, { tools: ["-late"] }, [
+			(pi) => {
+				pi.on("session_start", () => {
+					pi.registerTool({
+						name: "late",
+						label: "Late",
+						description: "A late registration",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [], details: {} }),
+					});
+				});
+			},
+		]);
+		await session.bindExtensions({});
+		expect(session.getToolDefinition("late")).toBeDefined();
+		expect(session.getActiveToolNames()).not.toContain("late");
+		session.dispose();
+	});
+
 	it("rejects invalid tool modifier options", async () => {
 		await expect(createSession([], { tools: ["read", "+grep"] })).rejects.toThrow(
 			"Invalid tools option: tool names cannot be mixed with +name or -name entries",
@@ -337,8 +397,8 @@ describe("defaultTools setting", () => {
 			return sessionManager;
 		}
 
-		async function resume(sessionManager: SessionManager, options: ToolOptions = {}) {
-			const settingsManager = SettingsManager.inMemory();
+		async function resume(sessionManager: SessionManager, options: ToolOptions = {}, defaultTools?: string[]) {
+			const settingsManager = SettingsManager.inMemory({ defaultTools });
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: tempDir,
 				agentDir,
@@ -371,6 +431,23 @@ describe("defaultTools setting", () => {
 			const session = await resume(createRecordedSession(["read", "grep"]));
 			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "grep", "read"]);
 			session.dispose();
+		});
+
+		it("applies default removals only to unrecorded extensions and CLI removals to the recorded loadout", async () => {
+			const unrecorded = await resume(createRecordedSession(["read"]), {}, ["-active_tool"]);
+			expect(unrecorded.getActiveToolNames()).toEqual(["read"]);
+			unrecorded.dispose();
+
+			const recorded = createRecordedSession(["read", "active_tool"]);
+			const restored = await resume(recorded, {}, ["-active_tool"]);
+			expect(restored.getActiveToolNames()).toContain("active_tool");
+			restored.dispose();
+
+			const removed = await resume(recorded, { tools: ["-active_tool"] });
+			expect(removed.getActiveToolNames()).toEqual(["read"]);
+			await removed.reload();
+			expect(removed.getActiveToolNames()).toEqual(["read"]);
+			removed.dispose();
 		});
 
 		it("keeps tools removed before a compaction inactive", async () => {

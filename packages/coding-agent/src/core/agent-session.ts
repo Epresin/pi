@@ -530,6 +530,8 @@ export class AgentSession {
 	private _restoredToolNames = new Set<string>();
 	private _usesDefaultTools: boolean;
 	private _defaultToolModifiers: string[];
+	/** Suppresses default activation, not explicit activation by extensions or restored loadouts. */
+	private _removedDefaultTools = new Set<string>();
 	/** Matches the `--tools` entries: tool names or patterns. */
 	private _allowedTools?: (name: string) => boolean;
 	/**
@@ -3872,7 +3874,11 @@ export class AgentSession {
 
 	/** Whether registering the tool activates it, which declares it to the model. */
 	private _isActivatedOnRegistration(name: string): boolean {
-		return this._isDeclarable(name) && this._toolDefinitions.get(name)?.definition.defaultActive !== false;
+		return (
+			!this._removedDefaultTools.has(name) &&
+			this._isDeclarable(name) &&
+			this._toolDefinitions.get(name)?.definition.defaultActive !== false
+		);
 	}
 
 	private _buildRuntime(options: {
@@ -3920,6 +3926,16 @@ export class AgentSession {
 		}
 		this._bindExtensionCore(this._extensionRunner);
 		this._applyExtensionBindings(this._extensionRunner);
+
+		// The SDK resolves the built-ins before extensions register. Keep explicit removals for
+		// default-active extensions too, including tools registered later during session_start.
+		const modifiers = this._usesDefaultTools ? this.settingsManager.getDefaultToolModifiers() : [];
+		this._removedDefaultTools.clear();
+		for (const entry of [...modifiers, ...this._defaultToolModifiers]) {
+			const name = entry.slice(1);
+			if (entry.startsWith("-")) this._removedDefaultTools.add(name);
+			else this._removedDefaultTools.delete(name);
+		}
 
 		const defaultActiveToolNames = this._baseToolsOverride
 			? Object.keys(this._baseToolsOverride)

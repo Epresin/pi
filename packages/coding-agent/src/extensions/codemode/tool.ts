@@ -119,7 +119,7 @@ export interface CodemodeToolDetails {
 export const codemodeToolSystemPromptContribution = {
 	snippet: "Run JavaScript that calls other tools",
 	guidelines: [
-		"Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.",
+		"Codemode can filter, combine, or chain tool results to save context and round trips. Independent direct tool calls can also run in parallel.",
 	],
 } as const;
 

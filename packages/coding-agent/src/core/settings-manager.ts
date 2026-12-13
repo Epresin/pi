@@ -1366,6 +1366,12 @@ export class SettingsManager {
 		return resolveDefaultTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : []);
 	}
 
+	/** Ordered modifiers, including removals of extension tools not registered when getDefaultTools() runs. */
+	getDefaultToolModifiers(): string[] {
+		const tools = this.settings.defaultTools;
+		return Array.isArray(tools) ? tools.filter(isToolModifier) : [];
+	}
+
 	setEnabledModels(patterns: string[] | undefined): void {
 		this.globalSettings.enabledModels = patterns;
 		this.markModified("enabledModels");
