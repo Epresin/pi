@@ -1,5 +1,5 @@
-// Exercise both entry points in the in-memory TUI with the real session, storage and selector stack.
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+// Exercise model and effort selection in the in-memory TUI with the real session and storage.
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ModelsRefreshResult } from "@earendil-works/pi-ai";
@@ -10,8 +10,6 @@ import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import type { ExtensionUIContext } from "../../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
-import subagents from "../../src/extensions/subagents/index.ts";
-import { getSubagentConfigPath, loadSubagentTiersConfig } from "../../src/extensions/subagents/model-tiers.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
@@ -40,7 +38,6 @@ beforeEach(async () => {
 	h = await createHarness({
 		models: [{ id: "first", reasoning: true }, { id: "second", reasoning: true }, { id: "plain" }],
 		settings: { defaultThinkingLevel: "medium", modelThinkingLevels: { "faux/second": "low" } },
-		extensionFactories: [subagents],
 	});
 	const { session, settingsManager, tempDir } = h;
 	h.getModel("second")!.thinkingLevelMap = { off: null, minimal: null, xhigh: "xhigh", max: "max" };
@@ -204,38 +201,5 @@ describe("model and effort selection", () => {
 		await view.handleModelCommand("faux/second");
 		expect(h.session.model?.id).toBe("second");
 		expect(h.session.thinkingLevel).toBe("low");
-	});
-});
-
-describe("/subagent-models", () => {
-	it("stores independent efforts for the same model, supports inherit and clearing, and never changes the root", async () => {
-		const path = getSubagentConfigPath(agentDir);
-		const command = h.session.prompt("/subagent-models");
-		await vi.waitFor(() => expect(text()).toContain("Subagent Model Tiers"));
-		input(down, enter, ..."sec", enter);
-		expect(text()).toContain("Thinking Level for second [faux] · balanced");
-		expect(text()).toContain("inherit");
-		expect(text()).not.toContain("set as default");
-		input(esc);
-		expect(text()).toContain("→   second");
-		expect(existsSync(path)).toBe(false);
-		input(enter, ..."xhigh", enter);
-		expect(text()).toMatch(/balanced +faux\/second · xhigh/);
-		input(down, enter, ..."sec", enter, ..."max", enter);
-		expect(loadSubagentTiersConfig(path).tiers).toEqual({
-			balanced: { model: "faux/second", effort: "xhigh" },
-			super: { model: "faux/second", effort: "max" },
-		});
-		input(enter, enter);
-		expect(text()).toContain("→ ✓ max");
-		input(..."inherit", enter);
-		expect(loadSubagentTiersConfig(path).tiers.super).toEqual({ model: "faux/second" });
-		input(enter, up, enter);
-		expect(loadSubagentTiersConfig(path).tiers.super).toBeUndefined();
-		input(esc);
-		await command;
-		expect(h.session.model?.id).toBe("first");
-		expect(h.settingsManager.getDefaultModel()).toBeUndefined();
-		expect(h.settingsManager.getAllModelThinkingLevels()).toEqual({ "faux/second": "low" });
 	});
 });

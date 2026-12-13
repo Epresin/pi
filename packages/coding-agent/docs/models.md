@@ -40,24 +40,6 @@ Run `/thinking` to select the thinking level for the current model. Press `Ctrl+
 
 A session records model and thinking-level changes. Resuming the session restores them without changing defaults for new sessions.
 
-## Choose subagent models
-
-Run `/subagent-models`, pick `fast`, `balanced`, or `super`, then select a model and effort. Press `Enter` to save the tier. Choose `inherit` to use the parent's current effort at spawn time, or `(not set)` in the model list to remove the tier. Tier choices do not affect the main session's defaults.
-
-Tiers live in `~/.pi/agent/codex-subagents.json`. Two tiers can use the same model with different efforts. A model string without an effort inherits the parent's level:
-
-```json
-{
-  "tiers": {
-    "fast": "local/small",
-    "balanced": { "model": "local/large", "effort": "high" },
-    "super": { "model": "local/large", "effort": "max" }
-  }
-}
-```
-
-When `spawn_agent` omits the model, it uses `balanced` if configured, otherwise the parent model. An explicit `reasoning_effort` overrides the tier. A concrete model name bypasses tier settings. Pi adjusts the requested level to the model's capabilities. Existing agents keep their model and effort for follow-up tasks.
-
 ## Connect local models
 
 Pi integrates directly with the llama.cpp router. The router discovers GGUF files and loads models on demand. Pi's `/llama` command manages the router, while `/model` selects one of its loaded models.
@@ -201,7 +183,7 @@ OpenAI's Decisions API needs an API key. Sign in with ChatGPT credentials do not
 
 Which GitHub Copilot decision models an account can use depends on its plan: Microsoft-Decision-1 is limited to Business and Enterprise, and organizations can turn models off. With `/login`, pi lists only the decision models in the account's Copilot model catalog. With `COPILOT_GITHUB_TOKEN` it lists both.
 
-Decision models do not appear in `/model`. The model reaches them through the [`codemode`](cli.md#enable-codemode) tool, which is off unless an MCP server turned it on. Enable it with `"defaultTools": ["+codemode"]` in [settings](settings.md#tools). Scripts then list decision models with `models.getAvailableOfType("classifier")` and call `models.classify(model, { state, questions })`:
+Decision models do not appear in `/model`. The model reaches them through the [`codemode`](cli.md#enable-codemode) tool, which is active by default in the EPI CLI. Scripts list decision models with `models.getAvailableOfType("classifier")` and call `models.classify(model, { state, questions })`:
 
 ```js
 const jev = await models.getModelOfType("classifier", "typesafe", "jev-latest");

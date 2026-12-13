@@ -3,7 +3,7 @@
  *
  * Reuses the exact same message, tool, exploring-group, and markdown rendering pipeline
  * as the main chat view (no overlay box, native terminal scrolling & text selection),
- * replacing only the bottom editor with a compact read-only bar while the root agent
+ * replacing only the bottom editor with a compact read-only bar while the active session
  * continues running undisturbed in the background.
  */
 
@@ -427,7 +427,7 @@ export function createSessionPreviewView(
 
 	if (chatContainer.children.length === 0) {
 		emptyNotice = new Text(
-			theme.fg("muted", options.isRunning?.() ? "Starting subagent..." : "(no messages yet)"),
+			theme.fg("muted", options.isRunning?.() ? "Waiting for messages..." : "(no messages yet)"),
 			host.outputPad,
 			1,
 		);

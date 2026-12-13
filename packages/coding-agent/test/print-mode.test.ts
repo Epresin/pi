@@ -110,12 +110,12 @@ describe("runPrintMode", () => {
 		expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
 	});
 
-	it("keeps the text response when context-only mail follows it", async () => {
+	it("keeps the text response when a context-only extension message follows it", async () => {
 		const host = createRuntimeHost(createAssistantMessage({ text: "final result" }));
 		host.session.state.messages.push({
 			role: "custom",
-			customType: "codex-subagents:mailbox",
-			content: "mail",
+			customType: "extension:note",
+			content: "context only",
 			display: false,
 			timestamp: 1,
 		});

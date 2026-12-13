@@ -1,13 +1,13 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { TuiMainScreen } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
-import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
-import type { SessionPreviewOptions } from "../../src/core/extensions/types.ts";
-import { createCompactionSummaryMessage } from "../../src/core/messages.ts";
-import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
-import { createSessionPreviewView } from "../../src/modes/interactive/session-preview.ts";
-import { getMarkdownTheme, initTheme } from "../../src/modes/interactive/theme/theme.ts";
-import { userMsg } from "../utilities.ts";
+import { VirtualTerminal } from "../../tui/test/virtual-terminal.ts";
+import type { SessionPreviewOptions } from "../src/core/extensions/types.ts";
+import { createCompactionSummaryMessage } from "../src/core/messages.ts";
+import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { createSessionPreviewView } from "../src/modes/interactive/session-preview.ts";
+import { getMarkdownTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { userMsg } from "./utilities.ts";
 
 function preview(messages: SessionPreviewOptions["messages"], maxMessages: number, isRunning = false) {
 	let emit!: Parameters<NonNullable<SessionPreviewOptions["subscribe"]>>[0];
@@ -49,7 +49,19 @@ function preview(messages: SessionPreviewOptions["messages"], maxMessages: numbe
 
 beforeAll(() => initTheme("dark"));
 
-describe("subagent transcript preview", () => {
+describe("session transcript preview", () => {
+	it("replaces the waiting notice when a live session receives its first message", () => {
+		const view = preview([], 10, true);
+		try {
+			expect(view.txt()).toContain("Waiting for messages...");
+			view.emit({ type: "message_end", message: userMsg("First message") });
+			expect(view.txt()).not.toContain("Waiting for messages...");
+			expect(view.txt()).toContain("First message");
+		} finally {
+			view.dispose();
+		}
+	});
+
 	it("shows compacted work in order and expands saved and live compaction markers", () => {
 		const view = preview(
 			[
