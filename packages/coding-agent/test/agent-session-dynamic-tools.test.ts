@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -76,7 +77,7 @@ describe("AgentSession dynamic tool registration", () => {
 		expect(session.systemPrompt).toContain(
 			"You can inspect PI_* environment variables for current model and session details.",
 		);
-		await bashTool.execute("bash-env", { command: "printf ok" });
+		await executeToolDirect(bashTool, { command: "printf ok" });
 		expect(sessionEnv).toMatchObject({
 			PI_SESSION_ID: session.sessionId,
 			PI_SESSION_FILE: session.sessionFile,
@@ -86,7 +87,7 @@ describe("AgentSession dynamic tool registration", () => {
 		});
 
 		const optedOutBashTool = session.agent.state.tools.find((tool) => tool.name === "bash_without_session_env")!;
-		await optedOutBashTool.execute("bash-no-env", { command: "printf ok" });
+		await executeToolDirect(optedOutBashTool, { command: "printf ok" });
 		expect(optedOutEnv).not.toHaveProperty("PI_SESSION_ID");
 		expect(optedOutEnv).not.toHaveProperty("PI_SESSION_FILE");
 		expect(optedOutEnv).not.toHaveProperty("PI_PROVIDER");

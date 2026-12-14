@@ -49,7 +49,7 @@ export default function question(pi: ExtensionAPI) {
 		parameters: QuestionParams,
 		executionMode: "sequential",
 
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(params, ctx) {
 			if (ctx.mode !== "tui") {
 				return {
 					content: [{ type: "text", text: "Error: UI not available (running in non-interactive mode)" }],

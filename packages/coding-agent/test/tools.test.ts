@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import type { TUI } from "@earendil-works/pi-tui";
 import { applyPatch } from "diff";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
@@ -37,6 +38,7 @@ import {
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import * as shellModule from "../src/utils/shell.ts";
+import { executeWithContext } from "./tool-context.ts";
 
 const readTool = createReadTool(process.cwd());
 const writeTool = createWriteTool(process.cwd());
@@ -93,7 +95,7 @@ describe("Coding Agent Tools", () => {
 			const content = "Hello, world!\nLine 2\nLine 3";
 			writeFileSync(testFile, content);
 
-			const result = await readTool.execute("test-call-1", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 
 			expect(getTextOutput(result)).toBe(content);
 			// No truncation message since file fits within limits
@@ -105,7 +107,7 @@ describe("Coding Agent Tools", () => {
 		it("should handle non-existent files", async () => {
 			const testFile = join(testDir, "nonexistent.txt");
 
-			await expect(readTool.execute("test-call-2", { path: testFile })).rejects.toThrow(/ENOENT|not found/i);
+			await expect(executeToolDirect(readTool, { path: testFile })).rejects.toThrow(/ENOENT|not found/i);
 		});
 
 		it("should truncate files exceeding line limit", async () => {
@@ -113,7 +115,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 2500 }, (_, i) => `Line ${i + 1}`);
 			writeFileSync(testFile, lines.join("\n"));
 
-			const result = await readTool.execute("test-call-3", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 			const output = getTextOutput(result);
 
 			expect(output).toContain("Line 1");
@@ -128,7 +130,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 500 }, (_, i) => `Line ${i + 1}: ${"x".repeat(200)}`);
 			writeFileSync(testFile, lines.join("\n"));
 
-			const result = await readTool.execute("test-call-4", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 			const output = getTextOutput(result);
 
 			expect(output).toContain("Line 1:");
@@ -141,7 +143,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`);
 			writeFileSync(testFile, lines.join("\n"));
 
-			const result = await readTool.execute("test-call-5", { path: testFile, offset: 51 });
+			const result = await executeToolDirect(readTool, { path: testFile, offset: 51 });
 			const output = getTextOutput(result);
 
 			expect(output).not.toContain("Line 50");
@@ -156,7 +158,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`);
 			writeFileSync(testFile, lines.join("\n"));
 
-			const result = await readTool.execute("test-call-6", { path: testFile, limit: 10 });
+			const result = await executeToolDirect(readTool, { path: testFile, limit: 10 });
 			const output = getTextOutput(result);
 
 			expect(output).toContain("Line 1");
@@ -170,7 +172,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 100 }, (_, i) => `Line ${i + 1}`);
 			writeFileSync(testFile, lines.join("\n"));
 
-			const result = await readTool.execute("test-call-7", {
+			const result = await executeToolDirect(readTool, {
 				path: testFile,
 				offset: 41,
 				limit: 20,
@@ -188,7 +190,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "short.txt");
 			writeFileSync(testFile, "Line 1\nLine 2\nLine 3");
 
-			await expect(readTool.execute("test-call-8", { path: testFile, offset: 100 })).rejects.toThrow(
+			await expect(executeToolDirect(readTool, { path: testFile, offset: 100 })).rejects.toThrow(
 				/Offset 100 is beyond end of file \(3 lines total\)/,
 			);
 		});
@@ -198,7 +200,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 2500 }, (_, i) => `Line ${i + 1}`);
 			writeFileSync(testFile, lines.join("\n"));
 
-			const result = await readTool.execute("test-call-9", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 
 			expect(result.details).toBeDefined();
 			expect(result.details?.truncation).toBeDefined();
@@ -216,7 +218,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "image.txt");
 			writeFileSync(testFile, pngBuffer);
 
-			const result = await readTool.execute("test-call-img-1", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 
 			expect(result.content[0]?.type).toBe("text");
 			expect(getTextOutput(result)).toContain("Read image file [image/png]");
@@ -244,13 +246,9 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, Buffer.from(png1x1Base64, "base64"));
 			const ctx = { cwd: testDir, model: { id: "text-only", input: ["text"] } } as unknown as ExtensionToolContext;
 
-			const result = await createReadToolDefinition(testDir).execute(
-				"test-call-img-text-model",
-				{ path: testFile },
-				undefined,
-				undefined,
-				ctx,
-			);
+			const result = await executeWithContext(createReadToolDefinition(testDir), { path: testFile }, ctx, {
+				toolCallId: "test-call-img-text-model",
+			});
 
 			// The result is replayed after a switch to a vision model, so it keeps the image and no
 			// note saying the model cannot see it; pi-ai replaces the image per request instead.
@@ -280,7 +278,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "image.bmp");
 			writeFileSync(testFile, createTinyBmp1x1Red24bpp());
 
-			const result = await readTool.execute("test-call-img-bmp", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 
 			expect(result.content[0]?.type).toBe("text");
 			expect(getTextOutput(result)).toContain("Read image file [image/png]");
@@ -298,7 +296,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "not-an-image.png");
 			writeFileSync(testFile, "definitely not a png");
 
-			const result = await readTool.execute("test-call-img-2", { path: testFile });
+			const result = await executeToolDirect(readTool, { path: testFile });
 			const output = getTextOutput(result);
 
 			expect(output).toContain("definitely not a png");
@@ -311,7 +309,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "write-test.txt");
 			const content = "Test content";
 
-			const result = await writeTool.execute("test-call-3", { path: testFile, content });
+			const result = await executeToolDirect(writeTool, { path: testFile, content });
 
 			expect(getTextOutput(result)).toBe(`Successfully wrote to ${testFile}`);
 			expect(result.details).toBeUndefined();
@@ -321,7 +319,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "nested", "dir", "test.txt");
 			const content = "Nested content";
 
-			const result = await writeTool.execute("test-call-4", { path: testFile, content });
+			const result = await executeToolDirect(writeTool, { path: testFile, content });
 
 			expect(getTextOutput(result)).toContain("Successfully wrote");
 		});
@@ -333,7 +331,7 @@ describe("Coding Agent Tools", () => {
 			const originalContent = "Hello, world!";
 			writeFileSync(testFile, originalContent);
 
-			const result = await editTool.execute("test-call-5", {
+			const result = await executeToolDirect(editTool, {
 				path: testFile,
 				edits: [{ oldText: "world", newText: "testing" }],
 			});
@@ -357,7 +355,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, originalContent);
 
 			await expect(
-				editTool.execute("test-call-6", {
+				executeToolDirect(editTool, {
 					path: testFile,
 					edits: [{ oldText: "nonexistent", newText: "testing" }],
 				}),
@@ -368,7 +366,7 @@ describe("Coding Agent Tools", () => {
 			const missingFile = join(testDir, "missing.txt");
 
 			await expect(
-				editTool.execute("test-call-6b", {
+				executeToolDirect(editTool, {
 					path: missingFile,
 					edits: [{ oldText: "hello", newText: "world" }],
 				}),
@@ -381,7 +379,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, originalContent);
 
 			await expect(
-				editTool.execute("test-call-7", {
+				executeToolDirect(editTool, {
 					path: testFile,
 					edits: [{ oldText: "foo", newText: "bar" }],
 				}),
@@ -392,7 +390,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "edit-multi.txt");
 			writeFileSync(testFile, "alpha\nbeta\ngamma\ndelta\n");
 
-			const result = await editTool.execute("test-call-8", {
+			const result = await executeToolDirect(editTool, {
 				path: testFile,
 				edits: [
 					{ oldText: "alpha\n", newText: "ALPHA\n" },
@@ -411,7 +409,7 @@ describe("Coding Agent Tools", () => {
 			const lines = Array.from({ length: 600 }, (_, i) => `line ${String(i + 1).padStart(3, "0")}`);
 			writeFileSync(testFile, `${lines.join("\n")}\n`);
 
-			const result = await editTool.execute("test-call-8b", {
+			const result = await executeToolDirect(editTool, {
 				path: testFile,
 				edits: [
 					{ oldText: "line 100\n", newText: "LINE 100\n" },
@@ -433,7 +431,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "edit-multi-original.txt");
 			writeFileSync(testFile, "foo\nbar\nbaz\n");
 
-			await editTool.execute("test-call-9", {
+			await executeToolDirect(editTool, {
 				path: testFile,
 				edits: [
 					{ oldText: "foo\n", newText: "foo bar\n" },
@@ -449,7 +447,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, "hello\nworld\n");
 
 			await expect(
-				editTool.execute("test-call-11", {
+				executeToolDirect(editTool, {
 					path: testFile,
 					edits: [],
 				}),
@@ -461,7 +459,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, "one\ntwo\nthree\n");
 
 			await expect(
-				editTool.execute("test-call-12", {
+				executeToolDirect(editTool, {
 					path: testFile,
 					edits: [
 						{ oldText: "one\ntwo\n", newText: "ONE\nTWO\n" },
@@ -477,7 +475,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, originalContent);
 
 			await expect(
-				editTool.execute("test-call-13", {
+				executeToolDirect(editTool, {
 					path: testFile,
 					edits: [
 						{ oldText: "alpha\n", newText: "ALPHA\n" },
@@ -495,7 +493,7 @@ describe("Coding Agent Tools", () => {
 			chmodSync(testFile, 0o444);
 
 			await expect(
-				editTool.execute("test-call-14", {
+				executeToolDirect(editTool, {
 					path: testFile,
 					edits: [{ oldText: "hello", newText: "world" }],
 				}),
@@ -514,7 +512,7 @@ describe("Coding Agent Tools", () => {
 			});
 
 			await expect(
-				genericFailureTool.execute("test-call-16", {
+				executeToolDirect(genericFailureTool, {
 					path: "broken.txt",
 					edits: [{ oldText: "hello", newText: "world" }],
 				}),
@@ -541,14 +539,14 @@ describe("Coding Agent Tools", () => {
 
 	describe("bash tool", () => {
 		it("should execute simple commands", async () => {
-			const result = await bashTool.execute("test-call-8", { command: "echo 'test output'" });
+			const result = await executeToolDirect(bashTool, { command: "echo 'test output'" });
 
 			expect(getTextOutput(result)).toContain("test output");
 			expect(result.details).toBeUndefined();
 		});
 
 		it("should report non-zero exit codes as error results with structured content", async () => {
-			const result = await bashTool.execute("test-call-9", { command: "echo out; exit 3" });
+			const result = await executeToolDirect(bashTool, { command: "echo out; exit 3" });
 			expect(result.isError).toBe(true);
 			expect(getTextOutput(result)).toBe("out\n\n\nCommand exited with code 3");
 			expect(result.structuredContent).toEqual({
@@ -558,18 +556,18 @@ describe("Coding Agent Tools", () => {
 				wall_time_seconds: expect.any(Number),
 			});
 
-			const ok = await bashTool.execute("test-call-9b", { command: "echo fine" });
+			const ok = await executeToolDirect(bashTool, { command: "echo fine" });
 			expect(ok.isError).toBeUndefined();
 			expect(ok.structuredContent).toMatchObject({ output: "fine\n", exit_code: 0 });
 
-			const empty = await bashTool.execute("test-call-9c", { command: "true" });
+			const empty = await executeToolDirect(bashTool, { command: "true" });
 			expect(getTextOutput(empty)).toBe("(no output)");
 			expect(empty.structuredContent).toMatchObject({ output: "", truncated: false });
 		});
 
 		it("should return up to 1 MiB of output in structured content", async () => {
 			// 3000 lines exceed the model-facing 2000 line limit but not 1 MiB.
-			const medium = await bashTool.execute("test-call-9d", { command: "seq 1 3000" });
+			const medium = await executeToolDirect(bashTool, { command: "seq 1 3000" });
 			expect(getTextOutput(medium)).not.toContain("\n1\n2\n");
 			expect(medium.details?.truncation?.truncated).toBe(true);
 			const mediumOutput = medium.structuredContent as { output: string; truncated: boolean };
@@ -577,7 +575,7 @@ describe("Coding Agent Tools", () => {
 			expect(mediumOutput.output).toBe(`${Array.from({ length: 3000 }, (_, i) => i + 1).join("\n")}\n`);
 
 			// About 2 MB: keeps the first and last 512 KiB around an omission marker.
-			const large = await bashTool.execute("test-call-9e", { command: "seq 1 300000" });
+			const large = await executeToolDirect(bashTool, { command: "seq 1 300000" });
 			const largeOutput = large.structuredContent as {
 				output: string;
 				truncated: boolean;
@@ -614,7 +612,7 @@ describe("Coding Agent Tools", () => {
 					{ signal: "KILL", exitCode: 137 },
 					{ signal: "TERM", exitCode: 143 },
 				]) {
-					const result = await bashTool.execute(`test-call-signal-${signal}`, {
+					const result = await executeToolDirect(bashTool, {
 						command: `printf 'before-kill\\n'; kill -${signal} $$`,
 					});
 					expect(result.isError).toBe(true);
@@ -634,14 +632,14 @@ describe("Coding Agent Tools", () => {
 			};
 			const bash = createBashTool(testDir, { operations });
 
-			await expect(bash.execute("test-call-null-exit", { command: "remote" })).rejects.toThrow(
+			await expect(executeToolDirect(bash, { command: "remote" })).rejects.toThrow(
 				/partial\s+Command terminated without an exit code$/,
 			);
 		});
 
 		it("should respect timeout", async () => {
 			const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("setInterval(() => {}, 1000)")}`;
-			await expect(bashTool.execute("test-call-10", { command, timeout: 0.05 })).rejects.toThrow(/timed out/i);
+			await expect(executeToolDirect(bashTool, { command, timeout: 0.05 })).rejects.toThrow(/timed out/i);
 		});
 
 		it("should include full output path for truncated timeout and abort errors", async () => {
@@ -661,7 +659,7 @@ describe("Coding Agent Tools", () => {
 
 				let error: unknown;
 				try {
-					await bash.execute(`test-call-${testCase.error}`, { command: "chatty-fail" });
+					await executeToolDirect(bash, { command: "chatty-fail" });
 				} catch (err) {
 					error = err;
 				}
@@ -685,7 +683,7 @@ describe("Coding Agent Tools", () => {
 
 			const bashToolWithBadCwd = createBashTool(nonexistentCwd);
 
-			await expect(bashToolWithBadCwd.execute("test-call-11", { command: "echo test" })).rejects.toThrow(
+			await expect(executeToolDirect(bashToolWithBadCwd, { command: "echo test" })).rejects.toThrow(
 				/Working directory does not exist/,
 			);
 		});
@@ -698,7 +696,7 @@ describe("Coding Agent Tools", () => {
 
 			const bashWithBadShell = createBashTool(testDir);
 
-			await expect(bashWithBadShell.execute("test-call-12", { command: "echo test" })).rejects.toThrow(/ENOENT/);
+			await expect(executeToolDirect(bashWithBadShell, { command: "echo test" })).rejects.toThrow(/ENOENT/);
 		});
 
 		it("should pass shellPath through to shell resolution", async () => {
@@ -710,7 +708,7 @@ describe("Coding Agent Tools", () => {
 				},
 			});
 
-			await bashWithCustomShell.execute("test-call-12b", { command: "echo test" });
+			await executeToolDirect(bashWithCustomShell, { command: "echo test" });
 
 			expect(getShellConfigSpy).not.toHaveBeenCalled();
 
@@ -778,7 +776,7 @@ describe("Coding Agent Tools", () => {
 				commandPrefix: "export TEST_VAR=hello",
 			});
 
-			const result = await bashWithPrefix.execute("test-prefix-1", { command: "echo $TEST_VAR" });
+			const result = await executeToolDirect(bashWithPrefix, { command: "echo $TEST_VAR" });
 			expect(getTextOutput(result).trim()).toBe("hello");
 		});
 
@@ -787,14 +785,14 @@ describe("Coding Agent Tools", () => {
 				commandPrefix: "echo prefix-output",
 			});
 
-			const result = await bashWithPrefix.execute("test-prefix-2", { command: "echo command-output" });
+			const result = await executeToolDirect(bashWithPrefix, { command: "echo command-output" });
 			expect(getTextOutput(result).trim()).toBe("prefix-output\ncommand-output");
 		});
 
 		it("should work without command prefix", async () => {
 			const bashWithoutPrefix = createBashTool(testDir, {});
 
-			const result = await bashWithoutPrefix.execute("test-prefix-3", { command: "echo no-prefix" });
+			const result = await executeToolDirect(bashWithoutPrefix, { command: "echo no-prefix" });
 			expect(getTextOutput(result).trim()).toBe("no-prefix");
 		});
 
@@ -810,8 +808,10 @@ describe("Coding Agent Tools", () => {
 			const updates: Array<{ content: Array<{ type: string; text?: string }>; details?: unknown }> = [];
 			const bash = createBashTool(testDir, { operations });
 
-			const result = await bash.execute("test-call-chatty-updates", { command: "chatty" }, undefined, (update) =>
-				updates.push(update),
+			const result = await executeToolDirect(
+				bash,
+				{ command: "chatty" },
+				{ onUpdate: (update) => updates.push(update) },
 			);
 
 			expect(updates.length).toBeLessThan(25);
@@ -829,7 +829,7 @@ describe("Coding Agent Tools", () => {
 			};
 			const bash = createBashTool(testDir, { operations });
 
-			const result = await bash.execute("test-call-trailing-newline-line-count", { command: "many-lines" });
+			const result = await executeToolDirect(bash, { command: "many-lines" });
 			const output = getTextOutput(result);
 
 			expect(result.details?.truncation?.totalLines).toBe(4000);
@@ -852,7 +852,7 @@ describe("Coding Agent Tools", () => {
 			};
 			const bash = createBashTool(testDir, { operations });
 
-			const result = await bash.execute("test-call-long-last-line", { command: "grep -n x bundle.min.js" });
+			const result = await executeToolDirect(bash, { command: "grep -n x bundle.min.js" });
 			const output = getTextOutput(result);
 
 			expect(result.details?.truncation?.lastLinePartial).toBe(true);
@@ -876,7 +876,7 @@ describe("Coding Agent Tools", () => {
 			};
 			const bash = createBashTool(testDir, { operations });
 
-			const result = await bash.execute("test-call-long-line-blank-line", { command: "long-line" });
+			const result = await executeToolDirect(bash, { command: "long-line" });
 			const output = getTextOutput(result);
 
 			expect(result.details?.truncation?.lastLinePartial).toBe(true);
@@ -895,7 +895,7 @@ describe("Coding Agent Tools", () => {
 			};
 			const bash = createBashTool(testDir, { operations });
 
-			const result = await bash.execute("test-call-split-utf8", { command: "split-utf8" });
+			const result = await executeToolDirect(bash, { command: "split-utf8" });
 
 			expect(getTextOutput(result).trim()).toBe("€");
 		});
@@ -926,7 +926,7 @@ describe("Coding Agent Tools", () => {
 
 		it("should persist full output when truncation happens by line count only", async () => {
 			const bash = createBashTool(testDir);
-			const result = await bash.execute("test-call-line-truncation", { command: "seq 3000" });
+			const result = await executeToolDirect(bash, { command: "seq 3000" });
 			const output = getTextOutput(result);
 			const fullOutputPath = result.details?.fullOutputPath;
 
@@ -971,7 +971,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "example.txt");
 			writeFileSync(testFile, "first line\nmatch line\nlast line");
 
-			const result = await grepTool.execute("test-call-11", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "match",
 				path: testFile,
 			});
@@ -985,7 +985,7 @@ describe("Coding Agent Tools", () => {
 			const content = ["before", "match one", "after", "middle", "match two", "after two"].join("\n");
 			writeFileSync(testFile, content);
 
-			const result = await grepTool.execute("test-call-12", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "match",
 				path: testFile,
 				limit: 1,
@@ -1006,7 +1006,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "lone-cr.txt");
 			writeFileSync(testFile, "before\rprogress\nneedle\nafter");
 
-			const result = await grepTool.execute("test-call-lone-cr", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "needle",
 				path: testFile,
 				context: 1,
@@ -1024,7 +1024,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "rg-context.txt");
 			writeFileSync(testFile, ["a", "match one", "b", "match two", "match three", "c", "match four"].join("\n"));
 
-			const result = await grepTool.execute("test-call-rg-context", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "match",
 				path: testFile,
 				context: 1,
@@ -1048,7 +1048,7 @@ describe("Coding Agent Tools", () => {
 			const line = `match ${"x".repeat(400)}`;
 			writeFileSync(testFile, Array.from({ length: 200 }, () => line).join("\n"));
 
-			const result = await grepTool.execute("test-call-byte-cap", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "match",
 				path: testFile,
 				limit: 150,
@@ -1067,7 +1067,7 @@ describe("Coding Agent Tools", () => {
 			// 103 rows of 500 bytes plus one of 12 bytes, with newlines, join to exactly 50KB; one more match follows.
 			writeFileSync(testFile, [...Array(103).fill("x".repeat(490)), "x".repeat(7), "extra x"].join("\n"));
 
-			const result = await grepTool.execute("test-call-byte-cap-boundary", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "x",
 				path: testFile,
 				limit: 1000,
@@ -1082,7 +1082,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "huge-context.txt");
 			writeFileSync(testFile, "before\nneedle\nafter");
 
-			const result = await grepTool.execute("test-call-huge-context", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "needle",
 				path: testFile,
 				context: 1e30,
@@ -1098,7 +1098,7 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "utf16.txt");
 			writeFileSync(testFile, Buffer.from("\uFEFFbefore\nneedle 中文\nafter\n", "utf16le"));
 
-			const result = await grepTool.execute("test-call-utf16-context", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: "needle",
 				path: testFile,
 				context: 1,
@@ -1113,10 +1113,10 @@ describe("Coding Agent Tools", () => {
 			const testFile = join(testDir, "mixed-cr.txt");
 			writeFileSync(testFile, "one\rtwo needle\r\nnext\r\n");
 
-			const plain = await grepTool.execute("test-call-cr-plain", { pattern: "needle", path: testFile });
+			const plain = await executeToolDirect(grepTool, { pattern: "needle", path: testFile });
 			expect(getTextOutput(plain)).toBe("mixed-cr.txt:1: one\rtwo needle");
 
-			const withContext = await grepTool.execute("test-call-cr-context", {
+			const withContext = await executeToolDirect(grepTool, {
 				pattern: "needle",
 				path: testFile,
 				context: 1,
@@ -1131,7 +1131,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(testFile, ["match one", "x", "match two", "y"].join("\n"));
 
 			for (const context of [0, 1]) {
-				const exact = await grepTool.execute("test-call-exact-limit", {
+				const exact = await executeToolDirect(grepTool, {
 					pattern: "match",
 					path: testFile,
 					limit: 2,
@@ -1140,7 +1140,7 @@ describe("Coding Agent Tools", () => {
 				expect(getTextOutput(exact)).not.toContain("limit reached");
 				expect(exact.details?.matchLimitReached).toBeUndefined();
 
-				const over = await grepTool.execute("test-call-over-limit", {
+				const over = await executeToolDirect(grepTool, {
 					pattern: "match",
 					path: testFile,
 					limit: 1,
@@ -1150,7 +1150,7 @@ describe("Coding Agent Tools", () => {
 				expect(over.details?.matchLimitReached).toBe(1);
 			}
 
-			const fractional = await grepTool.execute("test-call-fractional-limit", {
+			const fractional = await executeToolDirect(grepTool, {
 				pattern: "match",
 				path: testFile,
 				limit: 1.5,
@@ -1170,7 +1170,7 @@ describe("Coding Agent Tools", () => {
 			const previous = process.env.RIPGREP_CONFIG_PATH;
 			process.env.RIPGREP_CONFIG_PATH = configFile;
 			try {
-				const result = await grepTool.execute("test-call-rg-config", {
+				const result = await executeToolDirect(grepTool, {
 					pattern: "a.b",
 					path: testFile,
 					literal: false,
@@ -1197,7 +1197,7 @@ describe("Coding Agent Tools", () => {
 			symlinkSync(repo, link);
 
 			for (const searchPath of [repo, link]) {
-				const anchored = await grepTool.execute("test-call-glob-anchored", {
+				const anchored = await executeToolDirect(grepTool, {
 					pattern: "hello",
 					path: searchPath,
 					glob: "migrations/main/*.js",
@@ -1205,7 +1205,7 @@ describe("Coding Agent Tools", () => {
 				// The decoy under nested/ stays out: the glob is anchored at path.
 				expect(getTextOutput(anchored)).toBe("migrations/main/a.js:1: hello");
 
-				const anyDepth = await grepTool.execute("test-call-glob-any-depth", {
+				const anyDepth = await executeToolDirect(grepTool, {
 					pattern: "hello",
 					path: searchPath,
 					glob: "**/migrations/main/*.js",
@@ -1216,14 +1216,14 @@ describe("Coding Agent Tools", () => {
 				]);
 
 				// rg matches nothing for a leading "./", so the tool drops it.
-				const dotSlash = await grepTool.execute("test-call-glob-dot-slash", {
+				const dotSlash = await executeToolDirect(grepTool, {
 					pattern: "hello",
 					path: searchPath,
 					glob: "./migrations/main/*.js",
 				});
 				expect(getTextOutput(dotSlash)).toBe("migrations/main/a.js:1: hello");
 
-				const negated = await grepTool.execute("test-call-glob-negated-dot-slash", {
+				const negated = await executeToolDirect(grepTool, {
 					pattern: "hello",
 					path: searchPath,
 					glob: "!./migrations/**",
@@ -1240,7 +1240,7 @@ describe("Coding Agent Tools", () => {
 			chmodSync(payload, 0o755);
 			writeFileSync(testFile, "target\n");
 
-			const result = await grepTool.execute("test-call-grep-injection", {
+			const result = await executeToolDirect(grepTool, {
 				pattern: `--pre=${payload}`,
 				path: testDir,
 			});
@@ -1257,7 +1257,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(join(hiddenDir, "hidden.txt"), "hidden");
 			writeFileSync(join(testDir, "visible.txt"), "visible");
 
-			const result = await findTool.execute("test-call-13", {
+			const result = await executeToolDirect(findTool, {
 				pattern: "**/*.txt",
 				path: testDir,
 			});
@@ -1276,7 +1276,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(join(testDir, "ignored.txt"), "ignored");
 			writeFileSync(join(testDir, "kept.txt"), "kept");
 
-			const result = await findTool.execute("test-call-14", {
+			const result = await executeToolDirect(findTool, {
 				pattern: "**/*.txt",
 				path: testDir,
 			});
@@ -1288,7 +1288,7 @@ describe("Coding Agent Tools", () => {
 
 		it("should surface fd glob parse errors", async () => {
 			await expect(
-				findTool.execute("test-call-15", {
+				executeToolDirect(findTool, {
 					pattern: "[",
 					path: testDir,
 				}),
@@ -1296,7 +1296,7 @@ describe("Coding Agent Tools", () => {
 		});
 
 		it("should treat flag-like patterns as search text", async () => {
-			const result = await findTool.execute("test-call-find-flag-pattern", {
+			const result = await executeToolDirect(findTool, {
 				pattern: "--help",
 				path: testDir,
 			});
@@ -1311,12 +1311,12 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(join(testDir, "package.json"), "{}");
 
 			for (const pattern of ["./src/*.ts", "./src/**/*.ts", "././src/*.ts"]) {
-				const result = await findTool.execute("test-call-find-dot-slash", { pattern, path: testDir });
+				const result = await executeToolDirect(findTool, { pattern, path: testDir });
 				expect(getTextOutput(result)).toBe("src/a.ts");
 			}
 			// Without a "/" left, "./*.json" matches basenames at any depth, like "*.json".
 			writeFileSync(join(testDir, "src", "b.json"), "{}");
-			const json = await findTool.execute("test-call-find-dot-slash-json", { pattern: "./*.json", path: testDir });
+			const json = await executeToolDirect(findTool, { pattern: "./*.json", path: testDir });
 			expect(getTextOutput(json).split("\n").sort()).toEqual(["package.json", "src/b.json"]);
 		});
 
@@ -1324,7 +1324,7 @@ describe("Coding Agent Tools", () => {
 		it("should report the result limit only when more results exist", async () => {
 			for (const name of ["a.txt", "b.txt", "c.txt"]) writeFileSync(join(testDir, name), name);
 
-			const exact = await findTool.execute("test-call-find-exact-limit", {
+			const exact = await executeToolDirect(findTool, {
 				pattern: "*.txt",
 				path: testDir,
 				limit: 3,
@@ -1332,7 +1332,7 @@ describe("Coding Agent Tools", () => {
 			expect(getTextOutput(exact).split("\n").sort()).toEqual(["a.txt", "b.txt", "c.txt"]);
 			expect(exact.details).toBeUndefined();
 
-			const over = await findTool.execute("test-call-find-over-limit", {
+			const over = await executeToolDirect(findTool, {
 				pattern: "*.txt",
 				path: testDir,
 				limit: 2,
@@ -1347,7 +1347,7 @@ describe("Coding Agent Tools", () => {
 			for (const name of ["a.txt", "b.txt", "c.txt"]) writeFileSync(join(testDir, name), name);
 
 			for (const limit of [0, -5, 0.5, 1.9]) {
-				const result = await findTool.execute("test-call-find-small-limit", {
+				const result = await executeToolDirect(findTool, {
 					pattern: "*.txt",
 					path: testDir,
 					limit,
@@ -1364,7 +1364,7 @@ describe("Coding Agent Tools", () => {
 			const names = Array.from({ length: 300 }, (_, i) => `${String(i).padStart(3, "0")}${"x".repeat(193)}.txt`);
 			for (const name of names) writeFileSync(join(testDir, name), "");
 
-			const result = await findTool.execute("test-call-find-byte-cap", { pattern: "*.txt", path: testDir });
+			const result = await executeToolDirect(findTool, { pattern: "*.txt", path: testDir });
 			const expected = truncateHead(names.join("\n"), { maxLines: Number.MAX_SAFE_INTEGER });
 			expect(result.details?.truncation).toEqual({ ...expected, content: result.details?.truncation?.content });
 			expect(result.details?.truncation?.content.split("\n")).toHaveLength(expected.outputLines);
@@ -1385,21 +1385,17 @@ describe("Coding Agent Tools", () => {
 				return createFindToolDefinition(testDir, { operations });
 			};
 
-			const exact = await createTool(["a.txt", "b.txt"]).execute(
-				"test-call-find-custom-exact",
+			const exact = await executeWithContext(
+				createTool(["a.txt", "b.txt"]),
 				{ pattern: "*.txt", limit: 2 },
-				undefined,
-				undefined,
 				fakeCtx(testDir),
 			);
 			expect(getTextOutput(exact)).toBe("a.txt\nb.txt");
 			expect(exact.details).toBeUndefined();
 
-			const over = await createTool(["a.txt", "b.txt", "c.txt"]).execute(
-				"test-call-find-custom-over",
+			const over = await executeWithContext(
+				createTool(["a.txt", "b.txt", "c.txt"]),
 				{ pattern: "*.txt", limit: 0 },
-				undefined,
-				undefined,
 				fakeCtx(testDir),
 			);
 			expect(getTextOutput(over)).toBe("a.txt\n\n[1 results limit reached]");
@@ -1413,7 +1409,7 @@ describe("Coding Agent Tools", () => {
 			writeFileSync(join(testDir, ".hidden-file"), "secret");
 			mkdirSync(join(testDir, ".hidden-dir"));
 
-			const result = await lsTool.execute("test-call-15", { path: testDir });
+			const result = await executeToolDirect(lsTool, { path: testDir });
 			const output = getTextOutput(result);
 
 			expect(output).toContain(".hidden-file");
@@ -1424,7 +1420,7 @@ describe("Coding Agent Tools", () => {
 			for (const name of ["a.txt", "b.txt", "c.txt"]) writeFileSync(join(testDir, name), name);
 
 			for (const limit of [0, -5, 0.5, 1.9]) {
-				const result = await lsTool.execute("test-call-ls-small-limit", { path: testDir, limit });
+				const result = await executeToolDirect(lsTool, { path: testDir, limit });
 				expect(getTextOutput(result)).toBe("a.txt\n\n[1 entries limit reached. Use limit=2 for more]");
 				expect(result.details).toEqual({ entryLimitReached: 1 });
 			}
@@ -1433,7 +1429,7 @@ describe("Coding Agent Tools", () => {
 		it("should report the entry limit only when more entries exist", async () => {
 			for (const name of ["a.txt", "b.txt", "c.txt"]) writeFileSync(join(testDir, name), name);
 
-			const result = await lsTool.execute("test-call-ls-exact-limit", { path: testDir, limit: 3 });
+			const result = await executeToolDirect(lsTool, { path: testDir, limit: 3 });
 			expect(getTextOutput(result)).toBe("a.txt\nb.txt\nc.txt");
 			expect(result.details).toBeUndefined();
 		});
@@ -1460,26 +1456,14 @@ describe("tool cwd resolution", () => {
 		const testFile = join(testDir, "ctx-cwd-read.txt");
 		writeFileSync(testFile, "hello from ctx.cwd");
 		const tool = createReadToolDefinition("/");
-		const result = await tool.execute(
-			"test-read-ctx-cwd",
-			{ path: "ctx-cwd-read.txt" },
-			undefined,
-			undefined,
-			fakeCtx(testDir),
-		);
+		const result = await executeWithContext(tool, { path: "ctx-cwd-read.txt" }, fakeCtx(testDir));
 		const output = getTextOutput(result);
 		expect(output).toContain("hello from ctx.cwd");
 	});
 
 	it("write uses ctx.cwd when provided", async () => {
 		const tool = createWriteToolDefinition("/");
-		await tool.execute(
-			"test-write-ctx-cwd",
-			{ path: "ctx-cwd-write.txt", content: "written via ctx.cwd" },
-			undefined,
-			undefined,
-			fakeCtx(testDir),
-		);
+		await executeWithContext(tool, { path: "ctx-cwd-write.txt", content: "written via ctx.cwd" }, fakeCtx(testDir));
 		const content = readFileSync(join(testDir, "ctx-cwd-write.txt"), "utf-8");
 		expect(content).toBe("written via ctx.cwd");
 	});
@@ -1488,11 +1472,9 @@ describe("tool cwd resolution", () => {
 		const testFile = join(testDir, "ctx-cwd-edit.txt");
 		writeFileSync(testFile, "old text");
 		const tool = createEditToolDefinition("/");
-		await tool.execute(
-			"test-edit-ctx-cwd",
+		await executeWithContext(
+			tool,
 			{ path: "ctx-cwd-edit.txt", edits: [{ oldText: "old text", newText: "new text" }] },
-			undefined,
-			undefined,
 			fakeCtx(testDir),
 		);
 		const content = readFileSync(testFile, "utf-8");
@@ -1503,13 +1485,7 @@ describe("tool cwd resolution", () => {
 		const testFile = join(testDir, "ctx-cwd-grep.txt");
 		writeFileSync(testFile, "match in ctx.cwd");
 		const tool = createGrepToolDefinition("/");
-		const result = await tool.execute(
-			"test-grep-ctx-cwd",
-			{ pattern: "match" },
-			undefined,
-			undefined,
-			fakeCtx(testDir),
-		);
+		const result = await executeWithContext(tool, { pattern: "match" }, fakeCtx(testDir));
 		const output = getTextOutput(result);
 		expect(output).toContain("ctx-cwd-grep.txt");
 	});
@@ -1517,13 +1493,7 @@ describe("tool cwd resolution", () => {
 	it("find uses ctx.cwd when provided", async () => {
 		writeFileSync(join(testDir, "ctx-cwd-find.txt"), "find me");
 		const tool = createFindToolDefinition("/");
-		const result = await tool.execute(
-			"test-find-ctx-cwd",
-			{ pattern: "ctx-cwd-find.txt" },
-			undefined,
-			undefined,
-			fakeCtx(testDir),
-		);
+		const result = await executeWithContext(tool, { pattern: "ctx-cwd-find.txt" }, fakeCtx(testDir));
 		const output = getTextOutput(result);
 		expect(output).toContain("ctx-cwd-find.txt");
 	});
@@ -1531,20 +1501,14 @@ describe("tool cwd resolution", () => {
 	it("ls uses ctx.cwd when provided", async () => {
 		writeFileSync(join(testDir, "ctx-cwd-ls.txt"), "list me");
 		const tool = createLsToolDefinition("/");
-		const result = await tool.execute("test-ls-ctx-cwd", {}, undefined, undefined, fakeCtx(testDir));
+		const result = await executeWithContext(tool, {}, fakeCtx(testDir));
 		const output = getTextOutput(result);
 		expect(output).toContain("ctx-cwd-ls.txt");
 	});
 
 	it("bash uses ctx.cwd when provided", async () => {
 		const tool = createBashToolDefinition("/", { exposeSessionEnvironment: false });
-		const result = await tool.execute(
-			"test-bash-ctx-cwd",
-			{ command: "pwd" },
-			undefined,
-			undefined,
-			fakeCtx(testDir),
-		);
+		const result = await executeWithContext(tool, { command: "pwd" }, fakeCtx(testDir));
 		const output = getTextOutput(result);
 		expect(output).toContain(testDir);
 	});
@@ -1568,7 +1532,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "line one   \nline two  \nline three\n");
 
 		// oldText without trailing whitespace should still match
-		const result = await editTool.execute("test-fuzzy-1", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "line one\nline two\n", newText: "replaced\n" }],
 		});
@@ -1582,7 +1546,7 @@ describe("edit tool fuzzy matching", () => {
 		const testFile = join(testDir, "chinese-punctuation.txt");
 		writeFileSync(testFile, "你好，世界\n你好（世界）\n");
 
-		const result = await editTool.execute("test-fuzzy-chinese", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "你好,世界\n你好(世界)\n", newText: "你好，pi\n你好(pi)\n" }],
 		});
@@ -1596,7 +1560,7 @@ describe("edit tool fuzzy matching", () => {
 		const testFile = join(testDir, "unicode-compatibility.txt");
 		writeFileSync(testFile, "ＡＢＣ１２３\ncafe\u0301\n");
 
-		const result = await editTool.execute("test-fuzzy-unicode", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "ABC123\ncafé\n", newText: "XYZ789\ncoffee\n" }],
 		});
@@ -1612,7 +1576,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "console.log(\u2018hello\u2019);\n");
 
 		// oldText with ASCII quotes should match
-		const result = await editTool.execute("test-fuzzy-2", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "console.log('hello');", newText: "console.log('world');" }],
 		});
@@ -1628,7 +1592,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "const msg = \u201CHello World\u201D;\n");
 
 		// oldText with ASCII quotes should match
-		const result = await editTool.execute("test-fuzzy-3", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: 'const msg = "Hello World";', newText: 'const msg = "Goodbye";' }],
 		});
@@ -1644,7 +1608,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "range: 1\u20135\nbreak\u2014here\n");
 
 		// oldText with ASCII hyphens should match
-		const result = await editTool.execute("test-fuzzy-4", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "range: 1-5\nbreak-here", newText: "range: 10-50\nbreak--here" }],
 		});
@@ -1660,7 +1624,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "hello\u00A0world\n");
 
 		// oldText with regular space should match
-		const result = await editTool.execute("test-fuzzy-5", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "hello world", newText: "hello universe" }],
 		});
@@ -1675,7 +1639,7 @@ describe("edit tool fuzzy matching", () => {
 		// File has both exact and fuzzy-matchable content
 		writeFileSync(testFile, "const x = 'exact';\nconst y = 'other';\n");
 
-		const result = await editTool.execute("test-fuzzy-6", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "const x = 'exact';", newText: "const x = 'changed';" }],
 		});
@@ -1690,7 +1654,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "completely different content\n");
 
 		await expect(
-			editTool.execute("test-fuzzy-7", {
+			executeToolDirect(editTool, {
 				path: testFile,
 				edits: [{ oldText: "this does not exist", newText: "replacement" }],
 			}),
@@ -1703,7 +1667,7 @@ describe("edit tool fuzzy matching", () => {
 		writeFileSync(testFile, "hello world   \nhello world\n");
 
 		await expect(
-			editTool.execute("test-fuzzy-8", {
+			executeToolDirect(editTool, {
 				path: testFile,
 				edits: [{ oldText: "hello world", newText: "replaced" }],
 			}),
@@ -1714,7 +1678,7 @@ describe("edit tool fuzzy matching", () => {
 		const testFile = join(testDir, "fuzzy-multi.txt");
 		writeFileSync(testFile, "console.log(\u2018hello\u2019);\nhello\u00A0world\n");
 
-		await editTool.execute("test-fuzzy-9", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [
 				{ oldText: "console.log('hello');\n", newText: "console.log('world');\n" },
@@ -1730,7 +1694,7 @@ describe("edit tool fuzzy matching", () => {
 		const originalContent = ["replace me\u0020\u0020\u0020", "after\u0020\u0020\u0020", ""].join("\n");
 		writeFileSync(testFile, originalContent);
 
-		const result = await editTool.execute("test-fuzzy-preserve-duplicate-line", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "replace me\n", newText: "after\n" }],
 		});
@@ -1754,7 +1718,7 @@ describe("edit tool fuzzy matching", () => {
 		].join("\n");
 		writeFileSync(testFile, originalContent);
 
-		const result = await editTool.execute("test-fuzzy-preserve-multi", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [
 				{ oldText: "first target\nfirst after", newText: "FIRST\nFIRST2" },
@@ -1794,7 +1758,7 @@ describe("edit tool CRLF handling", () => {
 
 		writeFileSync(testFile, "line one\r\nline two\r\nline three\r\n");
 
-		const result = await editTool.execute("test-crlf-1", {
+		const result = await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "line two\n", newText: "replaced line\n" }],
 		});
@@ -1806,7 +1770,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "crlf-preserve.txt");
 		writeFileSync(testFile, "first\r\nsecond\r\nthird\r\n");
 
-		await editTool.execute("test-crlf-2", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "second\n", newText: "REPLACED\n" }],
 		});
@@ -1819,7 +1783,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "lf-preserve.txt");
 		writeFileSync(testFile, "first\nsecond\nthird\n");
 
-		await editTool.execute("test-lf-1", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "second\n", newText: "REPLACED\n" }],
 		});
@@ -1834,7 +1798,7 @@ describe("edit tool CRLF handling", () => {
 		writeFileSync(testFile, "hello\r\nworld\r\n---\r\nhello\nworld\n");
 
 		await expect(
-			editTool.execute("test-crlf-dup", {
+			executeToolDirect(editTool, {
 				path: testFile,
 				edits: [{ oldText: "hello\nworld\n", newText: "replaced\n" }],
 			}),
@@ -1845,7 +1809,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "bom-test.txt");
 		writeFileSync(testFile, "\uFEFFfirst\r\nsecond\r\nthird\r\n");
 
-		await editTool.execute("test-bom", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "second\n", newText: "REPLACED\n" }],
 		});
@@ -1858,7 +1822,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "bom-crlf-multi.txt");
 		writeFileSync(testFile, "\uFEFFfirst\r\nsecond\r\nthird\r\nfourth\r\n");
 
-		await editTool.execute("test-crlf-multi", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [
 				{ oldText: "second\n", newText: "SECOND\n" },
@@ -1874,7 +1838,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "crlf-bytes.txt");
 		writeFileSync(testFile, "first\r\nsecond\r\nthird");
 
-		await editTool.execute("test-crlf-bytes", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "second\nthird", newText: "2a\r\n2b\nthird!" }],
 		});
@@ -1886,7 +1850,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "lf-bytes.txt");
 		writeFileSync(testFile, "first\nsecond\nthird");
 
-		await editTool.execute("test-lf-bytes", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "second\nthird", newText: "2a\r\n2b\nthird!" }],
 		});
@@ -1899,7 +1863,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "mixed-lf-first.txt");
 		writeFileSync(testFile, "a\nb\r\nX = 1\r\n");
 
-		await editTool.execute("test-mixed-lf-first", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [{ oldText: "X = 1", newText: "X = 2" }],
 		});
@@ -1912,7 +1876,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "mixed-crlf-first.txt");
 		writeFileSync(testFile, "a\r\nb\nc");
 
-		await editTool.execute("test-mixed-crlf-first", { path: testFile, edits: [{ oldText: "c", newText: "C" }] });
+		await executeToolDirect(editTool, { path: testFile, edits: [{ oldText: "c", newText: "C" }] });
 
 		expect(readFileSync(testFile).equals(Buffer.from("a\r\nb\nC"))).toBe(true);
 	});
@@ -1922,7 +1886,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "lone-cr.txt");
 		writeFileSync(testFile, "a\rb\nX = 1\n");
 
-		await editTool.execute("test-lone-cr", { path: testFile, edits: [{ oldText: "X = 1", newText: "X = 2" }] });
+		await executeToolDirect(editTool, { path: testFile, edits: [{ oldText: "X = 1", newText: "X = 2" }] });
 
 		expect(readFileSync(testFile).equals(Buffer.from("a\rb\nX = 2\n"))).toBe(true);
 	});
@@ -1932,7 +1896,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "mixed-multi.txt");
 		writeFileSync(testFile, "lf1\nlf2\ncr1\r\ncr2\r\n");
 
-		await editTool.execute("test-mixed-multi", {
+		await executeToolDirect(editTool, {
 			path: testFile,
 			edits: [
 				{ oldText: "lf1\n", newText: "A\nB\n" },
@@ -1948,7 +1912,7 @@ describe("edit tool CRLF handling", () => {
 		const testFile = join(testDir, "mixed-fuzzy.txt");
 		writeFileSync(testFile, "a\r\nfoo   \r\nb\n");
 
-		await editTool.execute("test-mixed-fuzzy", { path: testFile, edits: [{ oldText: "foo\n", newText: "FOO\n" }] });
+		await executeToolDirect(editTool, { path: testFile, edits: [{ oldText: "foo\n", newText: "FOO\n" }] });
 
 		expect(readFileSync(testFile).equals(Buffer.from("a\r\nFOO\r\nb\n"))).toBe(true);
 	});
@@ -1965,7 +1929,7 @@ describe("edit tool CRLF handling", () => {
 			const testFile = join(testDir, `cr-seam-${index}.txt`);
 			writeFileSync(testFile, "a\rb\nc");
 
-			const result = await editTool.execute("test-cr-seam", { path: testFile, edits: [edit] });
+			const result = await executeToolDirect(editTool, { path: testFile, edits: [edit] });
 
 			expect(readFileSync(testFile).equals(Buffer.from(written))).toBe(true);
 			expect(applyPatch("a\nb\nc", result.details?.patch ?? "")).toBe(diffed);

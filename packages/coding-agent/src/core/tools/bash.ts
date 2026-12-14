@@ -13,10 +13,14 @@ import {
 	trackDetachedChildPid,
 	untrackDetachedChildPid,
 } from "../../utils/shell.ts";
-import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
 import { OutputAccumulator, type OutputSnapshot } from "./output-accumulator.ts";
 import { BASH_UPDATE_THROTTLE_MS, createShellRenderers } from "./renderers/bash.ts";
-import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import {
+	type BuiltinToolContext,
+	type BuiltinToolDefinition,
+	type TypeBoxAgentTool,
+	wrapToolDefinition,
+} from "./tool-definition-wrapper.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, type TruncationResult } from "./truncate.ts";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -228,7 +232,7 @@ function resolveSpawnContext(
 	cwd: string,
 	spawnHook: BashSpawnHook | undefined,
 	exposeSessionEnvironment: boolean,
-	ctx: ExtensionContext | undefined,
+	ctx: BuiltinToolContext<BashToolDetails | undefined>,
 ): BashSpawnContext {
 	const env = { ...getShellEnv() };
 	delete env.PI_SESSION_ID;
@@ -236,7 +240,7 @@ function resolveSpawnContext(
 	delete env.PI_PROVIDER;
 	delete env.PI_MODEL;
 	delete env.PI_REASONING_LEVEL;
-	if (exposeSessionEnvironment && ctx) {
+	if (exposeSessionEnvironment && ctx.sessionManager) {
 		const model = ctx.model;
 		env.PI_SESSION_ID = ctx.sessionManager.getSessionId();
 		const sessionFile = ctx.sessionManager.getSessionFile();
@@ -284,7 +288,7 @@ export function createShellToolDefinition(
 	cwd: string,
 	config: ShellToolConfig,
 	options?: BashToolOptions,
-): ToolDefinition<typeof bashSchema, BashToolDetails | undefined, BashRenderState> {
+): BuiltinToolDefinition<typeof bashSchema, BashToolDetails | undefined, BashRenderState> {
 	const ops = options?.operations ?? createLocalBashOperations({ shellPath: options?.shellPath });
 	const commandPrefix = options?.commandPrefix;
 	const exposeSessionEnvironment = options?.exposeSessionEnvironment ?? true;
@@ -298,17 +302,13 @@ export function createShellToolDefinition(
 		parameters: bashSchema,
 		outputSchema: bashOutputSchema,
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
-		async execute(
-			_toolCallId,
-			{ command, timeout }: { command: string; timeout?: number },
-			signal?: AbortSignal,
-			onUpdate?,
-			ctx?: ExtensionContext,
-		) {
+		async execute({ command, timeout }, ctx) {
+			const { signal } = ctx.execution;
+			const onUpdate = ctx.execution.hasUpdateListener ? ctx.execution.update : undefined;
 			const resolvedCommand = commandPrefix ? `${commandPrefix}\n${command}` : command;
 			const spawnContext = resolveSpawnContext(
 				resolvedCommand,
-				ctx?.cwd || cwd,
+				ctx.cwd || cwd,
 				spawnHook,
 				exposeSessionEnvironment,
 				ctx,
@@ -488,7 +488,7 @@ const bashToolConfig: ShellToolConfig = {
 export function createBashToolDefinition(
 	cwd: string,
 	options?: BashToolOptions,
-): ToolDefinition<typeof bashSchema, BashToolDetails | undefined, BashRenderState> {
+): BuiltinToolDefinition<typeof bashSchema, BashToolDetails | undefined, BashRenderState> {
 	return createShellToolDefinition(cwd, bashToolConfig, options);
 }
 

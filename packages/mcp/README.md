@@ -97,8 +97,8 @@ const tools: AgentTool[] = (await client.listTools()).map((tool) => ({
 	description: tool.description ?? tool.name,
 	// Providers require an object schema, and some reject one without `properties`.
 	parameters: { ...tool.inputSchema, type: "object", properties: tool.inputSchema.properties ?? {} },
-	execute: async (_toolCallId, params, signal) => {
-		const result = await client.callTool(tool.name, params as Record<string, unknown>, { signal });
+	execute: async (params, ctx) => {
+		const result = await client.callTool(tool.name, params as Record<string, unknown>, { signal: ctx.execution.signal });
 		// MCP reports tool failures in the result instead of as a protocol error.
 		return { content: toLlmContent(result), details: undefined, isError: result.isError === true };
 	},

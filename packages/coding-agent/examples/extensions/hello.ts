@@ -13,7 +13,7 @@ const helloTool = defineTool({
 		name: Type.String({ description: "Name to greet" }),
 	}),
 
-	async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+	async execute(params) {
 		return {
 			content: [{ type: "text", text: `Hello, ${params.name}!` }],
 			details: { greeted: params.name },

@@ -175,7 +175,7 @@ describe("AgentSessionRuntime characterization", () => {
 				label: "Block",
 				description: "Blocks until aborted",
 				parameters: Type.Object({}),
-				execute: (_toolCallId, _params, signal) =>
+				execute: (_params, { execution: { signal } }) =>
 					new Promise<AgentToolResult<unknown>>((resolve) => {
 						toolStarted();
 						signal?.addEventListener("abort", () =>

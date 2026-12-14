@@ -117,6 +117,8 @@ The mode can be set globally via `toolExecution` in the agent config, or per-too
 
 The `beforeToolCall` hook runs after `tool_execution_start` and validated argument parsing. It can block execution and attach `terminate: true` to the blocked result. The `afterToolCall` hook runs after tool execution finishes and before `tool_execution_end` and final tool result message events are emitted.
 
+A host can attach transcript metadata in `prepareToolResultMessage(execution, message)`. The loop calls it in source order just before `message_start`, after `tool_execution_end`. It skips calls rejected during preflight. Each message gets the exact execution that produced it, even when provider IDs repeat. Do not store the execution itself on the message.
+
 Tools, blocked `beforeToolCall` results, and `afterToolCall` overrides can return `terminate: true` to hint that the automatic follow-up LLM call should be skipped. The loop only stops early when every finalized tool result in that batch sets `terminate: true`. Mixed batches continue normally.
 
 When you use the `Agent` class, assistant `message_end` processing is treated as a barrier before tool preflight begins. That means `beforeToolCall` sees agent state that already includes the assistant message that requested the tool call.
@@ -458,6 +460,8 @@ const agent = new Agent({
 Define tools using `AgentTool`. `parameters` is any JSON Schema object; built with `@earendil-works/pi-schema`'s builders, it also types `params` (other schemas give `unknown`, `AgentTool<any>` gives `any`):
 
 ```typescript
+import { readFile } from "node:fs/promises";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, str } from "@earendil-works/pi-schema";
 
 const readFileParameters = obj({
@@ -474,11 +478,9 @@ const readFileTool: AgentTool<typeof readFileParameters> = {
   // "parallel" allows concurrent execution with other tool calls.
   // If omitted, the global toolExecution config applies.
   executionMode: "sequential",
-  execute: async (toolCallId, params, signal, onUpdate) => {
-    const content = await fs.readFile(params.path, "utf-8");
-
-    // Optional: stream progress
-    onUpdate?.({ content: [{ type: "text", text: "Reading..." }], details: {} });
+  execute: async (params, ctx) => {
+    ctx.execution.update({ content: [{ type: "text", text: "Reading..." }], details: {} });
+    const content = await readFile(params.path, { encoding: "utf8", signal: ctx.execution.signal });
 
     // Optional: add `terminate: true` here to skip the automatic follow-up LLM call
     // when every finalized tool result in the batch does the same.
@@ -492,17 +494,37 @@ const readFileTool: AgentTool<typeof readFileParameters> = {
 agent.state.tools = [readFileTool];
 ```
 
+### Tool Execution Context
+
+**Breaking change:** `AgentTool.execute(params, ctx: AgentToolContext<TDetails>)` replaces the positional arguments. `ctx.execution` is required. Read `toolCallId` and `signal` (`AbortSignal | undefined`) from it and replace `onUpdate?.(partial)` with `ctx.execution.update(partial)`. Check `ctx.execution.hasUpdateListener` before building expensive updates.
+
+The agent loop and `runToolCall()` give `beforeToolCall` and `afterToolCall` a read-only `ToolExecution` view of the same object the tool receives. `beforeToolCall` sees `phase: "preparing"`, the approved call becomes `prepared`, and `execute()` runs in `running`. `afterToolCall` sees `finalizing` and `durationMs` measures only `execute()`. The execution object is runtime-only: it is not part of events, transcript history, or model input or output.
+
+`aborted` means the call was cancelled before dispatch. Once `running`, the final outcome determines `completed` or `failed`. An aborted signal means cancellation was requested, not that the tool or work it started actually stopped. Blocked calls end in `failed`.
+
+Only the tool can send progress, and only while `execute()` runs. If an `onUpdate` listener throws or returns a rejected promise, `update()` does not throw into the tool. `runToolCall()` and `executeToolDirect()` wait for the tool and all pending progress callbacks for that invocation to settle, then reject with the listener error instead of reporting a tool error or running `afterToolCall`.
+
+To delegate within the same invocation, call `tool.execute(params, ctx)`. For a separate nested call with validation and hooks, use `runToolCall(call, { ...options, parent: ctx.execution, signal: ctx.execution.signal })`. The parent supplies identity only; pass the desired abort signal explicitly. `runToolCall()` returns an outcome without emitting events or appending messages.
+
+Outside a tool, use `executeToolDirect()` to create a standalone execution. It skips validation and hooks. If the tool throws, the promise rejects with the original error. The third argument and each of its fields (`toolCallId`, `signal`, `onUpdate`) are optional.
+
+```typescript
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
+
+const result = await executeToolDirect(readFileTool, { path: "config.json" });
+```
+
 ### Error Handling
 
 **Throw an error** when a tool fails. Do not return error messages as content.
 
 ```typescript
-execute: async (toolCallId, params, signal, onUpdate) => {
+execute: async (params, ctx) => {
   if (!fs.existsSync(params.path)) {
     throw new Error(`File not found: ${params.path}`);
   }
   // Return content only on success
-  return { content: [{ type: "text", text: "..." }] };
+  return { content: [{ type: "text", text: "..." }], details: undefined };
 }
 ```
 

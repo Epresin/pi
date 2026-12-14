@@ -18,7 +18,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({
 			duration: Type.String({ description: "Duration string like '2 days', '1h', '5m'" }),
 		}),
-		execute: async (_toolCallId, params) => {
+		execute: async (params) => {
 			const result = ms(params.duration as ms.StringValue);
 			if (result === undefined) {
 				throw new Error(`Invalid duration: "${params.duration}"`);

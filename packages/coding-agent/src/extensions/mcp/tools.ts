@@ -146,15 +146,17 @@ export function createMcpToolDefinition(options: {
 		namespace: options.namespace,
 		...(annotations ? { annotations } : {}),
 		...createMcpToolRenderers(label),
-		async execute(_toolCallId, params, signal, onUpdate) {
+		async execute(params, ctx) {
+			const { signal, update, hasUpdateListener } = ctx.execution;
 			const client = await options.getClient();
 			const result = await client.callTool(tool.name, (params ?? {}) as Record<string, unknown>, {
 				signal,
 				timeoutMs: options.timeoutMs,
 				onProgress: (progress) => {
+					if (!hasUpdateListener) return;
 					const total = progress.total === undefined ? "" : `/${progress.total}`;
 					const text = progress.message ?? `Progress ${progress.progress}${total}`;
-					onUpdate?.({ content: [{ type: "text", text }], details: { server, tool: tool.name } });
+					update({ content: [{ type: "text", text }], details: { server, tool: tool.name } });
 				},
 			});
 			return convertMcpResult(server, tool.name, result, { readableResources: options.readableResources?.() });

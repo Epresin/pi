@@ -29,17 +29,15 @@ import { CODEMODE_DESCRIPTION, codemodeSection } from "@earendil-works/pi-codemo
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
 import { getDocsPath } from "../../config.ts";
-import type {
-	ToolDefinition,
-	ToolInfo,
-	ToolLoadout,
-	ToolLoadoutChanges,
-	ToolNamespace,
-} from "../../core/extensions/types.ts";
+import type { ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace } from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
 import type { CodemodeMode } from "../../core/settings-manager.ts";
-import { type TypeBoxAgentTool, wrapToolDefinition } from "../../core/tools/tool-definition-wrapper.ts";
+import {
+	type BuiltinToolDefinition,
+	type TypeBoxAgentTool,
+	wrapToolDefinition,
+} from "../../core/tools/tool-definition-wrapper.ts";
 import { loadCodemodeExecutor } from "./execute.lazy.ts";
 import { codemodeRenderers } from "./renderer.ts";
 
@@ -246,7 +244,7 @@ function getScriptReach(code: unknown): "all" | readonly string[] {
 
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
-): ToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
+): BuiltinToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
 	return {
 		name: CODEMODE_TOOL_NAME,
 		label: CODEMODE_TOOL_NAME,
@@ -261,8 +259,7 @@ export function createCodemodeToolDefinition(
 		// Capable models write the script as raw text instead of a JSON-escaped string.
 		constrainedSampling: { type: "grammar", variants: { openai_lark: CODEMODE_SOURCE_GRAMMAR } },
 		// The sandbox (worker, QuickJS wasm) loads on the first call, not at startup.
-		execute: async (toolCallId, params, signal, onUpdate, ctx) =>
-			(await loadCodemodeExecutor()).executeCodemode(toolCallId, params, signal, onUpdate, ctx, options),
+		execute: async (params, ctx) => (await loadCodemodeExecutor()).executeCodemode(params, ctx, options),
 		...codemodeRenderers,
 	};
 }

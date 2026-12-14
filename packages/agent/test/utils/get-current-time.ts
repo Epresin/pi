@@ -40,7 +40,7 @@ export const getCurrentTimeTool: AgentTool<typeof getCurrentTimeSchema, { utcTim
 	name: "get_current_time",
 	description: "Get the current date and time",
 	parameters: getCurrentTimeSchema,
-	execute: async (_toolCallId: string, args: GetCurrentTimeParams) => {
+	execute: async (args: GetCurrentTimeParams) => {
 		return getCurrentTime(args.timezone);
 	},
 };

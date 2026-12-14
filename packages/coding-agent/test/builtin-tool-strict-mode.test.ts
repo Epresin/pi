@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
@@ -96,7 +97,7 @@ describe("strict built-in tools", () => {
 					if (activeTools.includes("read")) {
 						writeFileSync(join(cwd, "sample.txt"), "still works");
 						const read = session.agent.state.tools.find((tool) => tool.name === "read")!;
-						const result = await read.execute("read-test", { path: "sample.txt" });
+						const result = await executeToolDirect(read, { path: "sample.txt" });
 						expect(result.content).toEqual([{ type: "text", text: "still works" }]);
 					}
 				} finally {

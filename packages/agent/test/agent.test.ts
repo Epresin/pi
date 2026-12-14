@@ -483,9 +483,9 @@ describe("Agent", () => {
 			label: "Delayed Tool",
 			description: "Captures progress callbacks",
 			parameters: toolSchema,
-			async execute(_toolCallId, _params, _signal, onUpdate) {
-				delayedUpdate = onUpdate;
-				onUpdate?.({
+			async execute(_params, ctx) {
+				delayedUpdate = ctx.execution.update;
+				ctx.execution.update({
 					content: [{ type: "text", text: "running" }],
 					details: { status: "running" },
 				});
@@ -547,8 +547,8 @@ describe("Agent", () => {
 			label: "Settled Tool",
 			description: "Captures progress callbacks",
 			parameters: toolSchema,
-			async execute(_toolCallId, _params, _signal, onUpdate) {
-				settledToolUpdate = onUpdate;
+			async execute(_params, ctx) {
+				settledToolUpdate = ctx.execution.update;
 				return {
 					content: [{ type: "text", text: "done" }],
 					details: { status: "done" },

@@ -8,12 +8,15 @@
  * Nothing here runs until a tool calls `ctx.executeTool()`.
  */
 
-import type {
-	AgentTool,
-	AgentToolCall,
-	AgentToolCallOutcome,
-	AgentToolResult,
-	AgentToolUpdateCallback,
+import {
+	type AgentTool,
+	type AgentToolCall,
+	type AgentToolCallOutcome,
+	type AgentToolResult,
+	type AgentToolUpdateCallback,
+	type RunToolCallOptions,
+	runToolCall,
+	type ToolExecution,
 } from "@earendil-works/pi-agent-core";
 import type { JsonObject, NestedToolCallRecord, NestedToolCalls, TextContent, Usage } from "@earendil-works/pi-ai";
 import { combineUsage } from "./usage-totals.ts";
@@ -133,13 +136,10 @@ export interface NestedToolCallHost {
 	getTools(): readonly AgentTool[];
 	/** Whether every nested call runs exclusively, as when the agent executes tool calls sequentially. */
 	isSequential(): boolean;
-	/** Run the call through the tool pipeline, with hooks that report `parentToolCallId`. */
-	runToolCall(
-		toolCall: AgentToolCall,
-		parentToolCallId: string,
-		signal: AbortSignal | undefined,
-		onUpdate: (partialResult: AgentToolResult<unknown>) => Promise<void>,
-	): Promise<AgentToolCallOutcome>;
+	/** Resolve the session and hooks at dispatch, after any wait in the exclusive queue. */
+	getCallContext():
+		| Pick<RunToolCallOptions, "assistantMessage" | "context" | "beforeToolCall" | "afterToolCall">
+		| undefined;
 	emit(event: NestedToolExecutionEvent): Promise<void>;
 }
 
@@ -149,6 +149,22 @@ interface CallScope {
 	nextId: number;
 	/** Set inside a call that holds the exclusive queue, so its own nested calls do not wait on it. */
 	holdsQueue: boolean;
+	/** Report a caller's progress failure only after recording the child's actual outcome. */
+	updateFailure?: { error: unknown };
+}
+
+// The caller observes the child independently of the host's lifecycle events. A synchronous
+// throw or an early rejection must not escape into the child or suppress its end event.
+async function observeUpdate(
+	onUpdate: AgentToolUpdateCallback,
+	partial: AgentToolResult<unknown>,
+	scope: CallScope,
+): Promise<void> {
+	try {
+		await onUpdate(partial);
+	} catch (error) {
+		scope.updateFailure ??= { error };
+	}
 }
 
 function textOf(result: AgentToolResult<unknown>): string {
@@ -160,8 +176,8 @@ function textOf(result: AgentToolResult<unknown>): string {
 
 export class NestedToolCallRunner {
 	private readonly host: NestedToolCallHost;
-	/** Scopes by the id of the calling tool call. */
-	private readonly scopes = new Map<string, CallScope>();
+	// A provider id can repeat or equal a generated child id. Neither is an execution identity.
+	private scopes = new WeakMap<ToolExecution, CallScope>();
 	/** Serializes nested calls that must not run concurrently. */
 	private queueTail: Promise<void> = Promise.resolve();
 
@@ -170,19 +186,20 @@ export class NestedToolCallRunner {
 	}
 
 	/**
-	 * Run `name` on behalf of the call `callerId`. The nested call gets the id `<callerId>/<n>`.
+	 * Run `name` on behalf of the calling execution. The nested call gets the id `<callerId>/<n>`.
 	 * Never rejects for tool failures: they come back as `isError: true`.
 	 */
 	async execute(
-		callerId: string,
+		parent: ToolExecution,
 		name: string,
 		args: unknown,
 		options: NestedToolCallOptions = {},
 	): Promise<AgentToolCallOutcome> {
-		let scope = this.scopes.get(callerId);
+		const callerId = parent.toolCallId;
+		let scope = this.scopes.get(parent);
 		if (!scope) {
 			scope = { recorder: new NestedCallRecorder(), nextId: 1, holdsQueue: false };
-			this.scopes.set(callerId, scope);
+			this.scopes.set(parent, scope);
 		}
 		const toolCall: AgentToolCall = {
 			type: "toolCall",
@@ -211,26 +228,15 @@ export class NestedToolCallRunner {
 			});
 			await previous;
 		}
-		this.scopes.set(toolCall.id, {
+		const childScope: CallScope = {
 			recorder: scope.recorder,
 			nextId: 1,
 			holdsQueue: scope.holdsQueue || exclusive,
-		});
+		};
 		let outcome: AgentToolCallOutcome;
 		try {
-			outcome = await this.host.runToolCall(toolCall, callerId, options.signal, async (partialResult) => {
-				options.onUpdate?.(partialResult);
-				await this.host.emit({
-					type: "tool_execution_update",
-					toolCallId: toolCall.id,
-					toolName: name,
-					args: toolCall.arguments,
-					partialResult,
-					parentToolCallId: callerId,
-				});
-			});
+			outcome = await this.run(toolCall, parent, options, childScope);
 		} finally {
-			this.scopes.delete(toolCall.id);
 			release?.();
 		}
 
@@ -246,18 +252,67 @@ export class NestedToolCallRunner {
 			...(outcome.durationMs === undefined ? {} : { durationMs: outcome.durationMs }),
 			parentToolCallId: callerId,
 		});
+		if (childScope.updateFailure) throw childScope.updateFailure.error;
 		return outcome;
 	}
 
+	private async run(
+		toolCall: AgentToolCall,
+		parent: ToolExecution,
+		options: NestedToolCallOptions,
+		scope: CallScope,
+	): Promise<AgentToolCallOutcome> {
+		const context = this.host.getCallContext();
+		if (!context) {
+			return {
+				toolCall,
+				result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
+				isError: true,
+			};
+		}
+		let child: ToolExecution | undefined;
+		try {
+			return await runToolCall(toolCall, {
+				...context,
+				tools: this.host.getTools(),
+				parent,
+				signal: options.signal ?? parent.signal,
+				beforeToolCall: async (call, signal) => {
+					// Bind at the first point where the pipeline has assigned the child's identity.
+					child = call.execution;
+					this.scopes.set(child, scope);
+					return context.beforeToolCall?.(call, signal);
+				},
+				onUpdate: async (partialResult) => {
+					const pending = options.onUpdate && observeUpdate(options.onUpdate, partialResult, scope);
+					try {
+						await this.host.emit({
+							type: "tool_execution_update",
+							toolCallId: toolCall.id,
+							toolName: toolCall.name,
+							args: toolCall.arguments,
+							partialResult,
+							parentToolCallId: parent.toolCallId,
+						});
+					} finally {
+						if (pending) await pending;
+					}
+				},
+			});
+		} finally {
+			if (child) this.scopes.delete(child);
+		}
+	}
+
 	/** Remove and return the record of the nested calls a model-issued call made. */
-	takeRecord(toolCallId: string): NestedCallSummary | undefined {
-		const scope = this.scopes.get(toolCallId);
-		this.scopes.delete(toolCallId);
+	takeRecord(execution: ToolExecution): NestedCallSummary | undefined {
+		const scope = this.scopes.get(execution);
+		this.scopes.delete(execution);
 		if (!scope) return undefined;
 		return { calls: scope.recorder.snapshot(), usage: scope.recorder.totalUsage };
 	}
 
 	clear(): void {
-		this.scopes.clear();
+		this.scopes = new WeakMap();
 	}
 }

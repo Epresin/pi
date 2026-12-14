@@ -874,7 +874,7 @@ Decide the target cell first, then dump every action for the turn in one go.
 		}),
 		executionMode: "sequential" as ToolExecutionMode,
 
-		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+		async execute(params) {
 			const actionDelay = ACTION_DELAYS[params.action];
 			if (actionDelay > 0) await delay(actionDelay);
 
@@ -977,7 +977,7 @@ Decide the target cell first, then dump every action for the turn in one go.
 		promptSnippet: "Inspect the tic-tac-toe board and your cursor",
 		parameters: Type.Object({}),
 
-		async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
+		async execute() {
 			const boardAscii = boardToAscii(gameState.board, gameState.agentCursorRow, gameState.agentCursorCol);
 			const text =
 				`Board (your cursor marked with <>):\n${boardAscii}\n\n` +

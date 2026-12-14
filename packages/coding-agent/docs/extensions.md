@@ -94,7 +94,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       name: Type.String({ description: "Name to greet" }),
     }),
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
+    async execute(params, ctx) {
       return {
         content: [{ type: "text", text: `Hello, ${params.name}!` }],
         details: {},
@@ -366,7 +366,7 @@ A tool call that executes runs these hooks in order:
 4. `tool_result` (can modify the result)
 5. `tool_execution_end`
 
-Calls that do not execute end early. An unknown tool or invalid arguments skip `tool_call`; a blocked or aborted call skips execution and `tool_result`. Each of these still gets `tool_execution_end` with an error result, so use `tool_execution_end` to observe every finalized call.
+Calls that do not execute end early. An unknown tool or invalid arguments skip `tool_call`; a call blocked or cancelled before dispatch skips execution and `tool_result`. Each of these still gets `tool_execution_end` with an error result, so use `tool_execution_end` to observe every finalized call.
 
 `turn_end` can append entries and request a continuation. Threshold compaction runs before a naturally required next turn. Message events also fire for other messages, such as user, tool-result, and custom messages. Provider hooks run only when the transport exposes the corresponding stage.
 
@@ -1162,7 +1162,7 @@ Transforms chain across handlers. See [input-transform.ts](../examples/extension
 
 ## ExtensionContext
 
-All handlers receive `ctx: ExtensionContext`. Tool `execute()` receives `ExtensionToolContext`, which adds `ctx.tools` and `ctx.executeTool()` (see [Calling Other Tools](#calling-other-tools)). Command handlers receive [`ExtensionCommandContext`](#extensioncommandcontext).
+All handlers receive `ctx: ExtensionContext`. Tool `execute(params, ctx)` receives `ExtensionToolContext<TDetails>`, which always includes [`ctx.execution`](#ctxexecution) and adds `ctx.tools` and `ctx.executeTool()` (see [Calling Other Tools](#calling-other-tools)). Command handlers receive [`ExtensionCommandContext`](#extensioncommandcontext).
 
 ### ctx.ui
 
@@ -1226,6 +1226,16 @@ Use `ctx.modelRegistry.streamSimple(model, context, options)` for provider-neutr
 `streamSimple()` returns an `AssistantMessageEventStream`. Iterate it for response events and await `.result()` for the final message. Setup failures produce error events and error results.
 
 For non-chat models, `findOfType()`, `getModelsOfType()`, `getAvailableOfType()`, and `getModelOfType()` look up image and decision (`"classifier"`) models, and `classify()` and `generateImages()` call them. See [Use decision models](models.md#use-decision-models) and [Use image models](models.md#use-image-models).
+
+### ctx.execution
+
+`tool_call`, `execute(params, ctx)`, and `tool_result` share one `ctx.execution` object per invocation. Use it as a `WeakMap` key instead of `toolCallId`, which can repeat. Other contexts, including `tool_execution_*` handlers, omit it. Pi does not include the object in event payloads, JSON output, session history, or model input or output.
+
+- `tool_call` sees a read-only `ToolExecution` in `preparing`. To change arguments, mutate `event.input` in place.
+- Only `execute()` can send progress with `ctx.execution.update(partial)`, while the phase is `running`. Check `ctx.execution.hasUpdateListener` before building expensive updates.
+- `tool_result` sees a read-only `ToolExecution` in `finalizing`. `durationMs` measures only `execute()`. The result can still change before the call ends.
+
+Use `ctx.execution.signal` (`AbortSignal | undefined`) for this call. `ctx.signal` is the session's agent signal and may differ for nested calls. `phase: "aborted"` means cancellation before dispatch. Once `running`, the actual outcome determines `completed` or `failed`: `signal.aborted` means cancellation was requested, not that the work stopped.
 
 ### ctx.signal
 
@@ -1608,9 +1618,9 @@ pi.registerTool({
     text: Type.Optional(Type.String()),
   }),
 
-  async execute(toolCallId, params, signal, onUpdate, ctx) {
+  async execute(params, ctx) {
     // Stream progress; partial results also need details
-    onUpdate?.({ content: [{ type: "text", text: "Working..." }], details: { result: "pending" } });
+    ctx.execution.update({ content: [{ type: "text", text: "Working..." }], details: { result: "pending" } });
 
     return {
       content: [{ type: "text", text: "Done" }],
@@ -2179,7 +2189,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "my_tool",
     // ...
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
+    async execute(params, ctx) {
       items.push("new item");
       return {
         content: [{ type: "text", text: "Added" }],
@@ -2197,6 +2207,8 @@ Rebuild from `getBranch()`, not from every entry: abandoned branches represent a
 ## Custom Tools
 
 Register tools the LLM can call via `pi.registerTool()`. Tools appear in the system prompt and can have custom rendering.
+
+**Breaking change:** `ToolDefinition.execute(params, ctx: ExtensionToolContext<TDetails>)` replaces the positional arguments. Read `toolCallId` and `signal` from [`ctx.execution`](#ctxexecution) and replace `onUpdate?.(partial)` with `ctx.execution.update(partial)`. Session APIs such as `ctx.cwd` and tool APIs such as `ctx.executeTool()` remain on `ctx`.
 
 Use `promptSnippet` for a short one-line entry in the `<tools>` section of the default system prompt. If omitted, custom tools are left out of that section.
 
@@ -2219,7 +2231,7 @@ import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
-async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+async execute(params, ctx) {
   const absolutePath = resolve(ctx.cwd, params.path);
 
   return withFileMutationQueue(absolutePath, async () => {
@@ -2265,14 +2277,15 @@ pi.registerTool({
     return args as Static<typeof myToolSchema>;
   },
 
-  async execute(toolCallId, params, signal, onUpdate, ctx) {
+  async execute(params, ctx) {
+    const { signal } = ctx.execution;
     // Check for cancellation
     if (signal?.aborted) {
       return { content: [{ type: "text", text: "Cancelled" }], details: {} };
     }
 
     // Stream progress updates; partial results also need details
-    onUpdate?.({
+    ctx.execution.update({
       content: [{ type: "text", text: "Working..." }],
       details: {},
     });
@@ -2297,7 +2310,7 @@ pi.registerTool({
 });
 ```
 
-**Result fields:** Every result, including partial results passed to `onUpdate`, needs model-facing `content` and a `details` value. Use `details: undefined` when there is nothing to store; the type of `details` must match across all results of the tool.
+**Result fields:** Every result, including partial results passed to `ctx.execution.update()`, needs model-facing `content` and a `details` value. Use `details: undefined` when there is nothing to store; the type of `details` must match across all results of the tool.
 
 **Usage accounting:** If a tool makes nested LLM calls, return their combined `Usage` as `usage`. Pi persists it on the tool result and includes it in footer, `/session`, and RPC session totals. `tool_result` handlers can inspect or replace this value.
 
@@ -2307,7 +2320,7 @@ pi.registerTool({
 
 ```typescript
 // Correct: throw to signal an error
-async execute(toolCallId, params) {
+async execute(params, ctx) {
   if (!isValid(params.input)) {
     throw new Error(`Invalid input: ${params.input}`);
   }
@@ -2362,7 +2375,7 @@ pi.registerTool({
     const { oldText, newText, ...rest } = input;
     return { ...rest, edits: [...(input.edits ?? []), { oldText, newText }] } as EditInput;
   },
-  async execute(toolCallId, params, signal, onUpdate, ctx) {
+  async execute(params, ctx) {
     // params now matches the current schema
     return {
       content: [{ type: "text", text: `Applying ${params.edits.length} edit block(s)` }],
@@ -2407,7 +2420,9 @@ Built-in tool implementations:
 
 ### Remote Execution
 
-Built-in tools support pluggable operations for delegating to remote systems (SSH, containers, etc.):
+To delegate within the same invocation, pass `ctx` directly to `tool.execute(params, ctx)`. This does not repeat validation or hooks. Do not copy the context with `{ ...ctx }` or JSON: both omit the non-enumerable `execution`, `tools`, and `executeTool` properties and read enumerable getters immediately.
+
+For a built-in definition, you can pass just the fields it needs, for example `createReadToolDefinition(ctx.cwd).execute(params, { execution: ctx.execution, cwd: customCwd })`. The standalone SDK tool `createReadTool(customCwd)` takes an `AgentToolContext` with only `execution`. Forward just `{ execution: ctx.execution }` to use its configured directory instead of the session's `ctx.cwd`, as in this SSH example:
 
 ```typescript
 import { createReadTool, type ReadOperations } from "@earendil-works/pi-coding-agent";
@@ -2417,16 +2432,16 @@ const localRead = createReadTool(cwd);
 // Register, checking the remote configuration at execution time
 pi.registerTool({
   ...localRead,
-  async execute(id, params, signal, onUpdate, _ctx) {
+  async execute(params, ctx) {
     const ssh = getSshConfig();
     if (ssh) {
       const operations: ReadOperations = {
         readFile: (path) => sshReadBuffer(ssh, path), // must resolve to a Buffer
         access: (path) => sshExec(ssh, `test -r ${path}`).then(() => {}),
       };
-      return createReadTool(cwd, { operations }).execute(id, params, signal, onUpdate);
+      return createReadTool(ssh.cwd, { operations }).execute(params, { execution: ctx.execution });
     }
-    return localRead.execute(id, params, signal, onUpdate);
+    return localRead.execute(params, ctx);
   },
 });
 ```
@@ -2484,7 +2499,7 @@ import {
   DEFAULT_MAX_LINES, // 2000
 } from "@earendil-works/pi-coding-agent";
 
-async execute(toolCallId, params, signal, onUpdate, ctx) {
+async execute(params, ctx) {
   const output = await runCommand();
 
   // Apply truncation
@@ -2694,7 +2709,7 @@ export default function (pi: ExtensionAPI) {
     defaultActive: false,
     description: "Look up the current weather for a city",
     parameters: Type.Object({ city: Type.String() }),
-    async execute(_toolCallId, params) {
+    async execute(params, ctx) {
       return {
         content: [{ type: "text", text: `Weather for ${params.city}: sunny` }],
         details: {},
@@ -2708,7 +2723,7 @@ export default function (pi: ExtensionAPI) {
     defaultActive: false,
     description: "Search project issues by keyword",
     parameters: Type.Object({ query: Type.String() }),
-    async execute(_toolCallId, params) {
+    async execute(params, ctx) {
       return {
         content: [{ type: "text", text: `No open issues matching ${params.query}` }],
         details: {},
@@ -2728,7 +2743,7 @@ export default function (pi: ExtensionAPI) {
       query: Type.String({ description: "Capability or task to search for" }),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
     }),
-    async execute(_toolCallId, params) {
+    async execute(params, ctx) {
       const terms = params.query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
       const matches = pi.getAllTools()
         .filter((tool) => SEARCHABLE_TOOL_NAMES.has(tool.name))
@@ -2808,9 +2823,13 @@ A tool that reaches other tools declares which ones a call may reach with `reach
 
 A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate })`. `ctx.tools` lists the tools it can call. The call never rejects for tool failures: unknown tools, validation errors, blocked calls, and thrown errors come back as results with `isError: true`.
 
+A failure in your `onUpdate` listener is not a tool failure. If it throws or returns a rejected promise, Pi waits for the tool and its updates, records the child's actual outcome and usage, then rejects `ctx.executeTool()` with the listener error.
+
+Each `ctx.executeTool()` call gets a new execution with the same `rootToolCallId` as its caller. Its `parentToolCallId` and `parentToken` match the caller's `toolCallId` and `token`. The signal defaults to the caller's unless you pass another one.
+
 Nested calls go through argument validation and the `tool_call` and `tool_result` handlers like model-issued calls, and emit `tool_execution_start`, `tool_execution_update`, and `tool_execution_end`. All of these events carry `parentToolCallId`, and their `toolCallId` is assigned by Pi as `<parent id>/<n>`. These IDs do not appear as tool calls or tool results in the transcript.
 
-Nested calls do not add transcript entries: their results only reach the calling tool, which reports them itself, for example through `onUpdate` and `details`. The session keeps a bounded record of them (name, arguments, status, duration, error; never results) as `nestedCalls` on the calling tool's result message. It is used for compaction file lists and shown in HTML exports. Arguments over 8 KiB per call or 32 KiB per tool result are omitted, at most 256 calls are kept, and `complete: false` marks a record that lost anything.
+Nested calls do not add transcript entries: their results only reach the calling tool, which reports them itself, for example through `ctx.execution.update()` and `details`. The session keeps a bounded record of them (name, arguments, status, duration, error; never results) as `nestedCalls` on the calling tool's result message. It is used for compaction file lists and shown in HTML exports. Arguments over 8 KiB per call or 32 KiB per tool result are omitted, at most 256 calls are kept, and `complete: false` marks a record that lost anything.
 
 The `usage` of nested results, at every depth, is added to the calling tool's result `usage`, so a tool reports only its own usage, not that of the tools it called.
 

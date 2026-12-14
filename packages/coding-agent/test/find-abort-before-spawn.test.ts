@@ -1,5 +1,6 @@
 import type * as childProcess from "node:child_process";
 import { tmpdir } from "node:os";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -37,8 +38,7 @@ describe("find abort before fd starts", () => {
 
 	it("does not start fd after an abort during the .git lookup", async () => {
 		const def = createFindToolDefinition(tmpdir());
-		const ctx = {} as Parameters<typeof def.execute>[4];
-		await expect(def.execute("call-1", { pattern: "*.ts" }, mocks.controller.signal, undefined, ctx)).rejects.toThrow(
+		await expect(executeToolDirect(def, { pattern: "*.ts" }, { signal: mocks.controller.signal })).rejects.toThrow(
 			"Operation aborted",
 		);
 		// Let the rest of execute() run after the rejection.

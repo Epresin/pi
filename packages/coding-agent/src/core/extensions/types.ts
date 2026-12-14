@@ -12,9 +12,11 @@ import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolCallOutcome,
+	AgentToolContext,
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ThinkingLevel,
+	ToolExecution,
 	ToolExecutionMode,
 } from "@earendil-works/pi-agent-core";
 import type {
@@ -106,7 +108,7 @@ import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../v
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
 export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
-export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
+export type { AgentToolResult, AgentToolUpdateCallback, ToolExecution, ToolExecutionMode };
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.ts";
 
 // ============================================================================
@@ -377,6 +379,11 @@ export interface ExtensionContext {
 	isProjectTrusted(): boolean;
 	/** The current abort signal, or undefined when the agent is not streaming. */
 	signal: AbortSignal | undefined;
+	/**
+	 * The current tool execution, shared by `tool_call`, the tool's `execute()`, and `tool_result`.
+	 * Absent in other contexts. Its token identifies this call in memory only; do not persist it.
+	 */
+	readonly execution?: ToolExecution;
 	/** Abort the current agent operation */
 	abort(): void;
 	/** Whether there are queued messages waiting */
@@ -404,10 +411,11 @@ export interface ExecuteToolOptions {
  * for running other tools through the same validation, hooks, and permission checks as
  * model-issued calls.
  *
- * A tool wrapped with `wrapToolDefinition()` without a context factory, such as a built-in tool
- * created with `createBashTool()` and run in a plain `Agent` or called directly, gets no context.
+ * A standalone built-in receives just the core execution context, not the session services.
  */
-export interface ExtensionToolContext extends ExtensionContext {
+export interface ExtensionToolContext<TDetails = unknown> extends ExtensionContext {
+	/** The same execution seen by the hooks, with progress reporting scoped to the tool body. */
+	readonly execution: AgentToolContext<TDetails>["execution"];
 	/** Tools {@link executeTool} can call. */
 	readonly tools: readonly AgentTool[];
 	/**
@@ -603,7 +611,12 @@ export interface ToolLoadoutChanges {
 /**
  * Tool definition for registerTool().
  */
-export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = unknown, TState = any> {
+export interface ToolDefinition<
+	TParams extends TSchema = TSchema,
+	TDetails = unknown,
+	TState = any,
+	TContext extends AgentToolContext<TDetails> = ExtensionToolContext<TDetails>,
+> {
 	/** Tool name (used in LLM tool calls) */
 	name: string;
 	/** Human-readable label for UI */
@@ -674,13 +687,7 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	executionMode?: ToolExecutionMode;
 
 	/** Execute the tool. */
-	execute(
-		toolCallId: string,
-		params: Static<TParams>,
-		signal: AbortSignal | undefined,
-		onUpdate: AgentToolUpdateCallback<TDetails> | undefined,
-		ctx: ExtensionToolContext,
-	): Promise<AgentToolResult<TDetails>>;
+	execute(params: Static<TParams>, ctx: TContext): Promise<AgentToolResult<TDetails>>;
 
 	/** Custom rendering for tool call display */
 	renderCall?: (args: Static<TParams>, theme: Theme, context: ToolRenderContext<TState, Static<TParams>>) => Component;
@@ -2250,7 +2257,7 @@ export interface ExtensionContextActions {
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
-		callerId: string,
+		parent: ToolExecution,
 		name: string,
 		args: unknown,
 		options: ExecuteToolOptions,

@@ -26,8 +26,9 @@ import {
 } from "@earendil-works/pi-codemode";
 import { DISCOVERY_GLOBALS, type DiscoveryCatalog, discover } from "@earendil-works/pi-codemode/discovery";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
-import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
+import type { ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
+import type { BuiltinToolContext } from "../../core/tools/tool-definition-wrapper.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -523,14 +524,12 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
  * tools, `store()` starts empty, and writes are dropped.
  */
 export async function executeCodemode(
-	toolCallId: string,
 	input: CodemodeToolInput,
-	signal: AbortSignal | undefined,
-	onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined,
-	ctx: ExtensionToolContext | undefined,
+	ctx: BuiltinToolContext<CodemodeToolDetails | undefined>,
 	options: CodemodeToolOptions = {},
 ): Promise<AgentToolResult<CodemodeToolDetails>> {
 	const startedAt = performance.now();
+	const { toolCallId, signal, update, hasUpdateListener } = ctx.execution;
 	const { code, options: sourceOptions } = parseCodemodeSource(input.code);
 	const calls: CodemodeNestedCall[] = [];
 	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
@@ -545,11 +544,13 @@ export async function executeCodemode(
 	};
 
 	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })) });
-	const publish = () => onUpdate?.({ content: [], details: snapshot() });
+	const publish = () => {
+		if (hasUpdateListener) update({ content: [], details: snapshot() });
+	};
 	// Show the script as running before its first nested call, so the row's timer starts.
 	publish();
 
-	const callable = ctx ? getCodemodeCallableTools(ctx.tools) : [];
+	const callable = getCodemodeCallableTools(ctx.tools ?? []);
 	// ALL_TOOLS entries carry the declaration.
 	const guidelines = options.getToolGuidelines?.();
 	const samples = new Map(
@@ -568,8 +569,7 @@ export async function executeCodemode(
 			calls.push(record);
 			publish();
 			const callStartedAt = performance.now();
-			// Only tools from ctx.tools are callable, so ctx is set here.
-			if (!ctx) throw new Error("Tool calls need a session");
+			if (!ctx.executeTool) throw new Error("Tool calls need a session");
 			const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
 			record.id = outcome.toolCall.id;
 			record.durationMs = performance.now() - callStartedAt;
@@ -618,11 +618,11 @@ export async function executeCodemode(
 			tools: sandboxTools,
 			globals: [
 				...createDiscoveryGlobals(callable, options),
-				...(options.models && ctx
+				...(options.models && ctx.modelRegistry
 					? createModelGlobals(
 							ctx.modelRegistry,
 							toolCallId,
-							ctx.sessionManager.getSessionId(),
+							ctx.sessionManager?.getSessionId(),
 							calls,
 							publish,
 							addModelUsage,
@@ -641,7 +641,7 @@ export async function executeCodemode(
 				return releaseCodemodeWorker;
 			},
 		});
-		const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
+		const store = ctx.sessionManager ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
 		result = await sandbox.execute(code, { signal, store });
 	} finally {
 		await sandbox?.close();

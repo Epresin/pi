@@ -1,7 +1,10 @@
+import { executeToolDirect, runToolCall } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionToolRegistry } from "../../src/core/tool-registry.ts";
-import { createHarness, type Harness } from "./harness.ts";
+import { createBashTool } from "../../src/core/tools/bash.ts";
+import { createHarness, getToolResult, type Harness } from "./harness.ts";
 
 const read = {
 	name: "read",
@@ -44,7 +47,7 @@ describe("session tool registry", () => {
 		});
 		const { declared } = registry.prepareLoadout(["read"], [], runner);
 		expect(registry.getCallableTools(declared)[0]).toBe(declared[0]);
-		expect((await declared[0].execute("read-call", {})).details).toBe("sdk");
+		expect((await executeToolDirect(declared[0], {})).details).toBe("sdk");
 		registry.refresh(runner, base, [], "dynamic");
 		expect(registry.getDefinition("read")?.description).toBe("Extension read");
 		expect(registry.getPromptOptions(["read"]).toolSnippets).not.toHaveProperty("read");
@@ -66,5 +69,40 @@ describe("session tool registry", () => {
 		await harness.session.bindExtensions({});
 		expect(harness.session.getActiveToolNames()).toEqual(["bash", "read"]);
 		expect(harness.session.getCallableToolNames()).toEqual(["read", "bash"]);
+	});
+
+	it("keeps bare SDK calls sessionless and passes a real session to a re-registered built-in", async () => {
+		const sessionIds: (string | undefined)[] = [];
+		const bash = createBashTool(process.cwd(), {
+			operations: {
+				exec: async (_command, _cwd, { env }) => {
+					sessionIds.push(env?.PI_SESSION_ID);
+					return { exitCode: 0 };
+				},
+			},
+		});
+		const call = fauxToolCall("bash", { command: "example" });
+		const plain = await runToolCall(call, {
+			tools: [bash],
+			assistantMessage: fauxAssistantMessage(call),
+			context: { messages: [] },
+		});
+		expect(plain.isError).toBe(false);
+		await executeToolDirect(bash, { command: "example" });
+		harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({ ...bash, name: "shell" });
+				},
+			],
+		});
+		await harness.session.bindExtensions({});
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("shell", call.arguments), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("go");
+		expect(getToolResult(harness, "shell").isError).toBe(false);
+		expect(sessionIds).toEqual([undefined, undefined, harness.session.sessionId]);
 	});
 });

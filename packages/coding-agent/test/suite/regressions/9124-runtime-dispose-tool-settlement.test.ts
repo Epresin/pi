@@ -48,7 +48,7 @@ describe("regression #9124: runtime disposal during tool execution", () => {
 			label: "Wait",
 			description: "Wait until aborted",
 			parameters: Type.Object({}),
-			execute: (_toolCallId, _params, signal) =>
+			execute: (_params, { execution: { signal } }) =>
 				new Promise<AgentToolResult<unknown>>((_resolve, reject) => {
 					markToolStarted();
 					signal?.addEventListener("abort", () => setTimeout(() => reject(new Error("Operation aborted")), 10), {

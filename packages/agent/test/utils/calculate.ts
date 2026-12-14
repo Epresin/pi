@@ -29,7 +29,7 @@ export const calculateTool: AgentTool<typeof calculateSchema, undefined> = {
 	name: "calculate",
 	description: "Evaluate mathematical expressions",
 	parameters: calculateSchema,
-	execute: async (_toolCallId: string, args: CalculateParams) => {
+	execute: async (args: CalculateParams) => {
 		return calculate(args.expression);
 	},
 };
@@ -37,6 +37,6 @@ export const calculateTool: AgentTool<typeof calculateSchema, undefined> = {
 export function createCalculateToolWithUsage(usage: Usage): AgentTool<typeof calculateSchema, undefined> {
 	return {
 		...calculateTool,
-		execute: async (_toolCallId: string, args: CalculateParams) => ({ ...calculate(args.expression), usage }),
+		execute: async (args: CalculateParams) => ({ ...calculate(args.expression), usage }),
 	};
 }

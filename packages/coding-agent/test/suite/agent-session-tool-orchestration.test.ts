@@ -17,7 +17,7 @@ function orchestratorExtension(pi: ExtensionAPI): void {
 		label: "echo",
 		description: "Echo text.",
 		parameters: Type.Object({ text: Type.String() }),
-		execute: async (_id, { text }) => ({ content: [{ type: "text", text: `echo: ${text}` }], details: {} }),
+		execute: async ({ text }) => ({ content: [{ type: "text", text: `echo: ${text}` }], details: {} }),
 	});
 	pi.registerTool({
 		name: "helper",
@@ -40,7 +40,7 @@ function orchestratorExtension(pi: ExtensionAPI): void {
 			},
 			hiddenDeclarations: ["echo"],
 		}),
-		execute: async (_id, _params, _signal, _onUpdate, ctx) => {
+		execute: async (_params, ctx) => {
 			const helper = await ctx.executeTool("helper", {});
 			const echo = await ctx.executeTool("echo", { text: "hi" });
 			const self = await ctx.executeTool("run_tools", {});

@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { resetCapabilitiesCache, setCapabilities, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
@@ -173,13 +174,7 @@ describe("ToolExecutionComponent parity", () => {
 			},
 		};
 		const tool = createBashToolDefinition(process.cwd(), { operations, exposeSessionEnvironment: false });
-		const promise = tool.execute(
-			"tool-bash-1",
-			{ command: "sleep 10" },
-			undefined,
-			(update) => updates.push(update as { content: Array<{ type: string; text?: string }>; details?: unknown }),
-			{} as never,
-		);
+		const promise = executeToolDirect(tool, { command: "sleep 10" }, { onUpdate: (update) => updates.push(update) });
 		expect(updates).toEqual([{ content: [], details: undefined }]);
 		await promise;
 	});
@@ -194,13 +189,7 @@ describe("ToolExecutionComponent parity", () => {
 			},
 		};
 		const tool = createBashToolDefinition(process.cwd(), { operations, exposeSessionEnvironment: false });
-		const result = await tool.execute(
-			"tool-bash-1b",
-			{ command: "generate output" },
-			undefined,
-			undefined,
-			{} as never,
-		);
+		const result = await executeToolDirect(tool, { command: "generate output" }, { toolCallId: "tool-bash-1b" });
 		const component = new ToolExecutionComponent(
 			"bash",
 			"tool-bash-1b",

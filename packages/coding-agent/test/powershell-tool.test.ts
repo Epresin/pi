@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { win32 } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLocalPowerShellOperations, createPowerShellTool } from "../src/core/tools/powershell.ts";
 import type * as Shell from "../src/utils/shell.ts";
@@ -50,7 +51,7 @@ describe("powershell tool", () => {
 		expect(config.args).toEqual(POWERSHELL_ARGS);
 
 		const tool = createPowerShellTool(process.cwd());
-		const result = await tool.execute("powershell-test", {
+		const result = await executeToolDirect(tool, {
 			command: "Write-Output 'héllo €'; Get-ExecutionPolicy -Scope Process",
 		});
 		const output = getTextOutput(result);

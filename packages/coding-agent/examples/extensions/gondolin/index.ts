@@ -439,75 +439,75 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...localRead,
-		async execute(id, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
 			const tool = createReadTool(GUEST_WORKSPACE, {
 				operations: createGondolinReadOps(activeVm, localCwd),
 			});
-			return tool.execute(id, params, signal, onUpdate);
+			return tool.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localWrite,
-		async execute(id, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
 			const tool = createWriteTool(GUEST_WORKSPACE, {
 				operations: createGondolinWriteOps(activeVm, localCwd),
 			});
-			return tool.execute(id, params, signal, onUpdate);
+			return tool.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localEdit,
-		async execute(id, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
 			const tool = createEditTool(GUEST_WORKSPACE, {
 				operations: createGondolinEditOps(activeVm, localCwd),
 			});
-			return tool.execute(id, params, signal, onUpdate);
+			return tool.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localBash,
-		async execute(id, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
 			const tool = createBashTool(GUEST_WORKSPACE, {
 				operations: createGondolinBashOps(activeVm, localCwd, shellPath),
 			});
-			return tool.execute(id, params, signal, onUpdate);
+			return tool.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localLs,
-		async execute(id, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
 			const tool = createLsTool(GUEST_WORKSPACE, {
 				operations: createGondolinLsOps(activeVm, localCwd),
 			});
-			return tool.execute(id, params, signal, onUpdate);
+			return tool.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localFind,
-		async execute(id, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
 			const tool = createFindTool(GUEST_WORKSPACE, {
 				operations: createGondolinFindOps(activeVm, localCwd),
 			});
-			return tool.execute(id, params, signal, onUpdate);
+			return tool.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localGrep,
-		async execute(_id, params, signal, _onUpdate, ctx) {
+		async execute(params, ctx) {
 			const activeVm = await ensureVm(ctx);
-			return executeGondolinGrep(activeVm, localCwd, params, signal);
+			return executeGondolinGrep(activeVm, localCwd, params, ctx.execution.signal);
 		},
 	});
 

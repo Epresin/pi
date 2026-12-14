@@ -1,6 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { type AgentTool, executeToolDirect } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantImages,
 	type ClassifierModel,
@@ -41,7 +41,7 @@ const echoTool: TypeBoxAgentTool<typeof echoSchema> = {
 	label: "Echo",
 	description: "Echo text back.\n\nSecond paragraph.",
 	parameters: echoSchema,
-	execute: async (_id, params) => ({
+	execute: async (params) => ({
 		content: [{ type: "text", text: `echo: ${params.text}` }],
 		details: {},
 	}),
@@ -781,7 +781,7 @@ describe("codemode options and store", () => {
 
 	it("runs without a session, starting from an empty store", async () => {
 		const tool = createCodemodeTool();
-		const result = await tool.execute("direct", { code: increment });
+		const result = await executeToolDirect(tool, { code: increment });
 		expect(result.content[1]).toEqual({ type: "text", text: "1" });
 	});
 

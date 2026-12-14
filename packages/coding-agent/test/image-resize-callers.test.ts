@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,6 +14,7 @@ import { processFileArguments } from "../src/cli/file-processor.ts";
 import type { ExtensionToolContext } from "../src/core/extensions/types.ts";
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
 import { resizeImage } from "../src/utils/image-resize.ts";
+import { executeWithContext } from "./tool-context.ts";
 
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -36,7 +38,7 @@ describe("image resize callers", () => {
 		writeFileSync(imagePath, Buffer.from(TINY_PNG_BASE64, "base64"));
 
 		const tool = createReadTool(testDir);
-		const result = await tool.execute("test-read-image", { path: imagePath });
+		const result = await executeToolDirect(tool, { path: imagePath });
 
 		expect(result.content).toHaveLength(1);
 		expect(result.content[0].type).toBe("text");
@@ -72,13 +74,7 @@ describe("image resize callers", () => {
 		};
 		const ctx = { cwd: testDir, model } as unknown as ExtensionToolContext;
 
-		await createReadToolDefinition(testDir).execute(
-			"test-read-model-profile",
-			{ path: imagePath },
-			undefined,
-			undefined,
-			ctx,
-		);
+		await executeWithContext(createReadToolDefinition(testDir), { path: imagePath }, ctx);
 
 		expect(resizeImage).toHaveBeenCalledWith(expect.any(Uint8Array), "image/png", resize);
 	});

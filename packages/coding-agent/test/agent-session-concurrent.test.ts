@@ -340,7 +340,7 @@ describe("AgentSession concurrent prompt guard", () => {
 			description: "Dummy tool",
 			label: "dummy",
 			parameters: Type.Object({ q: Type.String() }),
-			execute: async (_toolCallId: string, params: unknown) => {
+			execute: async (params: unknown) => {
 				const q =
 					typeof params === "object" && params !== null && "q" in params
 						? String((params as { q: unknown }).q)
@@ -487,7 +487,7 @@ describe("AgentSession concurrent prompt guard", () => {
 			description: "Dummy tool",
 			label: "dummy",
 			parameters: Type.Object({ q: Type.String() }),
-			execute: async (_toolCallId: string, params: unknown) => {
+			execute: async (params: unknown) => {
 				const q =
 					typeof params === "object" && params !== null && "q" in params
 						? String((params as { q: unknown }).q)

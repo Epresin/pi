@@ -1,3 +1,4 @@
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { describe, expect, it } from "vitest";
 import { type BashOperations, createBashTool } from "../../../src/core/tools/bash.ts";
 
@@ -21,7 +22,7 @@ describe("regression #5208: late bash output callbacks", () => {
 		};
 		const bash = createBashTool(process.cwd(), { operations });
 
-		const result = await bash.execute("test-call-late-output", { command: "late-output" });
+		const result = await executeToolDirect(bash, { command: "late-output" });
 		await new Promise((resolve) => setTimeout(resolve, 20));
 
 		expect(getTextOutput(result).trim()).toBe("before");

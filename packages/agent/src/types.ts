@@ -46,6 +46,49 @@ export type StreamFn = (
  */
 export type ToolExecutionMode = "sequential" | "parallel";
 
+/** Lifecycle of one invocation, not the lifetime of work it may start. */
+export type ToolExecutionPhase =
+	| "preparing"
+	| "prepared"
+	| "running"
+	| "finalizing"
+	| "completed"
+	| "failed"
+	| "aborted";
+
+/**
+ * Runtime-only view shared by the hooks and body of a tool call. Use the object as a WeakMap
+ * key, not the provider's call id: ids can repeat. It never becomes part of the transcript.
+ */
+export interface ToolExecution {
+	readonly token: symbol;
+	readonly toolCallId: string;
+	readonly toolName: string;
+	readonly rootToolCallId: string;
+	readonly parentToolCallId?: string;
+	/** Correlates with the caller without retaining its arguments or execution context. */
+	readonly parentToken?: symbol;
+	/** Effective signal for this invocation. The caller owns cancellation. */
+	readonly signal: AbortSignal | undefined;
+	/** Arguments given to the body, including any changes made by beforeToolCall. */
+	readonly args: unknown;
+	readonly phase: ToolExecutionPhase;
+	/** Wall clock start of preparation, in milliseconds since the Unix epoch. */
+	readonly startedAt: number;
+	/** Time spent in the tool body only, available during and after finalization. */
+	readonly durationMs?: number;
+}
+
+/** Context supplied to a tool body. Hosts can add capabilities without changing execute's signature. */
+export interface AgentToolContext<TDetails = unknown> {
+	readonly execution: ToolExecution & {
+		/** Skip expensive progress snapshots when no caller is listening. */
+		readonly hasUpdateListener: boolean;
+		/** Send partial output. Updates after the body settles are ignored. */
+		readonly update: AgentToolUpdateCallback<TDetails>;
+	};
+}
+
 /**
  * Controls how many queued user messages are injected when the agent loop reaches a queue drain point.
  *
@@ -105,6 +148,8 @@ export interface AfterToolCallResult {
 
 /** Context passed to `beforeToolCall`. */
 export interface BeforeToolCallContext {
+	/** This call's live execution, also passed to the tool and afterToolCall. */
+	readonly execution: ToolExecution;
 	/** The assistant message that requested the tool call. */
 	assistantMessage: AssistantMessage;
 	/** The raw tool call block from `assistantMessage.content`. */
@@ -116,19 +161,11 @@ export interface BeforeToolCallContext {
 }
 
 /** Context passed to `afterToolCall`. */
-export interface AfterToolCallContext {
-	/** The assistant message that requested the tool call. */
-	assistantMessage: AssistantMessage;
-	/** The raw tool call block from `assistantMessage.content`. */
-	toolCall: AgentToolCall;
-	/** Validated tool arguments for the target tool schema. */
-	args: unknown;
+export interface AfterToolCallContext extends BeforeToolCallContext {
 	/** The executed tool result before any `afterToolCall` overrides are applied. */
 	result: AgentToolResult<any>;
 	/** Whether the executed tool result is currently treated as an error. */
 	isError: boolean;
-	/** Current agent context at the time the tool call is finalized. */
-	context: AgentContext;
 }
 
 /** Context passed to completed-turn callbacks. */
@@ -339,6 +376,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	 * The hook receives the agent abort signal and is responsible for honoring it.
 	 */
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+
+	/**
+	 * Attach host metadata to a prepared model call's result just before message_start, in source
+	 * order. Execution identity is local to the invocation; it must not be stored in the message.
+	 * Not called for preflight refusals or runToolCall(), which produces no transcript message.
+	 */
+	prepareToolResultMessage?: (execution: ToolExecution, message: ToolResultMessage) => void | Promise<void>;
 }
 
 /**
@@ -490,13 +534,12 @@ export interface AgentTool<TParameters extends object = object, TDetails = any> 
 	outputSchema?: object;
 	/**
 	 * Execute the tool call. Throw on failure, or return a result with `isError: true`; do not only
-	 * describe the failure in `content`.
+	 * describe the failure in `content`. Use runToolCall for validation and hooks, or executeToolDirect
+	 * for trusted, already prepared parameters outside an agent loop.
 	 */
 	execute: (
-		toolCallId: string,
 		params: AgentToolParams<TParameters>,
-		signal?: AbortSignal,
-		onUpdate?: AgentToolUpdateCallback<TDetails>,
+		ctx: AgentToolContext<TDetails>,
 	) => Promise<AgentToolResult<TDetails>>;
 	/** Recovery policy for an effect whose durable intent exists but whose outcome is unknown. */
 	replay?: "never" | "safe";

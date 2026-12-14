@@ -2,7 +2,7 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 
-import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentMessage, AgentTool, ToolExecution } from "@earendil-works/pi-agent-core";
 import {
 	getCurrentSystemMessage,
 	type ImageContent,
@@ -894,11 +894,11 @@ export class ExtensionRunner {
 	 * Create an ExtensionContext for use in event handlers and tool execution.
 	 * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
 	 */
-	createContext(): ExtensionContext {
+	createContext(execution?: ToolExecution): ExtensionContext {
 		const runner = this;
 		const getModel = this.getModel;
 		const getScopedModels = this.getScopedModels;
-		return {
+		const context: ExtensionContext = {
 			get ui() {
 				runner.assertActive();
 				return runner.uiContext;
@@ -972,16 +972,23 @@ export class ExtensionRunner {
 				return runner.getSystemPromptFn();
 			},
 		};
+		if (execution) {
+			// Keep the live execution out of object spreads and serialized contexts.
+			Object.defineProperty(context, "execution", {
+				get() {
+					runner.assertActive();
+					return execution;
+				},
+			});
+		}
+		return context;
 	}
 
-	/**
-	 * Create the context for executing the tool call `toolCallId`: the extension context plus
-	 * `tools` and `executeTool()`. `signal` is the default signal of nested calls.
-	 */
-	createToolContext(toolCallId: string, signal: AbortSignal | undefined): ExtensionToolContext {
+	/** Add session services to one invocation without changing its identity or signal. */
+	createToolContext<TDetails>(execution: ExtensionToolContext<TDetails>["execution"]): ExtensionToolContext<TDetails> {
 		const runner = this;
 		// createContext() returns a fresh object, so adding properties does not affect other contexts.
-		return Object.defineProperties(this.createContext() as ExtensionToolContext, {
+		return Object.defineProperties(this.createContext(execution) as ExtensionToolContext<TDetails>, {
 			tools: {
 				get() {
 					runner.assertActive();
@@ -993,7 +1000,7 @@ export class ExtensionRunner {
 					runner.assertActive();
 					if (!runner.executeToolFn) {
 						return {
-							toolCall: { type: "toolCall", id: `${toolCallId}/0`, name, arguments: {} },
+							toolCall: { type: "toolCall", id: `${execution.toolCallId}/0`, name, arguments: {} },
 							result: {
 								content: [{ type: "text", text: "Nested tool calls are not available in this context" }],
 								details: {},
@@ -1001,7 +1008,7 @@ export class ExtensionRunner {
 							isError: true,
 						};
 					}
-					return runner.executeToolFn(toolCallId, name, args, { ...options, signal: options.signal ?? signal });
+					return runner.executeToolFn(execution, name, args, options);
 				},
 			},
 		});
@@ -1200,8 +1207,8 @@ export class ExtensionRunner {
 		return modified ? currentMessage : undefined;
 	}
 
-	async emitToolResult(event: ToolResultEvent): Promise<ToolResultEventResult | undefined> {
-		const ctx = this.createContext();
+	async emitToolResult(event: ToolResultEvent, execution?: ToolExecution): Promise<ToolResultEventResult | undefined> {
+		const ctx = this.createContext(execution);
 		const currentEvent: ToolResultEvent = { ...event };
 		let modified = false;
 
@@ -1259,8 +1266,8 @@ export class ExtensionRunner {
 		};
 	}
 
-	async emitToolCall(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
-		const ctx = this.createContext();
+	async emitToolCall(event: ToolCallEvent, execution?: ToolExecution): Promise<ToolCallEventResult | undefined> {
+		const ctx = this.createContext(execution);
 		let result: ToolCallEventResult | undefined;
 
 		for (const { handlers } of snapshotEventHandlers(this.extensions, "tool_call")) {

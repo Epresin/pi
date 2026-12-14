@@ -127,57 +127,57 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...localRead,
-		async execute(id, params, signal, onUpdate, _ctx) {
+		async execute(params, ctx) {
 			const ssh = getSsh();
 			if (ssh) {
 				const tool = createReadTool(localCwd, {
 					operations: createRemoteReadOps(ssh.remote, ssh.remoteCwd, localCwd),
 				});
-				return tool.execute(id, params, signal, onUpdate);
+				return tool.execute(params, { execution: ctx.execution });
 			}
-			return localRead.execute(id, params, signal, onUpdate);
+			return localRead.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localWrite,
-		async execute(id, params, signal, onUpdate, _ctx) {
+		async execute(params, ctx) {
 			const ssh = getSsh();
 			if (ssh) {
 				const tool = createWriteTool(localCwd, {
 					operations: createRemoteWriteOps(ssh.remote, ssh.remoteCwd, localCwd),
 				});
-				return tool.execute(id, params, signal, onUpdate);
+				return tool.execute(params, { execution: ctx.execution });
 			}
-			return localWrite.execute(id, params, signal, onUpdate);
+			return localWrite.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localEdit,
-		async execute(id, params, signal, onUpdate, _ctx) {
+		async execute(params, ctx) {
 			const ssh = getSsh();
 			if (ssh) {
 				const tool = createEditTool(localCwd, {
 					operations: createRemoteEditOps(ssh.remote, ssh.remoteCwd, localCwd),
 				});
-				return tool.execute(id, params, signal, onUpdate);
+				return tool.execute(params, { execution: ctx.execution });
 			}
-			return localEdit.execute(id, params, signal, onUpdate);
+			return localEdit.execute(params, { execution: ctx.execution });
 		},
 	});
 
 	pi.registerTool({
 		...localBash,
-		async execute(id, params, signal, onUpdate, _ctx) {
+		async execute(params, ctx) {
 			const ssh = getSsh();
 			if (ssh) {
 				const tool = createBashTool(localCwd, {
 					operations: createRemoteBashOps(ssh.remote, ssh.remoteCwd, localCwd),
 				});
-				return tool.execute(id, params, signal, onUpdate);
+				return tool.execute(params, { execution: ctx.execution });
 			}
-			return localBash.execute(id, params, signal, onUpdate);
+			return localBash.execute(params, { execution: ctx.execution });
 		},
 	});
 

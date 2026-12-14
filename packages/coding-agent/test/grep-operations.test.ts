@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { createGrepTool } from "../src/core/tools/grep.ts";
 import type { GrepOperations } from "../src/index.ts";
@@ -21,7 +22,7 @@ describe("GrepOperations", () => {
 		const operations: GrepOperations = { isDirectory: () => true, readFile: legacyReadFile };
 		const tool = createGrepTool(cwd, { operations });
 
-		const result = await tool.execute("grep", { pattern: "needle", context: 1 });
+		const result = await executeToolDirect(tool, { pattern: "needle", context: 1 });
 
 		expect(result.content).toEqual(expectedContent);
 		expect(legacyReadFile).not.toHaveBeenCalled();
@@ -31,7 +32,7 @@ describe("GrepOperations", () => {
 		const operations: GrepOperations = { isDirectory: () => true };
 		const tool = createGrepTool(cwd, { operations });
 
-		const result = await tool.execute("grep", { pattern: "needle", context: 1 });
+		const result = await executeToolDirect(tool, { pattern: "needle", context: 1 });
 
 		expect(result.content).toEqual(expectedContent);
 	});

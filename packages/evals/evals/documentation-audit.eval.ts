@@ -20,7 +20,7 @@ const submitAudit = defineTool({
 		{ additionalProperties: false },
 	),
 	constrainedSampling: { type: "json_schema", strict: "prefer" },
-	async execute(_toolCallId, params) {
+	async execute(params) {
 		return {
 			content: [{ type: "text", text: "Documentation audit submitted." }],
 			details: params,

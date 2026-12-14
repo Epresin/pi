@@ -1,3 +1,4 @@
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { execFileSync } from "child_process";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import type * as fsPromises from "fs/promises";
@@ -125,9 +126,7 @@ function streamingOps(bytes: Buffer, chunkSize: number): ReadOperations {
 
 function readWith(ops: ReadOperations, offset: number | undefined, limit: number | undefined): Promise<ReadOutcome> {
 	const tool = createReadToolDefinition(process.cwd(), { operations: ops });
-	return outcome(() =>
-		tool.execute("call", { path: FILE_PATH, offset, limit }, undefined, undefined, undefined as never),
-	);
+	return outcome(() => executeToolDirect(tool, { path: FILE_PATH, offset, limit }));
 }
 
 function lines(count: number, make: (i: number) => string): string {
@@ -223,14 +222,10 @@ describe("read tool streaming", () => {
 			[undefined, undefined],
 			[1500, 10],
 		] as const) {
-			const result = await outcome(() =>
-				tool.execute("call", { path, offset, limit }, undefined, undefined, undefined as never),
-			);
+			const result = await outcome(() => executeToolDirect(tool, { path, offset, limit }));
 			expect(result).toEqual(referenceRead(text, path, offset, limit));
 		}
-		await expect(tool.execute("call", { path: tempDir }, undefined, undefined, undefined as never)).rejects.toThrow(
-			"EISDIR",
-		);
+		await expect(executeToolDirect(tool, { path: tempDir })).rejects.toThrow("EISDIR");
 	});
 
 	it("reads a local file up to its size when opened, like fs.readFile", async () => {
@@ -242,7 +237,7 @@ describe("read tool streaming", () => {
 			appendFileSync(path, "\nadded");
 		};
 		const tool = createReadToolDefinition(tempDir);
-		const result = await tool.execute("call", { path, limit: 1 }, undefined, undefined, undefined as never);
+		const result = await executeToolDirect(tool, { path, limit: 1 });
 		expect(result.content[0]).toEqual({
 			type: "text",
 			text: "head\n\n[1 more lines in file. Use offset=2 to continue.]",
@@ -263,7 +258,7 @@ describe("read tool streaming", () => {
 		process.on("uncaughtException", onUncaught);
 		try {
 			const tool = createReadToolDefinition(tempDir);
-			await expect(tool.execute("call", { path }, controller.signal, undefined, undefined as never)).rejects.toThrow(
+			await expect(executeToolDirect(tool, { path }, { signal: controller.signal })).rejects.toThrow(
 				"Operation aborted",
 			);
 			// The stream's 'error' would be emitted on a later tick.
@@ -287,7 +282,7 @@ describe("read tool streaming", () => {
 		};
 		try {
 			const tool = createReadToolDefinition(tempDir);
-			await expect(tool.execute("call", { path }, controller.signal, undefined, undefined as never)).rejects.toThrow(
+			await expect(executeToolDirect(tool, { path }, { signal: controller.signal })).rejects.toThrow(
 				"Operation aborted",
 			);
 			await new Promise((resolve) => setTimeout(resolve, 20));
@@ -302,13 +297,14 @@ describe("read tool streaming", () => {
 		const sourceResolverUrl = pathToFileURL(resolve(__dirname, "../src/experimental/source-resolver.ts")).href;
 		const readToolUrl = pathToFileURL(resolve(__dirname, "../src/core/tools/read.ts")).href;
 		const script = `
+			import { executeToolDirect } from "@earendil-works/pi-agent-core";
 			import { createReadToolDefinition } from ${JSON.stringify(readToolUrl)};
 			// 64 KB chunks, as fs streams them: larger decoded strings live outside the V8 heap and its limit.
 			const chunk = Buffer.alloc(64 * 1024, "x");
 			async function* createReadStream() { for (let i = 0; i < 3200; i++) yield chunk; }
 			const operations = { readFile: async () => Buffer.alloc(0), access: async () => {}, createReadStream };
 			const tool = createReadToolDefinition(process.cwd(), { operations });
-			const result = await tool.execute("call", { path: "big.log" });
+			const result = await executeToolDirect(tool, { path: "big.log" });
 			process.stdout.write(result.content[0].text);
 		`;
 		const output = execFileSync(
@@ -343,9 +339,9 @@ describe("read tool streaming", () => {
 			},
 		};
 		const tool = createReadToolDefinition(process.cwd(), { operations: ops });
-		await expect(
-			tool.execute("call", { path: FILE_PATH }, controller.signal, undefined, undefined as never),
-		).rejects.toThrow("Operation aborted");
+		await expect(executeToolDirect(tool, { path: FILE_PATH }, { signal: controller.signal })).rejects.toThrow(
+			"Operation aborted",
+		);
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		expect(closed).toBe(true);
 		expect(chunksRead).toBe(3);

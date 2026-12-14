@@ -30,7 +30,7 @@ describe("issue #12119 /copy after an aborted or failed turn", () => {
 			label: "Block",
 			description: "Blocks until aborted",
 			parameters: Type.Object({}),
-			execute: async (_toolCallId, _params, signal) => {
+			execute: async (_params, { execution: { signal } }) => {
 				markToolStarted();
 				await new Promise<void>((resolve) => {
 					if (signal?.aborted) resolve();

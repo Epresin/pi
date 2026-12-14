@@ -15,22 +15,22 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import {
-	type AfterToolCallContext,
-	type AfterToolCallResult,
-	type Agent,
-	type AgentContext,
-	type AgentEvent,
-	type AgentMessage,
-	type AgentState,
-	type AgentTool,
-	type AgentToolCallOutcome,
-	type BeforeToolCallContext,
-	type BeforeToolCallResult,
-	type PrepareNextTurnContext,
-	runToolCall,
-	type StreamFn,
-	type ThinkingLevel,
+import type {
+	AfterToolCallContext,
+	AfterToolCallResult,
+	Agent,
+	AgentContext,
+	AgentEvent,
+	AgentMessage,
+	AgentState,
+	AgentTool,
+	AgentToolCallOutcome,
+	BeforeToolCallContext,
+	BeforeToolCallResult,
+	PrepareNextTurnContext,
+	StreamFn,
+	ThinkingLevel,
+	ToolExecution,
 } from "@earendil-works/pi-agent-core";
 import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
 import type {
@@ -543,7 +543,16 @@ export class AgentSession {
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
 		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
-		this._installAgentToolHooks();
+		// The agent and nested calls share hooks that read the current runner after reload.
+		this.agent.beforeToolCall = this._beforeToolCall;
+		this.agent.afterToolCall = this._afterToolCall;
+		this.agent.prepareToolResultMessage = (execution, message) => {
+			const summary = this._nestedToolCalls?.takeRecord(execution);
+			if (summary?.calls) message.nestedCalls = summary.calls;
+			if (summary?.usage) {
+				message.usage = message.usage ? combineUsage(message.usage, summary.usage) : summary.usage;
+			}
+		};
 		this._installAgentNextTurnRefresh();
 		this._installAgentRequestProjection();
 		this._installAgentBoundaryHooks();
@@ -698,64 +707,57 @@ export class AgentSession {
 		return this.routedModel?.model ?? this.model;
 	}
 
-	/**
-	 * Install tool hooks once on the Agent instance.
-	 *
-	 * The callbacks read `this._extensionRunner` at execution time, so extension reload swaps in the
-	 * new runner without reinstalling hooks. Extension-specific tool wrappers are still used to adapt
-	 * registered tool execution to the extension context. Tool call and tool result interception now
-	 * happens here instead of in wrappers.
-	 */
-	private _installAgentToolHooks(): void {
-		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
-		this.agent.afterToolCall = (context) => this._afterToolCall(context);
-	}
-
-	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
-	private async _beforeToolCall(
-		{ toolCall, args }: BeforeToolCallContext,
-		parentToolCallId?: string,
-	): Promise<BeforeToolCallResult | undefined> {
+	private readonly _beforeToolCall = async ({
+		execution,
+		args,
+	}: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> => {
 		const runner = this._extensionRunner;
-		if (!runner.hasHandlers("tool_call")) {
-			return undefined;
-		}
+		if (!runner.hasHandlers("tool_call")) return undefined;
 
+		const { toolName, toolCallId, parentToolCallId } = execution;
 		try {
-			return await runner.emitToolCall({
-				type: "tool_call",
-				toolName: toolCall.name,
-				toolCallId: toolCall.id,
-				...(parentToolCallId ? { parentToolCallId } : {}),
-				input: args as Record<string, unknown>,
-			});
+			return await runner.emitToolCall(
+				{
+					type: "tool_call",
+					toolName,
+					toolCallId,
+					...(parentToolCallId ? { parentToolCallId } : {}),
+					input: args as Record<string, unknown>,
+				},
+				execution,
+			);
 		} catch (err) {
 			if (err instanceof Error) {
 				throw err;
 			}
 			throw new Error(`Extension failed, blocking execution: ${String(err)}`);
 		}
-	}
+	};
 
-	/** `tool_result` handlers and image normalization. `parentToolCallId` is set for calls another tool made. */
-	private async _afterToolCall(
-		{ toolCall, args, result, isError }: AfterToolCallContext,
-		parentToolCallId?: string,
-	): Promise<AfterToolCallResult | undefined> {
+	private readonly _afterToolCall = async ({
+		execution,
+		args,
+		result,
+		isError,
+	}: AfterToolCallContext): Promise<AfterToolCallResult | undefined> => {
 		const runner = this._extensionRunner;
+		const { toolName, toolCallId, parentToolCallId } = execution;
 		const hookResult = runner.hasHandlers("tool_result")
-			? await runner.emitToolResult({
-					type: "tool_result",
-					toolName: toolCall.name,
-					toolCallId: toolCall.id,
-					...(parentToolCallId ? { parentToolCallId } : {}),
-					input: args as Record<string, unknown>,
-					content: result.content,
-					details: result.details,
-					...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
-					isError,
-					usage: result.usage,
-				})
+			? await runner.emitToolResult(
+					{
+						type: "tool_result",
+						toolName,
+						toolCallId,
+						...(parentToolCallId ? { parentToolCallId } : {}),
+						input: args as Record<string, unknown>,
+						content: result.content,
+						details: result.details,
+						...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
+						isError,
+						usage: result.usage,
+					},
+					execution,
+				)
 			: undefined;
 
 		const content = hookResult?.content ?? result.content ?? [];
@@ -778,14 +780,14 @@ export class AgentSession {
 			isError: hookResult?.isError ?? isError,
 			usage: hookResult?.usage,
 		};
-	}
+	};
 
 	/**
-	 * Run a call that the tool call `parentToolCallId` made through `ctx.executeTool()`. It goes
+	 * Run a call that `parent` made through `ctx.executeTool()`. It goes
 	 * through the agent's tool pipeline with the session's hooks, against the callable tools.
 	 */
 	private async _executeNestedToolCall(
-		parentToolCallId: string,
+		parent: ToolExecution,
 		name: string,
 		args: unknown,
 		options: ExecuteToolOptions,
@@ -793,31 +795,22 @@ export class AgentSession {
 		this._nestedToolCalls ??= new NestedToolCallRunner({
 			getTools: () => this._getCallableTools(),
 			isSequential: () => this.agent.toolExecution === "sequential",
-			runToolCall: (toolCall, parentId, signal, onUpdate) => {
+			getCallContext: () => {
 				const assistantMessage = this._findLastAssistantMessage();
-				if (!assistantMessage) {
-					return Promise.resolve({
-						toolCall,
-						result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
-						isError: true,
-					});
-				}
-				return runToolCall(toolCall, {
-					tools: this._getCallableTools(),
+				if (!assistantMessage) return undefined;
+				return {
 					assistantMessage,
 					context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
-					beforeToolCall: (context) => this._beforeToolCall(context, parentId),
-					afterToolCall: (context) => this._afterToolCall(context, parentId),
-					signal,
-					onUpdate,
-				});
+					beforeToolCall: this._beforeToolCall,
+					afterToolCall: this._afterToolCall,
+				};
 			},
 			emit: async (event) => {
 				await this._extensionRunner.emit(event);
 				this._emit(event);
 			},
 		});
-		return this._nestedToolCalls.execute(parentToolCallId, name, args, options);
+		return this._nestedToolCalls.execute(parent, name, args, options);
 	}
 
 	/** Whether `projection`, the current session projection, exceeds the compaction threshold of `model`. */
@@ -1161,19 +1154,7 @@ export class AgentSession {
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
-		// Record the calls a tool made through ctx.executeTool() and their usage on its result message.
-		if (this._nestedToolCalls) {
-			if (event.type === "message_start" && event.message.role === "toolResult") {
-				const message = event.message;
-				const summary = this._nestedToolCalls.takeRecord(message.toolCallId);
-				if (summary?.calls) message.nestedCalls = summary.calls;
-				if (summary?.usage) {
-					message.usage = message.usage ? combineUsage(message.usage, summary.usage) : summary.usage;
-				}
-			} else if (event.type === "agent_end") {
-				this._nestedToolCalls.clear();
-			}
-		}
+		if (event.type === "agent_end") this._nestedToolCalls?.clear();
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
@@ -3533,7 +3514,7 @@ export class AgentSession {
 				},
 				getSystemPrompt: () => this.systemPrompt,
 				getSystemPromptOptions: () => this._baseSystemPromptOptions,
-				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
+				executeTool: (parent, name, args, options) => this._executeNestedToolCall(parent, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 			},
 			{

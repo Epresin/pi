@@ -123,6 +123,7 @@ export interface AgentOptions {
 	onProviderStreamEvent?: SimpleStreamOptions["onProviderStreamEvent"];
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+	prepareToolResultMessage?: AgentLoopConfig["prepareToolResultMessage"];
 	finishTurn?: FinishTurn;
 	prepareRequest?: PrepareRequest;
 	prepareNextTurn?: (
@@ -183,6 +184,8 @@ type ActiveRun = {
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
+	/** The public set contains an id until the last overlapping call with that id finishes. */
+	pendingCounts?: Map<string, number>;
 };
 
 /**
@@ -212,6 +215,7 @@ export class Agent {
 		context: AfterToolCallContext,
 		signal?: AbortSignal,
 	) => Promise<AfterToolCallResult | undefined>;
+	public prepareToolResultMessage?: AgentLoopConfig["prepareToolResultMessage"];
 	public finishTurn?: FinishTurn;
 	public prepareRequest?: PrepareRequest;
 	public prepareNextTurn?: (
@@ -248,6 +252,7 @@ export class Agent {
 		this.onProviderStreamEvent = runtimeOptions.onProviderStreamEvent;
 		this.beforeToolCall = runtimeOptions.beforeToolCall;
 		this.afterToolCall = runtimeOptions.afterToolCall;
+		this.prepareToolResultMessage = runtimeOptions.prepareToolResultMessage;
 		this.finishTurn = runtimeOptions.finishTurn;
 		this.prepareRequest = runtimeOptions.prepareRequest;
 		this.prepareNextTurn = runtimeOptions.prepareNextTurn;
@@ -489,6 +494,7 @@ export class Agent {
 			toolExecution: this.toolExecution,
 			beforeToolCall: this.beforeToolCall,
 			afterToolCall: this.afterToolCall,
+			prepareToolResultMessage: this.prepareToolResultMessage,
 			finishTurn: this.finishTurn,
 			prepareRequest: this.prepareRequest,
 			prepareNextTurn:
@@ -573,6 +579,8 @@ export class Agent {
 	 * and `finishRun()` clears runtime-owned state.
 	 */
 	private async processEvents(event: AgentEvent): Promise<void> {
+		const run = this.activeRun;
+		if (!run) throw new Error("Agent listener invoked outside active run");
 		switch (event.type) {
 			case "message_start":
 				this._state.streamingMessage = event.message;
@@ -587,17 +595,14 @@ export class Agent {
 				this._state.messages.push(event.message);
 				break;
 
-			case "tool_execution_start": {
-				const pendingToolCalls = new Set(this._state.pendingToolCalls);
-				pendingToolCalls.add(event.toolCallId);
-				this._state.pendingToolCalls = pendingToolCalls;
-				break;
-			}
-
+			case "tool_execution_start":
 			case "tool_execution_end": {
-				const pendingToolCalls = new Set(this._state.pendingToolCalls);
-				pendingToolCalls.delete(event.toolCallId);
-				this._state.pendingToolCalls = pendingToolCalls;
+				run.pendingCounts ??= new Map();
+				const counts = run.pendingCounts;
+				const count = (counts.get(event.toolCallId) ?? 0) + (event.type === "tool_execution_start" ? 1 : -1);
+				if (count) counts.set(event.toolCallId, count);
+				else counts.delete(event.toolCallId);
+				this._state.pendingToolCalls = new Set(counts.keys());
 				break;
 			}
 
@@ -612,12 +617,8 @@ export class Agent {
 				break;
 		}
 
-		const signal = this.activeRun?.abortController.signal;
-		if (!signal) {
-			throw new Error("Agent listener invoked outside active run");
-		}
 		for (const listener of this.listeners) {
-			await listener(event, signal);
+			await listener(event, run.abortController.signal);
 		}
 	}
 }

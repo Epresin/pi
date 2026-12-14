@@ -84,7 +84,7 @@ function tool(
 		outputSchema: { type: "object" } as ToolDefinition["parameters"],
 		exposure: "codemode",
 		namespace,
-		async execute(_toolCallId, params) {
+		async execute(params) {
 			const value = run(params as Record<string, unknown>);
 			return { content: [{ type: "text", text: JSON.stringify(value) }], details: undefined, structuredContent: value };
 		},

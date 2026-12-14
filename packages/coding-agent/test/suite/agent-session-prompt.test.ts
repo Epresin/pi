@@ -67,7 +67,7 @@ describe("AgentSession prompt characterization", () => {
 			label: "Echo",
 			description: "Echo text back",
 			parameters: Type.Object({ text: Type.String() }),
-			execute: async (_toolCallId, params) => {
+			execute: async (params) => {
 				const text = typeof params === "object" && params !== null && "text" in params ? String(params.text) : "";
 				toolRuns.push(text);
 				return {
@@ -105,7 +105,7 @@ describe("AgentSession prompt characterization", () => {
 			label: name,
 			description: `${name} tool`,
 			parameters: Type.Object({ value: Type.String() }),
-			execute: async (_toolCallId, params) => {
+			execute: async (params) => {
 				const value =
 					typeof params === "object" && params !== null && "value" in params ? String(params.value) : "";
 				await new Promise((resolve) => setTimeout(resolve, delayMs));

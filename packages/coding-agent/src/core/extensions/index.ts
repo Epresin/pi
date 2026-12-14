@@ -183,6 +183,7 @@ export type {
 	ToolCallEventResult,
 	// Tools
 	ToolDefinition,
+	ToolExecution,
 	// Events - Tool Execution
 	ToolExecutionEndEvent,
 	// Tool execution mode

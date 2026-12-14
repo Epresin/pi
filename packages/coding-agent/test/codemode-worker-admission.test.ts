@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import * as codemode from "@earendil-works/pi-codemode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeCodemode } from "../src/extensions/codemode/execute.ts";
@@ -26,8 +27,9 @@ afterEach(async () => {
 	terminations.clear();
 });
 
+const tool = { name: "codemode", execute: executeCodemode };
 const run = (code: string, signal?: AbortSignal) =>
-	executeCodemode("worker-admission", { code }, signal, undefined, undefined);
+	executeToolDirect(tool, { code }, { toolCallId: "worker-admission", signal });
 
 /** Let the first held worker actually exit. */
 async function releaseOne(): Promise<void> {

@@ -264,10 +264,10 @@ export function createMcpResourceToolDefinitions(options: {
 		outputSchema: LIST_OUTPUT_SCHEMA as unknown as TSchema,
 		exposure: toToolExposure(options.exposure),
 		annotations: readOnly,
-		async execute(_toolCallId, params, signal) {
+		async execute(params, ctx) {
 			const payload = await list(
 				params,
-				signal,
+				ctx.execution.signal,
 				"resources",
 				async (server, cursor, requestOptions) => {
 					const result = await server.resourcesPage(cursor, requestOptions);
@@ -288,10 +288,10 @@ export function createMcpResourceToolDefinitions(options: {
 		outputSchema: LIST_TEMPLATES_OUTPUT_SCHEMA as unknown as TSchema,
 		exposure: toToolExposure(options.exposure),
 		annotations: readOnly,
-		async execute(_toolCallId, params, signal) {
+		async execute(params, ctx) {
 			const payload = await list(
 				params,
-				signal,
+				ctx.execution.signal,
 				"resourceTemplates",
 				async (server, cursor, requestOptions) => {
 					const result = await server.resourceTemplatesPage(cursor, requestOptions);
@@ -311,7 +311,8 @@ export function createMcpResourceToolDefinitions(options: {
 		outputSchema: READ_OUTPUT_SCHEMA as unknown as TSchema,
 		exposure: toToolExposure(options.exposure),
 		annotations: readOnly,
-		async execute(_toolCallId, params, signal) {
+		async execute(params, ctx) {
+			const { signal } = ctx.execution;
 			const serverName = stringArgument(params, "server");
 			const uri = stringArgument(params, "uri");
 			if (!serverName) throw new Error("server must be provided");
