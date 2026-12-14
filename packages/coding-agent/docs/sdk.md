@@ -69,7 +69,23 @@ A steering message enters after the current assistant turn and its tool calls. A
 
 Unaccepted input stays queued across cancellation, failed next-turn preparation and terminal provider errors. Use `clearQueue()` to withdraw it. A new user prompt includes the previous run's remaining steering before the new instruction, not after it. If the only input is withdrawn during `turn_start`, `turn_cancelled` closes that turn without an assistant response. A remaining queue does not restart a failed run. Automatic model retries apply to provider responses, not to locally synthesized errors such as a failed preparation hook.
 
-`abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
+`abort()` invalidates pending input preparation, requests cancellation and waits for the session to become idle. `waitForIdle()` also waits for input hooks, reload, settlement handlers and the work they schedule. A settled handler can still see `ctx.isIdle() === true` and navigate the tree. Do not await the session's own idle barrier from a handler that must return before settlement.
+
+A prompt submitted from outside the session during `agent_settled` waits for those handlers, then follows the same validation, error and completion path as any other prompt. Stopping the preceding run does not discard a new request. A later `abort()` or disposal rejects requests that are still waiting to start. From inside an awaited settlement handler, a prompt instead returns on queueing to avoid waiting for its own handler. A stopped run cannot restart itself from that handler.
+
+### Asynchronous notifications
+
+Capture the branch **before** starting work. Pass that entry ID back to the same session when the result arrives:
+
+```typescript
+const source = session.sessionManager.getLeafId();
+const result = await collectReport();
+await session.enqueueNotification({ customType: "report", content: result, display: true }, source);
+```
+
+An available session starts a run. A busy session accepts the notification for later delivery, so awaiting this call does not guarantee that a model has seen it. Results arriving during tool execution are batched after the tool results. A retry repeats its original request before notifications are injected. `clearQueue()` affects user input, not these notifications. A notification leaves the pending set when the session accepts its message, not when the UI renders it.
+
+After cancellation or a terminal failure, automatic starts pause until an explicit prompt or idle `sendCustomMessage(..., { triggerTurn: true })`. This distinction is by API, not by detecting human input. A timer calling the explicit trigger can start a new run; use `enqueueNotification()` for work that must respect a stop. Notifications whose source is not on the current branch wait for it to become reachable again. Omitting the source uses the current leaf at enqueue time. The pending set is in memory only and is discarded on disposal. Accepted messages use the existing session history.
 
 ## Subscribing to events
 
@@ -95,7 +111,7 @@ Session events report message updates, tool execution, queues, compaction, retri
 
 `agent_end` marks the end of one low-level agent run, but automatic recovery or queued work can still follow.
 
-Use `agent_settled` when the host needs to know that Pi will not continue automatically.
+`agent_settled` marks the end of a run including its retries. Handlers can request a subsequent run; use `waitForIdle()` outside those handlers to wait for that work too.
 
 ## Configuring a session
 

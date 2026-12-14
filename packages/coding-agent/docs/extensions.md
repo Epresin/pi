@@ -692,7 +692,7 @@ pi.on("agent_settled", async (event, ctx) => {
 });
 ```
 
-If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant.
+If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant. A handler cannot restart a stopped run via `pi.sendUserMessage()`. A new external prompt can still start after those handlers return.
 
 #### ui_prompt_start / ui_prompt_end
 
@@ -1652,10 +1652,11 @@ pi.sendMessage({
 
 **Options:**
 - `deliverAs` - Delivery mode:
-  - `"steer"` (default) - Queues the message while streaming. Delivered after the current assistant turn finishes executing its tool calls, before the next LLM call.
+  - `"steer"` - Queues the message while streaming. Delivered after the current assistant turn finishes executing its tool calls, before the next LLM call.
   - `"followUp"` - Waits for agent to finish. Delivered only when agent has no more tool calls.
   - `"nextTurn"` - Queued for next user prompt. Does not interrupt or trigger anything.
-- `triggerTurn: true` - If agent is idle, trigger an LLM response immediately. Only applies to `"steer"` and `"followUp"` modes (ignored for `"nextTurn"`). Without it, an idle session stores the message without starting a turn.
+- `triggerTurn: true` - Start a new run if idle, even after a previous stop. This is an explicit request, even when a timer or a file watcher makes it. While streaming, specify `deliverAs` to use a steering or follow-up queue. Without an explicit queue, triggered notifications batch at a safe boundary after tool results, independently of user input. During prompt preparation, compaction, navigation, reload or settlement, a trigger waits rather than starting a competing run. Unaccepted notifications stay in memory across abort or terminal failure until an explicit run starts. `"nextTurn"` ignores the trigger.
+- Without `triggerTurn`, idle messages are stored without starting a run and streaming messages default to steering.
 - `triggerTurn: false` while streaming - The message is not steered or queued as a follow-up; it is appended after the current turn ends.
 
 ### pi.sendUserMessage(content, options?)

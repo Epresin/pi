@@ -282,6 +282,56 @@ describe("RPC prompt response semantics", () => {
 		}
 	});
 
+	it.each(["start", "abort", "preflight failure"] as const)(
+		"answers a prompt submitted during settlement exactly once: %s",
+		async (outcome) => {
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const { lineHandler, runtimeHost, cleanup } = await startRpcMode({
+				withAuth: true,
+				responseDelayMs: 0,
+				extensionsResult: await createTestExtensionsResult([
+					(pi) => {
+						pi.on("agent_settled", async () => {
+							entered.resolve();
+							await release.promise;
+						});
+					},
+				]),
+			});
+			const session = runtimeHost.session;
+			try {
+				const first = session.prompt("first");
+				await entered.promise;
+				if (outcome === "start") void session.abort();
+				if (outcome === "preflight failure") {
+					vi.spyOn(session.modelRuntime, "hasConfiguredAuth").mockReturnValueOnce(false);
+					vi.spyOn(session.modelRuntime, "checkAuth").mockResolvedValueOnce(undefined);
+				}
+				lineHandler(JSON.stringify({ id: "during", type: "prompt", message: "second" }));
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				if (outcome === "abort") void session.abort();
+				release.resolve();
+				await first;
+				await session.waitForIdle();
+				await new Promise<void>((resolve) => setImmediate(resolve));
+				const responses = getPromptResponses(rpcIo.outputLines, "during");
+				expect(responses).toHaveLength(1);
+				if (outcome === "start")
+					expect(responses[0]).toMatchObject({ success: true, data: { disposition: "started" } });
+				else
+					expect(responses[0]).toMatchObject({
+						success: false,
+						error: expect.stringContaining(outcome === "abort" ? "aborted" : "No API key"),
+					});
+			} finally {
+				release.resolve();
+				vi.restoreAllMocks();
+				await cleanup();
+			}
+		},
+	);
+
 	it("emits one success response when prompt is queued during streaming", async () => {
 		const { lineHandler, cleanup } = await startRpcMode({ withAuth: true, responseDelayMs: 100 });
 

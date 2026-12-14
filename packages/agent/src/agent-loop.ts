@@ -96,7 +96,12 @@ export async function runAgentLoop(
 	// A new user instruction supersedes older steering. Keep leading system patches
 	// first, but never put stale instructions after the new one. Startup input is newer.
 	let firstUser = true;
+	let startedPrompt = false;
 	for (const message of declareToolChanges(context, prompts)) {
+		// Keep the initiating prompt when cancellation reaches agent_start, but do
+		// not start additional pending inputs after the primary message (#9124).
+		if (startedPrompt && signal?.aborted) break;
+		if (message.role !== "system") startedPrompt = true;
 		if (firstUser && message.role === "user") {
 			firstUser = false;
 			const steering = config.selectQueue?.("steering");

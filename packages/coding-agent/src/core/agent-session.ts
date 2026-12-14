@@ -118,6 +118,7 @@ import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { SessionDeliveries } from "./session-deliveries.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
@@ -134,6 +135,7 @@ import {
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,
 } from "./settings-manager.ts";
+import { SettledPrompts } from "./settled-prompts.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { isSyntheticPath } from "./source-info.ts";
 import {
@@ -429,7 +431,10 @@ export class AgentSession {
 
 	// Event subscription state
 	private _eventListeners: AgentSessionEventListener[] = [];
-	private _isAgentRunActive = false;
+	private _phase: "idle" | "running" | "settling" | "reloading" = "idle";
+	private _closed = false;
+	private _inputEpoch = 0;
+	private readonly _deliveries: SessionDeliveries;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
@@ -474,10 +479,8 @@ export class AgentSession {
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
 	private _lastAssistantMessage: AssistantMessage | undefined;
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
-	private _isBeforeSettle = false;
-	private _abortDuringBeforeSettle = false;
-	private _isEmittingAgentSettled = false;
-	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
+
+	private readonly _settledPrompts = new SettledPrompts();
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
@@ -522,6 +525,7 @@ export class AgentSession {
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
+		this._deliveries = new SessionDeliveries(this.sessionManager);
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
 		this._resourceLoader = config.resourceLoader;
@@ -873,6 +877,7 @@ export class AgentSession {
 				failed,
 				state,
 			});
+			if (signal?.aborted || this._closed) return;
 			if (route.state !== undefined && route.state !== state) {
 				const data: VirtualModelStateData = { provider: model.provider, modelId: model.id, state: route.state };
 				let id: string;
@@ -941,7 +946,14 @@ export class AgentSession {
 			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			if (previousDecision?.action === "end") return previousDecision;
-			if (extensionContinue || previousDecision?.action === "continue") return { action: "continue" };
+			// Only request continuation here. Preparation can still abort or fail before a write.
+			if (
+				extensionContinue ||
+				previousDecision?.action === "continue" ||
+				(this._lastActivityOutcome === "completed" && !signal?.aborted && this._deliveries.preview())
+			) {
+				return { action: "continue" };
+			}
 			return undefined;
 		};
 	}
@@ -966,6 +978,10 @@ export class AgentSession {
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
+			const messages = [...(previousSnapshot?.messages ?? [])];
+			if (updateMessage) messages.push(updateMessage);
+			const notifications = this._deliveries.preview();
+			if (notifications) messages.push(...notifications);
 
 			return {
 				...previousSnapshot,
@@ -973,9 +989,7 @@ export class AgentSession {
 					...nextContext,
 					tools: this.agent.state.tools.slice(),
 				},
-				messages: updateMessage
-					? [...(previousSnapshot?.messages ?? []), updateMessage]
-					: previousSnapshot?.messages,
+				messages,
 				model: this.agent.state.model,
 				thinkingLevel: this.agent.state.thinkingLevel,
 			};
@@ -1073,6 +1087,7 @@ export class AgentSession {
 	}
 
 	private _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): void {
+		if (this.agent.host?.commitMessage !== this._commitMessage) return;
 		const appended = this._applyBoundaryDrafts(this.sessionManager, drafts);
 		this._refreshFinalizedContext();
 		for (const entry of appended) this._emit({ type: "entry_appended", entry });
@@ -1126,38 +1141,69 @@ export class AgentSession {
 		return this._idleWaitPromise;
 	}
 
-	private _resolveIdleWaitIfIdle(): void {
-		if (!this.isIdle || !this._resolveIdleWait) {
-			return;
+	private _assertOpen(): void {
+		if (this._closed) throw new Error("Session is closed");
+	}
+
+	private _assertCanPrompt(): void {
+		this._assertOpen();
+		if (this._phase === "reloading") throw new Error("Wait for reload to finish before prompting.");
+		if (this._compactionAbortController || this._branchSummaryAbortController) {
+			throw new Error(
+				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
+			);
 		}
+	}
+
+	private get _inputReserved(): boolean {
+		return this._promptPreflightCount > 0 || this._settledPrompts.blocksCaller;
+	}
+
+	private get _available(): boolean {
+		// Settled hooks see an idle session, but no wakeup or external waiter may pass them.
+		return this._phase === "idle" && !this._inputReserved && !this.isCompacting;
+	}
+
+	private get _deferStart(): boolean {
+		return this._phase === "settling" || (this._phase === "idle" && this._settledPrompts.blocksCaller);
+	}
+
+	private _wakeForDelivery(): Promise<void> | undefined {
+		if (this._closed || this._settledPrompts.busy || !this._available) return;
+		const first = this._deliveries.preview()?.[0];
+		if (first) return this._startRun({ messageType: "custom", message: first });
+	}
+
+	/** Release a reservation only after giving eligible work a chance to take it synchronously. */
+	private _releaseSession(): Promise<void> | undefined {
+		if (this._settledPrompts.busy || !this._available) return;
+		const wake = this._wakeForDelivery();
+		if (wake) return wake.catch((error: unknown) => console.error("Session notification failed:", error));
 		const resolve = this._resolveIdleWait;
 		this._idleWaitPromise = undefined;
 		this._resolveIdleWait = undefined;
-		resolve();
+		resolve?.();
 	}
 
 	private async _emitAgentSettled(): Promise<void> {
-		this._cacheWarmer?.onAgentSettled();
-		this._isAgentRunActive = false;
-		this._isEmittingAgentSettled = true;
+		this._phase = "settling";
 		try {
+			if (!this._closed) this._cacheWarmer?.onAgentSettled();
 			const aborted = this._agentRunAbortRequested;
-			await this._extensionRunner.emit({ type: "agent_settled", aborted });
+			if (this._extensionRunner.hasHandlers("agent_settled")) {
+				await this._settledPrompts.runHandlers(async () => {
+					await this._extensionRunner.emit({ type: "agent_settled", aborted });
+				});
+			}
 			this._emit({ type: "agent_settled", aborted });
+		} catch (error) {
+			console.error("Session settlement failed:", error);
 		} finally {
-			this._isEmittingAgentSettled = false;
+			this._phase = "idle";
 		}
 
-		const deferred = this._deferredSettledActions.splice(0);
-		if (deferred.length > 0) {
-			try {
-				for (const action of deferred) await action();
-			} finally {
-				this._resolveIdleWaitIfIdle();
-			}
-			return;
-		}
-		this._resolveIdleWaitIfIdle();
+		if (this._settledPrompts.busy) await this._settledPrompts.drain();
+		await this._releaseSession();
 	}
 
 	/** Extensions may replace a draft. Only the accepted message reaches the loop and observers. */
@@ -1201,6 +1247,7 @@ export class AgentSession {
 			this._followUpMessages.delete(draft);
 			this._deliveringInput = undefined;
 		}
+		if (draft.role === "custom") this._deliveries.accept(draft);
 		if (draft === this._pendingNextTurnMessages[0]) this._pendingNextTurnMessages.shift();
 		return message;
 	};
@@ -1431,6 +1478,11 @@ export class AgentSession {
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
+		this._closed = true;
+		this._inputEpoch++;
+		this._agentRunAbortRequested = true;
+		this._deliveries.clear();
+		this._settledPrompts.cancel("Session is closed");
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -1498,12 +1550,12 @@ export class AgentSession {
 
 	/** Whether the session is currently processing an agent run or post-run continuation. */
 	get isStreaming(): boolean {
-		return this._isAgentRunActive;
+		return this._phase === "running";
 	}
 
 	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */
 	get isIdle(): boolean {
-		return !this._isAgentRunActive && !this.isCompacting;
+		return this._available || (this._phase === "settling" && !this.isCompacting && !this._promptPreflightCount);
 	}
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
@@ -1784,17 +1836,23 @@ export class AgentSession {
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
-		this._isAgentRunActive = true;
+		this._assertCanPrompt();
+		// An input hook may have started while streaming and resumed inside agent_settled.
+		if (this._deferStart) return this._settledPrompts.defer(() => this._startRun(trigger, onStarted));
+		this._phase = "running";
 		this._agentRunAbortRequested = false;
+		this._lastActivityOutcome = "completed";
+		this._deliveries.paused = false;
 		let messages: AgentMessage[];
 		try {
-			try {
-				messages = await this._prepareRun(trigger);
-			} finally {
-				// Even if preparation fails, messages held during startup belong before the prompt.
-				this._flushPendingBashMessages();
-				this._flushPendingCustomMessages();
+			if (trigger.messageType === "custom") {
+				await this._validateModelAndAuth();
+				this._assertOpen();
 			}
+			messages = await this._prepareRun(trigger);
+			this._assertOpen();
+			this._flushPendingBashMessages();
+			this._flushPendingCustomMessages();
 			onStarted?.();
 			// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
 			this._failedResponse = undefined;
@@ -1802,8 +1860,10 @@ export class AgentSession {
 			// The run records the loadout; drop restored tools that did not register by now.
 			this._pendingToolNames.clear();
 		} catch (error) {
-			this._isAgentRunActive = false;
-			this._resolveIdleWaitIfIdle();
+			this._phase = "idle";
+			this._deliveries.paused = true;
+			this._runSystemPromptOptions = undefined;
+			this._releaseSession();
 			throw error;
 		}
 
@@ -1819,10 +1879,13 @@ export class AgentSession {
 				if (this._agentRunAbortRequested) break;
 				await this.agent.continue();
 			}
-			// A rejected host write must not be followed by more writes to the same store.
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
+			if (this._lastActivityOutcome !== "completed") this._deliveries.paused = true;
+			if (!this._closed) {
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+			}
 		} catch (error) {
+			this._deliveries.paused = true;
 			this._finishFailedRetry(error instanceof Error ? error.message : String(error));
 			throw error;
 		} finally {
@@ -1875,6 +1938,12 @@ export class AgentSession {
 		}
 		// Inject any pending "nextTurn" messages as context alongside the starting message
 		messages.push(...this._pendingNextTurnMessages);
+		const notifications = this._deliveries.preview();
+		if (notifications) {
+			for (const message of notifications) {
+				if (trigger.messageType !== "custom" || message !== trigger.message) messages.push(message);
+			}
+		}
 		for (const msg of result.messages) {
 			messages.push({
 				role: "custom",
@@ -1932,26 +2001,20 @@ export class AgentSession {
 		const allowQueue = this._lastActivityOutcome === "completed";
 		if (!this._extensionRunner.hasHandlers("agent_before_settle"))
 			return allowQueue && this.agent.hasQueuedMessages();
-		this._isBeforeSettle = true;
-		this._abortDuringBeforeSettle = false;
-		try {
-			const result = await this._extensionRunner.emitBoundary(
-				{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
-				(entries) => this._buildBoundaryContext(entries, "agent_before_settle"),
-			);
-			this._commitBoundaryDrafts(result.entries);
-			this._flushPendingCustomMessages();
-			const finalContext = this._buildBoundaryContext([], "agent_before_settle");
-			if (this._abortDuringBeforeSettle) return false;
-			const shouldContinue = result.continue || (allowQueue && this.agent.hasQueuedMessages());
-			if (shouldContinue && !finalContext.canContinue) {
-				if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
-				return false;
-			}
-			return shouldContinue;
-		} finally {
-			this._isBeforeSettle = false;
+		const result = await this._extensionRunner.emitBoundary(
+			{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
+			(entries) => this._buildBoundaryContext(entries, "agent_before_settle"),
+		);
+		this._commitBoundaryDrafts(result.entries);
+		this._flushPendingCustomMessages();
+		const finalContext = this._buildBoundaryContext([], "agent_before_settle");
+		if (this._agentRunAbortRequested) return false;
+		const shouldContinue = result.continue || (allowQueue && this.agent.hasQueuedMessages());
+		if (shouldContinue && !finalContext.canContinue) {
+			if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
+			return false;
 		}
+		return shouldContinue;
 	}
 
 	private async _runInputHandlers(
@@ -2007,9 +2070,12 @@ export class AgentSession {
 	 * @throws Error if no model selected or no API key available (when not streaming)
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
-		if (this._isEmittingAgentSettled) {
-			this._deferredSettledActions.push(async () => await this.prompt(text, options));
-			return;
+		this._assertOpen();
+		if (this._deferStart) {
+			this._assertCanPrompt();
+			if (this._settledPrompts.inHandler && this._deliveries.paused)
+				throw new Error("Cannot continue a stopped run from agent_settled");
+			return this._settledPrompts.defer(() => this.prompt(text, options));
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
@@ -2024,39 +2090,26 @@ export class AgentSession {
 			}
 		}
 
-		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
-			throw new Error(
-				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
-			);
-		}
-
-		// Reserve the context through async input hooks and auth checks so tree navigation cannot
-		// start meanwhile (#9154).
+		this._assertCanPrompt();
+		const epoch = this._inputEpoch;
 		this._promptPreflightCount++;
-		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
-			prepared = await this._preparePrompt(text, options);
+			const prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
-			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
-			if (this.isStreaming) {
-				await this._queuePrompt(prepared.text, prepared.images, options);
-				return;
-			}
-			await this._validateModelAndAuth();
+			if (epoch !== this._inputEpoch) throw new Error("Operation aborted");
+			if (!this.isStreaming) await this._validateModelAndAuth();
+			if (epoch !== this._inputEpoch) throw new Error("Operation aborted");
+			this._assertCanPrompt();
+			// Another prompt can win while this input is being prepared (#12186).
+			if (this.isStreaming) return this._queuePrompt(prepared.text, prepared.images, options);
+			// Transfer the reservation synchronously. The finally releases preflight, not the run.
+			return this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
+				preflightResult?.("started"),
+			);
 		} finally {
 			this._promptPreflightCount--;
+			this._releaseSession();
 		}
-		// Check again: validating auth and returning from the awaits above yield, so a prompt sent in
-		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
-		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
-		// separates this check from _startRun marking the run active, so only one prompt can start.
-		if (this.isStreaming) {
-			await this._queuePrompt(prepared.text, prepared.images, options);
-			return;
-		}
-		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
-			preflightResult?.("started"),
-		);
 	}
 
 	/**
@@ -2200,19 +2253,28 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
-		const processedInput = await this._runInputHandlers(
-			text,
-			images,
-			source,
-			this.isStreaming ? behavior : undefined,
-		);
-		if (!processedInput) return "handled";
+		this._assertCanPrompt();
+		const epoch = this._inputEpoch;
+		this._promptPreflightCount++;
+		try {
+			const processedInput = await this._runInputHandlers(
+				text,
+				images,
+				source,
+				this.isStreaming ? behavior : undefined,
+			);
+			if (epoch !== this._inputEpoch) throw new Error("Operation aborted");
+			if (!processedInput) return "handled";
 
-		let expandedText = this._expandSkillCommand(processedInput.text);
-		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
+			let expandedText = this._expandSkillCommand(processedInput.text);
+			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-		this._enqueueUserMessage(expandedText, processedInput.images, behavior);
-		return "queued";
+			this._enqueueUserMessage(expandedText, processedInput.images, behavior);
+			return "queued";
+		} finally {
+			this._promptPreflightCount--;
+			this._releaseSession();
+		}
 	}
 
 	/**
@@ -2290,13 +2352,24 @@ export class AgentSession {
 	}
 
 	/**
-	 * Send a custom message to the session. Creates a CustomMessageEntry.
-	 *
-	 * Handles four cases:
-	 * - Streaming: queues message, processed when loop pulls from queue
-	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
-	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
-	 * - Not streaming + no trigger: appends to state/session, no turn
+	 * Offer an asynchronous notification to its source branch. Capture the source entry
+	 * before starting the work. When busy or paused this returns after queueing, not delivery.
+	 */
+	async enqueueNotification(
+		message: Pick<CustomMessage, "customType" | "content" | "display" | "details">,
+		sourceEntryId: string | null = this.sessionManager.getLeafId(),
+	): Promise<void> {
+		this._assertOpen();
+		this._deliveries.enqueue(
+			{ ...message, role: "custom", content: message.content ?? [], timestamp: Date.now() },
+			sourceEntryId,
+		);
+		return this._wakeForDelivery();
+	}
+
+	/**
+	 * Send a custom message to the session. An explicit idle trigger starts a run even
+	 * after a stop. A trigger while busy waits for a safe boundary unless a queue was selected.
 	 *
 	 * @param message Custom message with customType, content, display, details
 	 * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
@@ -2306,6 +2379,15 @@ export class AgentSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
+		this._assertOpen();
+		if (
+			options?.triggerTurn &&
+			options.deliverAs !== "nextTurn" &&
+			!this._available &&
+			(!this.isStreaming || !options.deliverAs)
+		) {
+			return this.enqueueNotification(message);
+		}
 		const appMessage = {
 			role: "custom" as const,
 			customType: message.customType,
@@ -2324,10 +2406,6 @@ export class AgentSession {
 				this.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
-			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
-				return;
-			}
 			await this._startRun({ messageType: "custom", message: appMessage });
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
@@ -2336,6 +2414,7 @@ export class AgentSession {
 			// describe messages the session tree does not contain.
 			this._pendingCustomMessages.push(appMessage);
 		} else {
+			this._assertCanPrompt();
 			this._appendCustomMessage(appMessage);
 		}
 	}
@@ -2453,22 +2532,26 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
-		if (this._isAgentRunActive) {
-			this._agentRunAbortRequested = true;
-		}
+		this._inputEpoch++;
+		if (!this._available) this._deliveries.paused = true;
+		this._settledPrompts.cancel("Operation aborted");
+		if (this.isStreaming || this._phase === "settling") this._agentRunAbortRequested = true;
 		this.abortRetry();
 		this.abortCompaction();
 		this.abortBranchSummary();
-		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
+
 		this.agent.abort();
 		await this.waitForIdle();
 	}
 
+	/** Stop admitting new runs before asynchronous shutdown handlers are invoked. */
+	async beginShutdown(): Promise<void> {
+		this._closed = true;
+		await this.abort();
+	}
+
 	async waitForIdle(): Promise<void> {
-		if (this.isIdle) {
-			return;
-		}
-		await this._getIdleWaitPromise();
+		if (!this._available) await this._getIdleWaitPromise();
 	}
 
 	// =========================================================================
@@ -2754,11 +2837,6 @@ export class AgentSession {
 		);
 	}
 
-	private _clearManualCompactionState(): void {
-		this._compactionAbortController = undefined;
-		this._resolveIdleWaitIfIdle();
-	}
-
 	/**
 	 * Manually compact the session context.
 	 *
@@ -2775,8 +2853,15 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
-		await this.abort();
-		this._compactionAbortController = new AbortController();
+		this._assertOpen();
+		if (this._phase === "settling" || this._phase === "reloading" || this._inputReserved || this.isCompacting) {
+			throw new Error("Wait for the current session operation to finish before compacting.");
+		}
+		if (this.isStreaming) await this.abort();
+		this._assertOpen();
+		if (!this._available) throw new Error("Session became busy before compaction started.");
+		const controller = new AbortController();
+		this._compactionAbortController = controller;
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;
@@ -2886,7 +2971,7 @@ export class AgentSession {
 				details,
 			};
 			// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
-			this._clearManualCompactionState();
+			this._compactionAbortController = undefined;
 			this._emit({
 				type: "compaction_end",
 				reason: "manual",
@@ -2897,9 +2982,10 @@ export class AgentSession {
 			return compactionResult;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const aborted = this._compactionAbortController.signal.aborted || cancelledByExtension;
+			const aborted = controller.signal.aborted || cancelledByExtension;
+			this._deliveries.paused = true;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
-			this._clearManualCompactionState();
+			this._compactionAbortController = undefined;
 			this._emit({
 				type: "compaction_end",
 				reason: "manual",
@@ -2917,7 +3003,9 @@ export class AgentSession {
 			});
 			throw error;
 		} finally {
-			this._clearManualCompactionState();
+			// An end listener may already own the next compaction.
+			if (this._compactionAbortController === controller) this._compactionAbortController = undefined;
+			this._releaseSession();
 		}
 	}
 
@@ -3230,7 +3318,8 @@ export class AgentSession {
 			// Continue once so queued messages are delivered.
 			return this.agent.hasQueuedMessages();
 		} catch (error) {
-			const message = error instanceof Error ? error.message : "compaction failed";
+			const cause = error instanceof AgentHostError ? error.cause : error;
+			const message = cause instanceof Error ? cause.message : "compaction failed";
 			const aborted = abortController?.signal.aborted === true || cancelledByExtension;
 			if (started) {
 				const errorMessage = aborted
@@ -3261,7 +3350,7 @@ export class AgentSession {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
 			}
-			this._resolveIdleWaitIfIdle();
+			this._releaseSession();
 		}
 	}
 
@@ -3573,16 +3662,31 @@ export class AgentSession {
 	}
 
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
-		if (this.isStreaming) {
+		this._assertOpen();
+		if (this._phase !== "idle" || this._inputReserved) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}
 		if (this.isCompacting) {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
+		this._phase = "reloading";
+		try {
+			await this._reloadExtensions(options);
+		} catch (error) {
+			this._deliveries.paused = true;
+			throw error;
+		} finally {
+			this._phase = "idle";
+			this._releaseSession();
+		}
+	}
+
+	private async _reloadExtensions(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
+		this._assertOpen();
 		oldRunner.invalidate();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
@@ -3596,6 +3700,7 @@ export class AgentSession {
 		this.syncQueueModesFromSettings();
 		resetApiProviders();
 		await this._resourceLoader.reload();
+		this._assertOpen();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
@@ -3609,6 +3714,7 @@ export class AgentSession {
 
 		if (this._extensionsBound) {
 			await options?.beforeSessionStart?.();
+			this._assertOpen();
 			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
 			this._extensionRunner.reportUnhandledMcpServers();
 			await this.extendResourcesFromExtensions("reload");
@@ -3887,7 +3993,9 @@ export class AgentSession {
 		targetId: string,
 		options: { summarize?: boolean; customInstructions?: string; replaceInstructions?: boolean; label?: string } = {},
 	): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean; summaryEntry?: BranchSummaryEntry }> {
-		if (this.isStreaming || this._promptPreflightCount > 0) {
+		this._assertOpen();
+		// A settled hook can navigate (#9154), but not over a prompt already reserved by another hook.
+		if (this._phase === "reloading" || this.isStreaming || this._inputReserved) {
 			throw new Error("Wait for the current response to finish before navigating the session tree.");
 		}
 		if (this.isCompacting) {
@@ -3954,6 +4062,7 @@ export class AgentSession {
 					signal: abortController.signal,
 				})) as SessionBeforeTreeResult | undefined;
 
+				if (abortController.signal.aborted) return { cancelled: true, aborted: true };
 				if (result?.cancel) {
 					return { cancelled: true };
 				}
@@ -4010,6 +4119,7 @@ export class AgentSession {
 				summaryUsage = extensionSummary.usage;
 			}
 
+			if (abortController.signal.aborted) return { cancelled: true, aborted: true };
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
 			let summaryEntry: BranchSummaryEntry | undefined;
@@ -4058,12 +4168,15 @@ export class AgentSession {
 			// Emit to custom tools
 
 			return { editorText, cancelled: false, summaryEntry };
+		} catch (error) {
+			this._deliveries.paused = true;
+			throw error;
 		} finally {
 			// A navigation started from session_tree owns the controller now; do not clear it.
 			if (this._branchSummaryAbortController === abortController) {
 				this._branchSummaryAbortController = undefined;
 			}
-			this._resolveIdleWaitIfIdle();
+			this._releaseSession();
 		}
 	}
 
