@@ -67,6 +67,8 @@ A prompt sent while the session is already streaming must specify whether it sho
 
 A steering message enters after the current assistant turn and its tool calls. A follow-up enters after the current run finishes its pending work. `steer()` and `followUp()` expose those behaviors directly and return `"queued"` if the input was queued (including after an extension transformed it), or `"handled"` if an extension consumed it.
 
+Unaccepted input stays queued across cancellation, failed next-turn preparation and terminal provider errors. Use `clearQueue()` to withdraw it. A new user prompt includes the previous run's remaining steering before the new instruction, not after it. If the only input is withdrawn during `turn_start`, `turn_cancelled` closes that turn without an assistant response. A remaining queue does not restart a failed run. Automatic model retries apply to provider responses, not to locally synthesized errors such as a failed preparation hook.
+
 `abort()` stops the active operation and waits for the session to become idle. `waitForIdle()` waits without aborting it.
 
 ## Subscribing to events

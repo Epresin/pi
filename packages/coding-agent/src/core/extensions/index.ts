@@ -201,6 +201,7 @@ export type {
 	ToolResultEvent,
 	ToolResultEventResult,
 	TreePreparation,
+	TurnCancelledEvent,
 	TurnEndEvent,
 	TurnEndEventResult,
 	TurnStartEvent,

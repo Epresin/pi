@@ -191,6 +191,7 @@ export type {
 	ToolRenderResultOptions,
 	ToolResultEvent,
 	ToolResultEventResult,
+	TurnCancelledEvent,
 	TurnEndEvent,
 	TurnEndEventResult,
 	TurnStartEvent,

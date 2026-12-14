@@ -1098,6 +1098,12 @@ export interface TurnStartEvent {
 	timestamp: number;
 }
 
+/** A turn lost its queued input before any request. There is no assistant entry. */
+export interface TurnCancelledEvent {
+	type: "turn_cancelled";
+	turnIndex: number;
+}
+
 /** Fired at the end of each turn */
 export interface TurnEndEvent extends BoundaryState {
 	type: "turn_end";
@@ -1459,6 +1465,7 @@ export type ExtensionEvent =
 	| UIPromptStartEvent
 	| UIPromptEndEvent
 	| TurnStartEvent
+	| TurnCancelledEvent
 	| TurnEndEvent
 	| MessageStartEvent
 	| MessageUpdateEvent
@@ -1711,6 +1718,7 @@ export interface ExtensionAPI {
 	on(event: "ui_prompt_start", handler: ExtensionHandler<UIPromptStartEvent>): () => void;
 	on(event: "ui_prompt_end", handler: ExtensionHandler<UIPromptEndEvent>): () => void;
 	on(event: "turn_start", handler: ExtensionHandler<TurnStartEvent>): () => void;
+	on(event: "turn_cancelled", handler: ExtensionHandler<TurnCancelledEvent>): () => void;
 	on(event: "turn_end", handler: ExtensionHandler<TurnEndEvent, TurnEndEventResult>): () => void;
 	on(event: "message_start", handler: ExtensionHandler<MessageStartEvent>): () => void;
 	on(event: "message_update", handler: ExtensionHandler<MessageUpdateEvent>): () => void;

@@ -283,6 +283,9 @@ async function finalize(
 	return { toolCall, result, isError, durationMs: execution.durationMs };
 }
 
+const NOT_STARTED = "Tool was not started because the batch was interrupted.";
+const OUTCOME_UNKNOWN = "Tool result unavailable. Side effects may have occurred; check before retrying.";
+
 /**
  * Schedule one model batch. Preflight is always ordered. In parallel mode finish events follow
  * completion order, but the transcript still receives the results in assistant source order.
@@ -306,83 +309,129 @@ export async function executeToolBatch(
 	const pending: { prepared: Preparation; options: RunToolCallOptions }[] = [];
 	const messages: ToolResultMessage[] = [];
 	let terminate = toolCalls.length > 0;
+	let failure: { error: unknown } | undefined;
 
-	// Keep the execution beside its outcome until ordered commit, never in a message or event.
+	// An event may fail before dispatch, while progress is in flight or after a write.
+	// Stop admitting work, but let accepted bodies finish their normal result hooks.
+	const publish: AgentEventSink = async (event) => {
+		try {
+			await emit(event);
+		} catch (error) {
+			failure ??= { error };
+		}
+	};
+
+	// Positions, not provider IDs, pair outcomes with calls. Only a failed write stops
+	// the commit loop: retrying it could duplicate an entry already in the host store.
 	type BatchResult = { outcome: AgentToolCallOutcome; execution?: ToolExecution };
 	async function commit({ outcome, execution }: BatchResult): Promise<void> {
-		const message = createToolResultMessage(outcome);
+		let message = createToolResultMessage(outcome);
 		if (execution && config.prepareToolResultMessage) {
 			try {
 				const preparing = config.prepareToolResultMessage(execution, message);
 				if (preparing) await preparing;
 			} catch (error) {
-				throw new AgentHostError(error);
+				failure ??= { error: new AgentHostError(error) };
+				// The hook may have partially rewritten the draft. Never publish that data.
+				message = createToolResultMessage(
+					failed(outcome.toolCall, execution.phase === "aborted" ? NOT_STARTED : OUTCOME_UNKNOWN),
+				);
 			}
 		}
-		await emit({ type: "message_start", message });
-		messages.push(await finishMessage(message, emit, commitMessage));
+		await publish({ type: "message_start", message });
+		messages.push(await finishMessage(message, publish, commitMessage));
 		if (outcome.result.terminate !== true) terminate = false;
 	}
 
 	async function run(prepared: PreparedCall, options: RunToolCallOptions): Promise<BatchResult> {
-		const outcome = await dispatch(prepared, options);
-		await emitToolExecutionEnd(outcome, emit);
-		return { outcome, execution: prepared.execution };
+		let result: BatchResult;
+		if (failure) {
+			// A later preflight may have failed after this call was approved.
+			prepared.state.phase = "aborted";
+			result = { outcome: failed(prepared.toolCall, NOT_STARTED) };
+		} else {
+			try {
+				result = { outcome: await dispatch(prepared, options), execution: prepared.execution };
+			} catch (error) {
+				failure ??= { error: new AgentHostError(error) };
+				prepared.state.phase = "failed";
+				result = { outcome: failed(prepared.toolCall, OUTCOME_UNKNOWN) };
+			}
+		}
+		await emitToolExecutionEnd(result.outcome, publish);
+		return result;
 	}
 
-	try {
-		for (const toolCall of toolCalls) {
-			const { id: toolCallId, name: toolName, arguments: args } = toolCall;
-			await emit({ type: "tool_execution_start", toolCallId, toolName, args });
-			if (truncated) {
-				const outcome = failed(
+	for (const toolCall of toolCalls) {
+		if (failure) break;
+		const { id: toolCallId, name: toolName, arguments: args } = toolCall;
+		await publish({ type: "tool_execution_start", toolCallId, toolName, args });
+		const options: RunToolCallOptions = {
+			tools: context.tools ?? [],
+			context,
+			assistantMessage,
+			signal,
+			beforeToolCall: config.beforeToolCall,
+			afterToolCall: config.afterToolCall,
+			onUpdate: (partialResult) =>
+				publish({ type: "tool_execution_update", toolCallId, toolName, args, partialResult }),
+		};
+		let prepared: Preparation;
+		if (failure) {
+			prepared = { kind: "immediate", outcome: failed(toolCall, NOT_STARTED) };
+		} else if (truncated) {
+			prepared = {
+				kind: "immediate",
+				outcome: failed(
 					toolCall,
 					`Tool call "${toolName}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`,
-				);
-				await emitToolExecutionEnd(outcome, emit);
-				await commit({ outcome });
-				continue;
-			}
-			const options: RunToolCallOptions = {
-				tools: context.tools ?? [],
-				context,
-				assistantMessage,
-				signal,
-				beforeToolCall: config.beforeToolCall,
-				afterToolCall: config.afterToolCall,
-				onUpdate: (partialResult) =>
-					emit({ type: "tool_execution_update", toolCallId, toolName, args, partialResult }),
+				),
 			};
-			const prepared = await prepare(toolCall, options);
-			if (prepared.kind === "immediate") await emitToolExecutionEnd(prepared.outcome, emit);
-			if (sequential) {
-				await commit(prepared.kind === "immediate" ? prepared : await run(prepared, options));
-			} else {
-				pending.push({ prepared, options });
-			}
+		} else {
+			prepared = await prepare(toolCall, options);
 		}
-	} catch (error) {
-		// A failing listener can interrupt preflight before any approved body starts.
-		for (const { prepared } of pending) {
-			if (prepared.kind === "prepared") prepared.state.phase = "aborted";
+		if (prepared.kind === "immediate") await emitToolExecutionEnd(prepared.outcome, publish);
+		if (sequential) {
+			await commit(prepared.kind === "immediate" ? prepared : await run(prepared, options));
+		} else {
+			pending.push({ prepared, options });
 		}
-		throw error;
 	}
 	if (!sequential) {
-		const calls = pending.map(({ prepared, options }) =>
-			prepared.kind === "immediate" ? prepared : run(prepared, options),
+		const outcomes = await Promise.all(
+			pending.map(({ prepared, options }) => (prepared.kind === "immediate" ? prepared : run(prepared, options))),
 		);
-		let outcomes: BatchResult[];
-		try {
-			outcomes = await Promise.all(calls);
-		} catch (error) {
-			// A host failure ends the run, but already dispatched work still belongs to it.
-			await Promise.allSettled(calls);
-			throw error;
-		}
 		for (const outcome of outcomes) await commit(outcome);
 	}
+	if (failure) {
+		await recordUnstarted(toolCalls.slice(messages.length), emit, commitMessage);
+		throw failure.error;
+	}
 	return { messages, terminate };
+}
+
+/** Pair the undispatched suffix of an interrupted batch, without rerunning preflight or a tool. */
+export async function recordUnstarted(
+	calls: AgentToolCall[],
+	emit: AgentEventSink,
+	commit?: CommitMessage,
+): Promise<void> {
+	const publish: AgentEventSink = async (event) => {
+		try {
+			await emit(event);
+		} catch {
+			// Already unwinding a host failure. A further notification failure must not
+			// mask it or strand later calls. An actual write failure still stops recovery.
+		}
+	};
+	for (const call of calls) {
+		const outcome = failed(call, NOT_STARTED);
+		await publish({ type: "tool_execution_start", toolCallId: call.id, toolName: call.name, args: call.arguments });
+		await emitToolExecutionEnd(outcome, publish);
+		const message = createToolResultMessage(outcome);
+		await publish({ type: "message_start", message });
+		await finishMessage(message, publish, commit);
+	}
 }
 
 async function emitToolExecutionEnd(finalized: AgentToolCallOutcome, emit: AgentEventSink): Promise<void> {

@@ -32,6 +32,7 @@ import type {
 	ThinkingLevel,
 	ToolExecution,
 } from "@earendil-works/pi-agent-core";
+import { AgentHostError } from "@earendil-works/pi-agent-core";
 import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessage,
@@ -434,10 +435,10 @@ export class AgentSession {
 	private _idleWaitPromise: Promise<void> | undefined;
 	private _resolveIdleWait: (() => void) | undefined;
 
-	/** Tracks pending steering messages for UI display. Removed when delivered. */
-	private _steeringMessages: string[] = [];
-	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
-	private _followUpMessages: string[] = [];
+	// Keep the original UI text by draft identity. Different inputs may share text or contain only images.
+	private readonly _steeringMessages = new Map<UserMessage, string>();
+	private readonly _followUpMessages = new Map<UserMessage, string>();
+	private _deliveringInput?: UserMessage;
 	/** Queued user messages whose images are normalized when they are delivered. */
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
@@ -874,9 +875,13 @@ export class AgentSession {
 			});
 			if (route.state !== undefined && route.state !== state) {
 				const data: VirtualModelStateData = { provider: model.provider, modelId: model.id, state: route.state };
-				const entry = this.sessionManager.getEntry(
-					this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data),
-				);
+				let id: string;
+				try {
+					id = this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data);
+				} catch (error) {
+					throw new AgentHostError(error);
+				}
+				const entry = this.sessionManager.getEntry(id);
 				if (entry) this._emit({ type: "entry_appended", entry });
 			}
 			// The route stands: the router already decided this request. The state entry does not change
@@ -1101,8 +1106,8 @@ export class AgentSession {
 	private _emitQueueUpdate(): void {
 		this._emit({
 			type: "queue_update",
-			steering: [...this._steeringMessages],
-			followUp: [...this._followUpMessages],
+			steering: this.getSteeringMessages(),
+			followUp: this.getFollowUpMessages(),
 		});
 	}
 
@@ -1191,6 +1196,12 @@ export class AgentSession {
 		}
 		// Bash executions and summaries have their own session entries.
 		if (entryId) this._entryIdsByMessage.set(message, entryId);
+		if (draft === this._deliveringInput) {
+			this._steeringMessages.delete(draft);
+			this._followUpMessages.delete(draft);
+			this._deliveringInput = undefined;
+		}
+		if (draft === this._pendingNextTurnMessages[0]) this._pendingNextTurnMessages.shift();
 		return message;
 	};
 
@@ -1199,24 +1210,19 @@ export class AgentSession {
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
-		if (event.type === "agent_end") this._nestedToolCalls?.clear();
-		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
-		// This ensures the UI sees the updated queue state
+		if (event.type === "agent_end") {
+			this._nestedToolCalls?.clear();
+			// A rejected commit leaves the input in the core queue. Make it visible again.
+			if (this._deliveringInput) {
+				this._deliveringInput = undefined;
+				this._emitQueueUpdate();
+			}
+		}
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempted = false;
-			const messageText = contentText(event.message.content, "");
-			// Check steering queue first
-			const steeringIndex = this._steeringMessages.indexOf(messageText);
-			if (steeringIndex !== -1) {
-				this._steeringMessages.splice(steeringIndex, 1);
+			if (this._steeringMessages.has(event.message) || this._followUpMessages.has(event.message)) {
+				this._deliveringInput = event.message;
 				this._emitQueueUpdate();
-			} else {
-				// Check follow-up queue
-				const followUpIndex = this._followUpMessages.indexOf(messageText);
-				if (followUpIndex !== -1) {
-					this._followUpMessages.splice(followUpIndex, 1);
-					this._emitQueueUpdate();
-				}
 			}
 			// Normalize queued images at delivery, before events and persistence see the message,
 			// so they get the same resize as idle prompts with the current model's limits (#11738).
@@ -1353,6 +1359,8 @@ export class AgentSession {
 				timestamp: Date.now(),
 			};
 			await this._extensionRunner.emit(extensionEvent);
+		} else if (event.type === "turn_cancelled") {
+			await this._extensionRunner.emit({ type: "turn_cancelled", turnIndex: this._turnIndex++ });
 		} else if (event.type === "turn_end") {
 			if (event.message.role === "assistant" && !this._boundaryDispatchedMessages.delete(event.message)) {
 				await this._dispatchTurnEndBoundary(event.message, event.toolResults);
@@ -1814,8 +1822,11 @@ export class AgentSession {
 			// A rejected host write must not be followed by more writes to the same store.
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
+		} catch (error) {
+			this._finishFailedRetry(error instanceof Error ? error.message : String(error));
+			throw error;
 		} finally {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			if (this._agentRunAbortRequested) this._finishFailedRetry("Retry cancelled");
 			this._lastAssistantMessage = undefined;
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
@@ -1826,7 +1837,7 @@ export class AgentSession {
 	/**
 	 * Prepare a run and return its starting messages: compact first when needed, emit
 	 * before_agent_start, apply the run's prompt options and tool loadout, and build the starting
-	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+	 * message followed by pending nextTurn messages (consumed at commit) and handler messages, with a
 	 * system patch first when the prompt changed.
 	 */
 	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
@@ -1864,7 +1875,6 @@ export class AgentSession {
 		}
 		// Inject any pending "nextTurn" messages as context alongside the starting message
 		messages.push(...this._pendingNextTurnMessages);
-		this._pendingNextTurnMessages = [];
 		for (const msg of result.messages) {
 			messages.push({
 				role: "custom",
@@ -1886,42 +1896,42 @@ export class AgentSession {
 		const message = this._lastAssistantMessage;
 		this._lastAssistantMessage = undefined;
 		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
+			this._finishFailedRetry("Retry cancelled");
 			return false;
 		}
 		if (!message) return this.agent.hasQueuedMessages();
 
 		if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			if (this._agentRunAbortRequested) this._finishFailedRetry("Retry cancelled");
 			this._failedResponse = message;
 			return !this._agentRunAbortRequested;
 		}
 		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
+			this._finishFailedRetry("Retry cancelled");
 			return false;
 		}
 
-		if (message.stopReason === "error" && this._retryAttempt > 0) {
-			this._emit({
-				type: "auto_retry_end",
-				success: false,
-				attempt: this._retryAttempt,
-				finalError: message.errorMessage,
-			});
-			this._retryAttempt = 0;
-		}
+		if (message.stopReason === "error") this._finishFailedRetry(message.errorMessage);
 
 		if (await this._checkCompaction(message)) {
-			return !this._agentRunAbortRequested;
+			// Only an explicit recovery, not a queue left behind by a terminal error, can restart it.
+			return (
+				!this._agentRunAbortRequested &&
+				(this._lastActivityOutcome === "completed" || this._failedResponse === message)
+			);
 		}
 
 		// The low-level loop drains both queues before agent_end. Messages queued by
 		// agent_end handlers require a fresh run before pre-settlement handlers fire.
-		return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
+		return (
+			!this._agentRunAbortRequested && this._lastActivityOutcome === "completed" && this.agent.hasQueuedMessages()
+		);
 	}
 
 	private async _runBeforeSettleBoundary(): Promise<boolean> {
-		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return this.agent.hasQueuedMessages();
+		const allowQueue = this._lastActivityOutcome === "completed";
+		if (!this._extensionRunner.hasHandlers("agent_before_settle"))
+			return allowQueue && this.agent.hasQueuedMessages();
 		this._isBeforeSettle = true;
 		this._abortDuringBeforeSettle = false;
 		try {
@@ -1933,7 +1943,7 @@ export class AgentSession {
 			this._flushPendingCustomMessages();
 			const finalContext = this._buildBoundaryContext([], "agent_before_settle");
 			if (this._abortDuringBeforeSettle) return false;
-			const shouldContinue = result.continue || this.agent.hasQueuedMessages();
+			const shouldContinue = result.continue || (allowQueue && this.agent.hasQueuedMessages());
 			if (shouldContinue && !finalContext.canContinue) {
 				if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
 				return false;
@@ -2116,11 +2126,7 @@ export class AgentSession {
 				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 			);
 		}
-		if (options.streamingBehavior === "followUp") {
-			await this._queueFollowUp(text, images);
-		} else {
-			await this._queueSteer(text, images);
-		}
+		this._enqueueUserMessage(text, images, options.streamingBehavior);
 		options.preflightResult?.("queued");
 	}
 
@@ -2205,11 +2211,7 @@ export class AgentSession {
 		let expandedText = this._expandSkillCommand(processedInput.text);
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-		if (behavior === "steer") {
-			await this._queueSteer(expandedText, processedInput.images);
-		} else {
-			await this._queueFollowUp(expandedText, processedInput.images);
-		}
+		this._enqueueUserMessage(expandedText, processedInput.images, behavior);
 		return "queued";
 	}
 
@@ -2246,34 +2248,15 @@ export class AgentSession {
 		return this._queueUserInput(text, images, "followUp", options?.source ?? "interactive");
 	}
 
-	/**
-	 * Internal: Queue a steering message (already expanded, no extension command check).
-	 */
-	private async _queueSteer(text: string, images?: ImageContent[]): Promise<void> {
-		this._steeringMessages.push(text);
-		this._emitQueueUpdate();
+	private _enqueueUserMessage(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp"): void {
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-		if (images) {
-			content.push(...images);
-		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		if (images) content.push(...images);
+		const message: UserMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
-		this.agent.steer(message);
-	}
-
-	/**
-	 * Internal: Queue a follow-up message (already expanded, no extension command check).
-	 */
-	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
-		this._followUpMessages.push(text);
+		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
+		queue.set(message, text);
+		this.agent[behavior](message);
 		this._emitQueueUpdate();
-		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-		if (images) {
-			content.push(...images);
-		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
-		if (images?.length) this._queuedMessagesWithImages.add(message);
-		this.agent.followUp(message);
 	}
 
 	/** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
@@ -2376,10 +2359,10 @@ export class AgentSession {
 	private _flushPendingCustomMessages(): void {
 		if (this._pendingCustomMessages.length === 0) return;
 
-		const pending = this._pendingCustomMessages;
-		this._pendingCustomMessages = [];
-		for (const appMessage of pending) {
-			this._appendCustomMessage(appMessage);
+		// Observers may enqueue more during publication. Flush only the original batch.
+		for (let left = this._pendingCustomMessages.length; left > 0; left--) {
+			this._appendCustomMessage(this._pendingCustomMessages[0]);
+			this._pendingCustomMessages.shift();
 		}
 	}
 
@@ -2429,10 +2412,11 @@ export class AgentSession {
 	 * @returns Object with steering and followUp arrays
 	 */
 	clearQueue(): { steering: string[]; followUp: string[] } {
-		const steering = [...this._steeringMessages];
-		const followUp = [...this._followUpMessages];
-		this._steeringMessages = [];
-		this._followUpMessages = [];
+		const steering = this._queueTexts(this._steeringMessages);
+		const followUp = this._queueTexts(this._followUpMessages);
+		this._steeringMessages.clear();
+		this._followUpMessages.clear();
+		this._deliveringInput = undefined;
 		this.agent.clearAllQueues();
 		this._emitQueueUpdate();
 		return { steering, followUp };
@@ -2440,17 +2424,25 @@ export class AgentSession {
 
 	/** Number of pending messages (includes both steering and follow-up) */
 	get pendingMessageCount(): number {
-		return this._steeringMessages.length + this._followUpMessages.length;
+		return this._steeringMessages.size + this._followUpMessages.size - (this._deliveringInput ? 1 : 0);
+	}
+
+	private _queueTexts(queue: Map<UserMessage, string>): string[] {
+		const texts: string[] = [];
+		for (const [draft, text] of queue) {
+			if (draft !== this._deliveringInput) texts.push(text);
+		}
+		return texts;
 	}
 
 	/** Get pending steering messages (read-only) */
 	getSteeringMessages(): readonly string[] {
-		return this._steeringMessages;
+		return this._queueTexts(this._steeringMessages);
 	}
 
 	/** Get pending follow-up messages (read-only) */
 	getFollowUpMessages(): readonly string[] {
-		return this._followUpMessages;
+		return this._queueTexts(this._followUpMessages);
 	}
 
 	get resourceLoader(): ResourceLoader {
@@ -2966,6 +2958,7 @@ export class AgentSession {
 	 * @returns Whether the post-run loop should call `agent.continue()` for overflow recovery or queued messages
 	 */
 	private async _checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
+		if (this.agent.isLocalFailure(assistantMessage)) return false;
 		const settings = this.settingsManager.getCompactionSettings(this.model);
 		if (!settings.enabled) return false;
 
@@ -3190,8 +3183,18 @@ export class AgentSession {
 				details = compactResult.details;
 			}
 			abortController.signal.throwIfAborted();
-
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
+			try {
+				this.sessionManager.appendCompaction(
+					summary,
+					firstKeptEntryId,
+					tokensBefore,
+					details,
+					fromExtension,
+					usage,
+				);
+			} catch (error) {
+				throw new AgentHostError(error);
+			}
 			const newEntries = this.sessionManager.getEntries();
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
@@ -3251,6 +3254,8 @@ export class AgentSession {
 					fromExtension,
 				});
 			}
+			// A failed summary may leave the old context usable. A failed write may not.
+			if (error instanceof AgentHostError) throw this.agent.state.isStreaming ? error : error.cause;
 			return false;
 		} finally {
 			if (this._autoCompactionAbortController === abortController) {
@@ -3619,6 +3624,7 @@ export class AgentSession {
 	 * Context overflow errors are NOT retryable (handled by compaction instead).
 	 */
 	private _isRetryableError(message: AssistantMessage): boolean {
+		if (this.agent.isLocalFailure(message)) return false;
 		// Context overflow is handled by compaction, not retry.
 		if (isContextOverflow(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0)) return false;
 		return isRetryableAssistantError(message);
@@ -3655,7 +3661,7 @@ export class AgentSession {
 		};
 	}
 
-	private _finishCancelledRetry(): void {
+	private _finishFailedRetry(finalError: string | undefined): void {
 		if (this._retryAttempt === 0) return;
 		const attempt = this._retryAttempt;
 		this._retryAttempt = 0;
@@ -3663,7 +3669,7 @@ export class AgentSession {
 			type: "auto_retry_end",
 			success: false,
 			attempt,
-			finalError: "Retry cancelled",
+			finalError,
 		});
 	}
 
@@ -3704,7 +3710,7 @@ export class AgentSession {
 			await sleep(delayMs, this._retryAbortController.signal);
 		} catch {
 			// Aborted during sleep - emit end event so UI can clean up
-			this._finishCancelledRetry();
+			this._finishFailedRetry("Retry cancelled");
 			return false;
 		} finally {
 			this._retryAbortController = undefined;
@@ -3838,11 +3844,14 @@ export class AgentSession {
 	private _flushPendingBashMessages(): void {
 		if (this._pendingBashMessages.length === 0) return;
 
-		for (const bashMessage of this._pendingBashMessages) {
-			this.sessionManager.appendMessage(bashMessage);
+		try {
+			while (this._pendingBashMessages.length) {
+				this.sessionManager.appendMessage(this._pendingBashMessages[0]);
+				this._pendingBashMessages.shift();
+			}
+		} finally {
+			this._refreshFinalizedContext();
 		}
-		this._pendingBashMessages = [];
-		this._refreshFinalizedContext();
 	}
 
 	// =========================================================================

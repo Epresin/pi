@@ -283,9 +283,14 @@ describe("AgentSession concurrent prompt guard", () => {
 		expect(queueEvents.some((event) => event.steering.includes("Steer from extension"))).toBe(true);
 
 		await session.abort();
-		await firstPrompt.catch(() => {});
+		await firstPrompt;
+		expect(sawSteeringMessage).toBe(false);
+		expect(session.pendingMessageCount).toBe(1);
 
+		// Aborting the first request must not send the queued input. Resume explicitly.
+		await session.prompt("Resume");
 		expect(sawSteeringMessage).toBe(true);
+		expect(session.pendingMessageCount).toBe(0);
 	});
 
 	it("should allow prompt() after previous completes", async () => {

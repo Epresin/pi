@@ -712,9 +712,9 @@ pi.on("ui_prompt_end", async (event, ctx) => {
 });
 ```
 
-#### turn_start / turn_end
+#### turn_start / turn_end / turn_cancelled
 
-Fired for each turn (one LLM response + tool calls).
+A completed turn has one LLM response plus any tool calls. If a started turn loses its queued input before a request, `turn_cancelled` fires with the same `turnIndex` instead of `turn_end`. This is a notification only: no assistant message exists for an actionable boundary.
 
 ```typescript
 pi.on("turn_start", async (event, ctx) => {

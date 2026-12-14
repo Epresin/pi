@@ -127,6 +127,8 @@ An `Agent` keeps its transcript in memory by default. A host that needs to trans
 
 `tool_execution_end` means the tool returned, not that its result is in history. A failed commit rejects `prompt()` or `continue()` without publishing `message_end` for that draft or trying to record a provider failure through the same host. Earlier commits stand; do not replay tools to repair a failed write.
 
+If a required host event fails during a tool batch, the agent stops admitting work and lets running calls finish their result hooks. With a working store it records finalized results in request order, marks undispatched calls as not started, and reports possible side effects when a result cannot safely be recorded. Then the run rejects. A rejected transcript write stops this recovery immediately: the write may already have taken effect.
+
 The optional `host.onEvent` is for required host work before observers, not for writing messages. The promise-based `runAgentLoop` and `runAgentLoopContinue` also accept a final `commit` callback when used without `Agent`.
 
 ### Request preparation and turn finalization
@@ -198,6 +200,7 @@ await agent.continue(); // Uses the queued message only because the tail is assi
 | `agent_end` | Final event for the run. Awaited subscribers for this event still count toward settlement |
 | `turn_start` | New turn begins (one LLM call + tool executions) |
 | `turn_end` | Turn completes with assistant message and tool results |
+| `turn_cancelled` | A started turn lost its input before the request. No assistant message or `turn_end` is fabricated. |
 | `message_start` | Any message begins (user, assistant, toolResult) |
 | `message_update` | **Assistant only.** Includes `assistantMessageEvent` with delta |
 | `message_end` | Message completes |
@@ -425,7 +428,11 @@ agent.clearFollowUpQueue();
 agent.clearAllQueues();
 ```
 
-Use clearSteeringQueue, clearFollowUpQueue, or clearAllQueues to drop queued messages.
+Use `clearSteeringQueue()`, `clearFollowUpQueue()` or `clearAllQueues()` to drop queued messages. The agent selects input after next-turn preparation. A message can be withdrawn until its `message_start` and leaves the queue on commit. If preparation fails, no input is consumed. If only part of an `all` batch commits, its unaccepted suffix stays queued.
+
+A new explicit user prompt includes **all** steering still pending at the end of the previous run before the new instruction. This preserves chronology even in `one-at-a-time` mode. New steering during startup follows the prompt in the usual queue mode. Follow-ups still wait for a natural stop.
+
+Aborting does not start another provider request. A tool batch still answers the calls already in the transcript. When a terminal aborted response is needed after the results, the loop records it locally.
 
 When steering messages are detected after a turn completes:
 1. All tool calls from the current assistant message have already finished
@@ -591,6 +598,8 @@ for await (const event of agentLoopContinue(context, config, undefined, streamFn
   console.log(event.type);
 }
 ```
+
+If the producer throws, `agentLoop()` and `agentLoopContinue()` finish iteration and `result()` with a terminal response instead of leaving the stream open. The promise-based runners propagate exceptions to the caller. For retractable input, provide `selectQueue` instead of the pull callbacks: the loop previews a batch, checks each original item before starting it and acknowledges it after acceptance. A pull callback that removes a message when polled owns its own recovery.
 
 These low-level streams are observational. They preserve event order, but they do not wait for your async event handling to settle before later producer phases continue. If you need message processing to act as a barrier before tool preflight, use the `Agent` class instead of raw `agentLoop()` or `agentLoopContinue()`.
 

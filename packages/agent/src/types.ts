@@ -317,6 +317,21 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	) => AgentLoopTurnUpdate | undefined | Promise<AgentLoopTurnUpdate | undefined>;
 
 	/**
+	 * Optional non-destructive queue source instead of the pull callbacks below. Select the
+	 * highest priority eligible queue, or undefined when empty. Its snapshot is revocable
+	 * until message_start; only a successful commit consumes the original entry.
+	 */
+	selectQueue?: (scope: "steering" | "any") =>
+		| {
+				peek(): AgentMessage[];
+				/** Steering retained from the previous run, before the next explicit user prompt. */
+				peekRetained?(): AgentMessage[];
+				isNext(message: AgentMessage): boolean;
+				accept(message: AgentMessage): void;
+		  }
+		| undefined;
+
+	/**
 	 * Returns steering messages to inject into the conversation mid-run.
 	 *
 	 * Called after the current assistant turn finishes executing its tool calls, unless `finishTurn` ends the run.
@@ -574,6 +589,8 @@ export type AgentEvent =
 	| { type: "agent_end"; messages: AgentMessage[] }
 	// Turn lifecycle - a turn is one assistant response + any tool calls/results
 	| { type: "turn_start" }
+	// The turn lost its input before a request. There is no assistant or actionable boundary.
+	| { type: "turn_cancelled" }
 	| { type: "turn_end"; message: AgentMessage; toolResults: ToolResultMessage[] }
 	// Message lifecycle - emitted for system, user, assistant, and toolResult messages
 	| { type: "message_start"; message: AgentMessage }
