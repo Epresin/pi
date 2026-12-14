@@ -526,6 +526,12 @@ interface ExtensionChangelogUpdate {
 	markdown: string;
 }
 
+function formatAbortMessage(retryAttempt: number): string {
+	return retryAttempt > 0
+		? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
+		: "Operation aborted";
+}
+
 interface ReasoningDropDiagnostic {
 	provider: string;
 	/** Transformation `type` of a withheld block. */
@@ -3651,8 +3657,8 @@ export class InteractiveMode {
 
 		this.footer.invalidate();
 		this.programStatus.handleEvent(event);
-		// The session file, and with it the resume command, appears when the first prompt is written, which
-		// happens after its message_end reaches listeners. The reply's message_start or the run's end sees it.
+		// The first prompt creates the session file. Check again at the reply's start or, if there is no reply,
+		// when the run settles.
 		if (event.type === "message_start" || event.type === "agent_settled") this.programResume?.reportIfNone();
 
 		switch (event.type) {
@@ -3805,22 +3811,15 @@ export class InteractiveMode {
 			case "message_end":
 				if (event.message.role === "user") break;
 				if (this.streamingComponent && event.message.role === "assistant") {
-					this.streamingMessage = event.message;
-					let errorMessage: string | undefined;
-					if (this.streamingMessage.stopReason === "aborted") {
-						const retryAttempt = this.session.retryAttempt;
-						errorMessage =
-							retryAttempt > 0
-								? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
-								: "Operation aborted";
-						this.streamingMessage.errorMessage = errorMessage;
-					}
+					// Retry wording is for display only. The session owns the completed message.
+					this.streamingMessage =
+						event.message.stopReason === "aborted"
+							? { ...event.message, errorMessage: formatAbortMessage(this.session.retryAttempt) }
+							: event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, false);
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
-						if (!errorMessage) {
-							errorMessage = this.streamingMessage.errorMessage || "Error";
-						}
+						const errorMessage = this.streamingMessage.errorMessage || "Error";
 						for (const [, component] of this.pendingTools.entries()) {
 							component.updateResult({
 								content: [{ type: "text", text: errorMessage }],
@@ -4331,16 +4330,10 @@ export class InteractiveMode {
 						this.chatContainer.addChild(component);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
-							let errorMessage: string;
-							if (message.stopReason === "aborted") {
-								const retryAttempt = this.session.retryAttempt;
-								errorMessage =
-									retryAttempt > 0
-										? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
-										: "Operation aborted";
-							} else {
-								errorMessage = message.errorMessage || "Error";
-							}
+							const errorMessage =
+								message.stopReason === "aborted"
+									? formatAbortMessage(this.session.retryAttempt)
+									: message.errorMessage || "Error";
 							component.updateResult({ content: [{ type: "text", text: errorMessage }], isError: true });
 						} else {
 							renderedPendingTools.set(content.id, component);
@@ -4444,12 +4437,11 @@ export class InteractiveMode {
 		if (!dropped) return;
 
 		// Providers report a withheld block again on every later request that replays it, so only
-		// a count above the previous response's means new losses. message_end reaches the UI before
-		// the current message is persisted, so the branch's last assistant message is the previous response.
+		// a count above the previous response's means new losses. Skip the just-committed response.
 		const branch = this.sessionManager.getBranch();
 		for (let i = branch.length - 1; i >= 0; i--) {
 			const entry = branch[i];
-			if (entry.type === "message" && entry.message.role === "assistant") {
+			if (entry.type === "message" && entry.message.role === "assistant" && entry.message !== message) {
 				const previous = getDroppedReasoning(entry.message);
 				if (previous?.diagnostic === dropped.diagnostic && dropped.count <= previous.count) return;
 				break;
@@ -4477,7 +4469,6 @@ export class InteractiveMode {
 	private maybeShowCacheMissNotice(message: AssistantMessage): void {
 		if (!this.settingsManager.getNotices().cacheMisses) return;
 
-		// Entries don't contain `message` yet: message_end fires before persistence.
 		const miss = detectCacheMiss(this.sessionManager.getEntries(), message, this.session.modelRuntime);
 		if (miss) this.addCacheMissNotice(miss);
 	}

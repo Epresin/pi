@@ -12,7 +12,8 @@ import {
 	type Transport,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai";
-import { runAgentLoop, runAgentLoopContinue } from "./agent-loop.ts";
+import { type AgentEventSink, runAgentLoop, runAgentLoopContinue } from "./agent-loop.ts";
+import { AgentHostError, type CommitMessage, finishMessage } from "./message-commit.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import type {
 	AfterToolCallContext,
@@ -111,8 +112,16 @@ function createMutableAgentState(initialState?: AgentInitialState): MutableAgent
 	};
 }
 
+/** The single host controlling transcript writes and lifecycle work, separate from observers. */
+export interface AgentHost {
+	commitMessage: CommitMessage;
+	/** Awaited before public subscribers. Errors here are not observer failures. */
+	onEvent?: AgentEventSink;
+}
+
 /** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
+	host?: AgentHost;
 	initialState?: AgentInitialState;
 	convertToLlm?: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
@@ -184,6 +193,8 @@ type ActiveRun = {
 	promise: Promise<void>;
 	resolve: () => void;
 	abortController: AbortController;
+	host?: AgentHost;
+	ended: boolean;
 	/** The public set contains an id until the last overlapping call with that id finishes. */
 	pendingCounts?: Map<string, number>;
 };
@@ -200,6 +211,8 @@ export class Agent {
 	private readonly steeringQueue: PendingMessageQueue;
 	private readonly followUpQueue: PendingMessageQueue;
 
+	/** Without a host the Agent keeps an in-memory transcript only. */
+	public host?: AgentHost;
 	public convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
 	public transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
 	public streamFunction: StreamFn;
@@ -243,6 +256,7 @@ export class Agent {
 		// Older compiled consumers may omit options or streamFn even though the current API requires them.
 		const runtimeOptions: Partial<AgentOptions> = options ?? {};
 		this._state = createMutableAgentState(runtimeOptions.initialState);
+		this.host = runtimeOptions.host;
 		this.convertToLlm = runtimeOptions.convertToLlm ?? defaultConvertToLlm;
 		this.transformContext = runtimeOptions.transformContext;
 		this.streamFunction = runtimeOptions.streamFn ?? getDefaultStreamFn();
@@ -272,7 +286,8 @@ export class Agent {
 	 *
 	 * Listener promises are awaited in subscription order and are included in
 	 * the current run's settlement. Listeners also receive the active abort
-	 * signal for the current run.
+	 * signal for the current run. Subscribers observe accepted messages; a throwing
+	 * subscriber is reported without interrupting delivery to the remaining subscribers.
 	 *
 	 * `agent_end` is the final emitted event for a run, but the agent does not
 	 * become idle until all awaited listeners for that event have settled.
@@ -447,28 +462,30 @@ export class Agent {
 		messages: AgentMessage[],
 		options: { skipInitialSteeringPoll?: boolean } = {},
 	): Promise<void> {
-		await this.runWithLifecycle(async (signal) => {
-			await runAgentLoop(
+		await this.runWithLifecycle((signal, emit, commit) =>
+			runAgentLoop(
 				messages,
 				this.createContextSnapshot(),
 				this.createLoopConfig(options),
-				(event) => this.processEvents(event),
+				emit,
 				signal,
 				this.streamFunction,
-			);
-		});
+				commit,
+			),
+		);
 	}
 
 	private async runContinuation(): Promise<void> {
-		await this.runWithLifecycle(async (signal) => {
-			await runAgentLoopContinue(
+		await this.runWithLifecycle((signal, emit, commit) =>
+			runAgentLoopContinue(
 				this.createContextSnapshot(),
 				this.createLoopConfig(),
-				(event) => this.processEvents(event),
+				emit,
 				signal,
 				this.streamFunction,
-			);
-		});
+				commit,
+			),
+		);
 	}
 
 	private createContextSnapshot(): AgentContext {
@@ -520,7 +537,9 @@ export class Agent {
 		};
 	}
 
-	private async runWithLifecycle(executor: (signal: AbortSignal) => Promise<void>): Promise<void> {
+	private async runWithLifecycle(
+		executor: (signal: AbortSignal, emit: AgentEventSink, commit?: CommitMessage) => Promise<AgentMessage[]>,
+	): Promise<void> {
 		if (this.activeRun) {
 			throw new Error("Agent is already processing.");
 		}
@@ -530,22 +549,46 @@ export class Agent {
 		const promise = new Promise<void>((resolve) => {
 			resolvePromise = resolve;
 		});
-		this.activeRun = { promise, resolve: resolvePromise, abortController };
+		const run: ActiveRun = { promise, resolve: resolvePromise, abortController, host: this.host, ended: false };
+		this.activeRun = run;
+		const emit: AgentEventSink = (event) => this.processEvents(run, event);
+		const host = run.host;
+		// A detached session must not receive late writes or forward them to a replacement.
+		const commit = host && ((draft: AgentMessage) => (this.host === host ? host.commitMessage(draft) : draft));
 
 		this._state.isStreaming = true;
 		this._state.streamingMessage = undefined;
 		this._state.errorMessage = undefined;
 
 		try {
-			await executor(abortController.signal);
+			try {
+				await executor(abortController.signal, emit, commit);
+			} catch (error) {
+				if (run.ended || error instanceof AgentHostError) throw error;
+				await this.handleRunFailure(error, abortController.signal.aborted, emit, commit);
+			}
 		} catch (error) {
-			await this.handleRunFailure(error, abortController.signal.aborted);
+			// Host failures (even while recording a synthetic failure) must not reenter the
+			// broken store or be classified as provider failures by a session retry policy.
+			const cause = error instanceof AgentHostError ? error.cause : error;
+			this._state.errorMessage = cause instanceof Error ? cause.message : String(cause);
+			if (!run.ended) {
+				await this.processEvents(run, { type: "agent_end", messages: [] }).catch((cleanup: unknown) => {
+					console.error("Agent host cleanup failed:", cleanup);
+				});
+			}
+			throw cause;
 		} finally {
 			this.finishRun();
 		}
 	}
 
-	private async handleRunFailure(error: unknown, aborted: boolean): Promise<void> {
+	private async handleRunFailure(
+		error: unknown,
+		aborted: boolean,
+		emit: AgentEventSink,
+		commit?: CommitMessage,
+	): Promise<void> {
 		const failureMessage = {
 			role: "assistant",
 			content: [{ type: "text", text: "" }],
@@ -557,10 +600,10 @@ export class Agent {
 			errorMessage: error instanceof Error ? error.message : String(error),
 			timestamp: Date.now(),
 		} satisfies AgentMessage;
-		await this.processEvents({ type: "message_start", message: failureMessage });
-		await this.processEvents({ type: "message_end", message: failureMessage });
-		await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
-		await this.processEvents({ type: "agent_end", messages: [failureMessage] });
+		await emit({ type: "message_start", message: failureMessage });
+		const message = await finishMessage(failureMessage, emit, commit);
+		await emit({ type: "turn_end", message, toolResults: [] });
+		await emit({ type: "agent_end", messages: [message] });
 	}
 
 	private finishRun(): void {
@@ -578,9 +621,8 @@ export class Agent {
 	 * considered idle later, after all awaited listeners for `agent_end` finish
 	 * and `finishRun()` clears runtime-owned state.
 	 */
-	private async processEvents(event: AgentEvent): Promise<void> {
-		const run = this.activeRun;
-		if (!run) throw new Error("Agent listener invoked outside active run");
+	private async processEvents(run: ActiveRun, event: AgentEvent): Promise<void> {
+		if (run !== this.activeRun || run.ended) return;
 		switch (event.type) {
 			case "message_start":
 				this._state.streamingMessage = event.message;
@@ -613,12 +655,28 @@ export class Agent {
 				break;
 
 			case "agent_end":
+				run.ended = true;
 				this._state.streamingMessage = undefined;
 				break;
 		}
 
-		for (const listener of this.listeners) {
-			await listener(event, run.abortController.signal);
+		let endFailure: AgentHostError | undefined;
+		if (run.host?.onEvent && run.host === this.host) {
+			try {
+				await run.host.onEvent(event);
+			} catch (error) {
+				if (event.type !== "agent_end") throw new AgentHostError(error);
+				// The run ended even if the host failed to clean up. Notify existing waiters once.
+				endFailure = new AgentHostError(error);
+			}
 		}
+		for (const listener of this.listeners) {
+			try {
+				await listener(event, run.abortController.signal);
+			} catch (error) {
+				console.error(`Agent listener error (${event.type}):`, error);
+			}
+		}
+		if (endFailure) throw endFailure;
 	}
 }

@@ -89,7 +89,9 @@ try {
 
 Session events report message updates, tool execution, queues, compaction, retries, and run lifecycle changes.
 
-`message_end` contains the authoritative completed message. `agent_end` marks the end of one low-level agent run, but automatic recovery or queued work can still follow.
+`session.subscribe()` observes `message_end` after the extension replacement hook and the session write. Treat event data as read-only; use the extension hook to change a message. Session observers do not block the run. Observer errors are logged, not retried as model failures. If a message write fails, `prompt()` rejects without publishing that message's `message_end`. Earlier messages in the same tool batch may already be in history.
+
+`agent_end` marks the end of one low-level agent run, but automatic recovery or queued work can still follow.
 
 Use `agent_settled` when the host needs to know that Pi will not continue automatically.
 

@@ -1,6 +1,9 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { Container } from "@earendil-works/pi-tui";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import type { AgentSessionEvent } from "../src/core/agent-session.ts";
+import { SessionManager } from "../src/core/session-manager.ts";
+import { AssistantMessageComponent } from "../src/modes/interactive/components/assistant-message.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
@@ -129,6 +132,55 @@ describe("InteractiveMode assistant diagnostics", () => {
 		maybeShowThinkingDropNotice.call(context, openAIMessage(["rs_1", "rs_2", "rs_3"], ["prefix_mismatch"]));
 		const output = stripAnsi(context.chatContainer.render(120).join("\n"));
 		expect(output).toContain("OpenAI dropped 3 reasoning items: prefix_mismatch (details in session)");
+	});
+});
+
+describe("InteractiveMode committed assistant messages", () => {
+	async function renderMessageEnd(sessionManager: SessionManager, completed: AssistantMessage, retryAttempt = 0) {
+		initTheme("dark");
+		const chatContainer = new Container();
+		const streamingComponent = new AssistantMessageComponent();
+		chatContainer.addChild(streamingComponent);
+		const mode = Object.assign(Object.create(InteractiveMode.prototype), {
+			isInitialized: true,
+			chatContainer,
+			streamingComponent,
+			pendingTools: new Map(),
+			ui: { requestRender: vi.fn() },
+			footer: { invalidate: vi.fn() },
+			programStatus: { handleEvent: vi.fn() },
+			runtimeHost: {
+				session: {
+					sessionManager,
+					retryAttempt,
+					modelRuntime: { getModel: () => undefined },
+					settingsManager: { getNotices: () => ({ reasoningDrops: true, cacheMisses: true }) },
+				},
+			},
+		}) as { handleEvent(event: AgentSessionEvent): Promise<void> };
+		sessionManager.appendMessage(completed);
+		await mode.handleEvent({ type: "message_end", message: completed });
+		return stripAnsi(chatContainer.render(120).join("\n"));
+	}
+
+	test("compares reasoning drops and cache usage with the preceding response, not itself", async () => {
+		const manager = SessionManager.inMemory();
+		const first = { ...message, usage: { ...message.usage, cacheWrite: 100_000 } };
+		const output = await renderMessageEnd(manager, first);
+		expect(output).toContain("Anthropic dropped 3 thinking blocks");
+		expect(output).not.toContain("Cache miss");
+
+		const next = { ...message, timestamp: 600_001, usage: { ...message.usage, cacheWrite: 110_000 } };
+		const nextOutput = await renderMessageEnd(manager, next);
+		expect(nextOutput).not.toContain("Anthropic dropped");
+		expect(nextOutput).toContain("Cache miss after 10m idle: 100k tokens re-billed");
+	});
+
+	test("shows the retry count without overwriting the committed abort reason", async () => {
+		const aborted: AssistantMessage = { ...message, stopReason: "aborted", errorMessage: "Request was aborted" };
+		const output = await renderMessageEnd(SessionManager.inMemory(), aborted, 2);
+		expect(output).toContain("Aborted after 2 retry attempts");
+		expect(aborted.errorMessage).toBe("Request was aborted");
 	});
 });
 

@@ -121,7 +121,13 @@ A host can attach transcript metadata in `prepareToolResultMessage(execution, me
 
 Tools, blocked `beforeToolCall` results, and `afterToolCall` overrides can return `terminate: true` to hint that the automatic follow-up LLM call should be skipped. The loop only stops early when every finalized tool result in that batch sets `terminate: true`. Mixed batches continue normally.
 
-When you use the `Agent` class, assistant `message_end` processing is treated as a barrier before tool preflight begins. That means `beforeToolCall` sees agent state that already includes the assistant message that requested the tool call.
+### Transcript commits
+
+An `Agent` keeps its transcript in memory by default. A host that needs to transform or store messages can provide `host.commitMessage(draft)`. Return the accepted message with the same role. The loop uses that value for tool selection, turn events and subsequent requests. For example, tool preflight starts only after the assistant message has been accepted and its `message_end` subscribers have finished.
+
+`tool_execution_end` means the tool returned, not that its result is in history. A failed commit rejects `prompt()` or `continue()` without publishing `message_end` for that draft or trying to record a provider failure through the same host. Earlier commits stand; do not replay tools to repair a failed write.
+
+The optional `host.onEvent` is for required host work before observers, not for writing messages. The promise-based `runAgentLoop` and `runAgentLoopContinue` also accept a final `commit` callback when used without `Agent`.
 
 ### Request preparation and turn finalization
 
@@ -199,7 +205,7 @@ await agent.continue(); // Uses the queued message only because the tail is assi
 | `tool_execution_update` | Tool streams progress |
 | `tool_execution_end` | Tool completes |
 
-`Agent.subscribe()` listeners are awaited in registration order. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish.
+`Agent.subscribe()` listeners observe shared, read-only data. They are awaited in registration order. A throw or rejection is logged and does not prevent other observers from running or change a tool's result. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish.
 
 ## Agent Options
 

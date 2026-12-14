@@ -17,6 +17,7 @@ import {
 	type ToolStateChanges,
 	toToolDeclaration,
 } from "@earendil-works/pi-ai";
+import { type CommitMessage, finishMessage } from "./message-commit.ts";
 import { getDefaultStreamFn } from "./stream-fn.ts";
 import { executeToolBatch } from "./tool-execution.ts";
 import type {
@@ -28,6 +29,7 @@ import type {
 	StreamFn,
 } from "./types.ts";
 
+export type { CommitMessage } from "./message-commit.ts";
 export { type RunToolCallOptions, runToolCall, type ToolCallHooks } from "./tool-execution.ts";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
@@ -113,22 +115,21 @@ export async function runAgentLoop(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	commit?: CommitMessage,
 ): Promise<AgentMessage[]> {
-	const initialMessages = declareToolChanges(context, prompts);
-	const newMessages: AgentMessage[] = [...initialMessages];
-	const currentContext: AgentContext = {
-		...context,
-		messages: [...context.messages, ...initialMessages],
-	};
+	const newMessages: AgentMessage[] = [];
+	const currentContext: AgentContext = { ...context, messages: context.messages.slice() };
 
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
-	for (const message of initialMessages) {
+	for (const message of declareToolChanges(context, prompts)) {
 		await emit({ type: "message_start", message });
-		await emit({ type: "message_end", message });
+		const accepted = await finishMessage(message, emit, commit);
+		currentContext.messages.push(accepted);
+		newMessages.push(accepted);
 	}
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), commit);
 	return newMessages;
 }
 
@@ -138,6 +139,7 @@ export async function runAgentLoopContinue(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	commit?: CommitMessage,
 ): Promise<AgentMessage[]> {
 	if (context.messages.length === 0) {
 		throw new Error("Cannot continue: no messages in context");
@@ -153,7 +155,7 @@ export async function runAgentLoopContinue(
 	await emit({ type: "agent_start" });
 	await emit({ type: "turn_start" });
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn(), commit);
 	return newMessages;
 }
 
@@ -174,6 +176,7 @@ async function runLoop(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
+	commit?: CommitMessage,
 ): Promise<void> {
 	let currentContext = initialContext;
 	let config = initialConfig;
@@ -217,9 +220,9 @@ async function runLoop(
 			// Process prepared and queued messages before the next assistant response.
 			for (const message of declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages])) {
 				await emit({ type: "message_start", message });
-				await emit({ type: "message_end", message });
-				currentContext.messages.push(message);
-				newMessages.push(message);
+				const accepted = await finishMessage(message, emit, commit);
+				currentContext.messages.push(accepted);
+				newMessages.push(accepted);
 			}
 			pendingMessages = [];
 
@@ -246,7 +249,7 @@ async function runLoop(
 			}
 
 			// Stream assistant response
-			const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
+			const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction, commit);
 			newMessages.push(message);
 
 			if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -268,7 +271,15 @@ async function runLoop(
 			const toolResults: ToolResultMessage[] = [];
 			hasMoreToolCalls = false;
 			if (toolCalls.length > 0) {
-				const executedToolBatch = await executeToolBatch(toolCalls, currentContext, message, config, signal, emit);
+				const executedToolBatch = await executeToolBatch(
+					toolCalls,
+					currentContext,
+					message,
+					config,
+					signal,
+					emit,
+					commit,
+				);
 				toolResults.push(...executedToolBatch.messages);
 				hasMoreToolCalls = !executedToolBatch.terminate;
 
@@ -385,6 +396,7 @@ async function streamAssistantResponse(
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
 	streamFunction: StreamFn,
+	commit?: CommitMessage,
 ): Promise<AssistantMessage> {
 	// Apply context transform if configured (AgentMessage[] → AgentMessage[])
 	let messages = context.messages;
@@ -407,19 +419,13 @@ async function streamAssistantResponse(
 		identity: mergeClientIdentity(DEFAULT_AGENT_IDENTITY, config.identity),
 		signal,
 	});
-	// Record the requested level, whichever stream function answered.
-	const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
-
-	let partialMessage: AssistantMessage | null = null;
-	let addedPartial = false;
-
-	for await (const event of response) {
+	// Stream partials to observers without adding drafts to the transcript.
+	let started = false;
+	stream: for await (const event of response) {
 		switch (event.type) {
 			case "start":
-				partialMessage = event.partial;
-				context.messages.push(partialMessage);
-				addedPartial = true;
-				await emit({ type: "message_start", message: { ...partialMessage } });
+				started = true;
+				await emit({ type: "message_start", message: { ...event.partial } });
 				break;
 
 			case "text_start":
@@ -431,41 +437,25 @@ async function streamAssistantResponse(
 			case "toolcall_start":
 			case "toolcall_delta":
 			case "toolcall_end":
-				if (partialMessage) {
-					partialMessage = event.partial;
-					context.messages[context.messages.length - 1] = partialMessage;
+				if (started) {
 					await emit({
 						type: "message_update",
 						assistantMessageEvent: event,
-						message: { ...partialMessage },
+						message: { ...event.partial },
 					});
 				}
 				break;
 
 			case "done":
-			case "error": {
-				const finalMessage = await result();
-				if (addedPartial) {
-					context.messages[context.messages.length - 1] = finalMessage;
-				} else {
-					context.messages.push(finalMessage);
-				}
-				if (!addedPartial) {
-					await emit({ type: "message_start", message: { ...finalMessage } });
-				}
-				await emit({ type: "message_end", message: finalMessage });
-				return finalMessage;
-			}
+			case "error":
+				break stream;
 		}
 	}
 
-	const finalMessage = await result();
-	if (addedPartial) {
-		context.messages[context.messages.length - 1] = finalMessage;
-	} else {
-		context.messages.push(finalMessage);
-		await emit({ type: "message_start", message: { ...finalMessage } });
-	}
-	await emit({ type: "message_end", message: finalMessage });
-	return finalMessage;
+	// Record the requested level, whichever stream function answered.
+	const draft = Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
+	if (!started) await emit({ type: "message_start", message: { ...draft } });
+	const message = await finishMessage(draft, emit, commit);
+	context.messages.push(message);
+	return message;
 }

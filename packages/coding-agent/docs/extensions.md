@@ -755,7 +755,7 @@ Fired for message lifecycle updates.
 
 - `message_start` and `message_end` fire for every message, including user, assistant, tool-result, and custom messages.
 - `message_update` fires for assistant streaming updates.
-- `message_end` handlers can return `{ message }` to replace the finalized message. The replacement must keep the same `role`.
+- `pi.on("message_end", ...)` runs before the session accepts the message. Return `{ message }` to replace it, keeping the same `role`. The accepted value determines which tool calls run and what goes into history. SDK `session.subscribe()` listeners receive `message_end` only after the write succeeds.
 
 ```typescript
 pi.on("message_start", async (event, ctx) => {

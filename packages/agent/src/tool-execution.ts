@@ -1,6 +1,7 @@
 /** Shared execution pipeline for model calls, programmatic calls and nested tools. */
 import { type AssistantMessage, type ToolResultMessage, validateToolArguments } from "@earendil-works/pi-ai";
 import type { AgentEventSink } from "./agent-loop.ts";
+import { AgentHostError, type CommitMessage, finishMessage } from "./message-commit.ts";
 import type {
 	AgentContext,
 	AgentLoopConfig,
@@ -293,6 +294,7 @@ export async function executeToolBatch(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	emit: AgentEventSink,
+	commitMessage?: CommitMessage,
 ): Promise<{ messages: ToolResultMessage[]; terminate: boolean }> {
 	// Best-effort parsing can salvage valid but incomplete arguments from a truncated message.
 	// Pair every call with an error without consulting tools or running any hooks.
@@ -309,11 +311,16 @@ export async function executeToolBatch(
 	type BatchResult = { outcome: AgentToolCallOutcome; execution?: ToolExecution };
 	async function commit({ outcome, execution }: BatchResult): Promise<void> {
 		const message = createToolResultMessage(outcome);
-		const preparing = execution && config.prepareToolResultMessage?.(execution, message);
-		if (preparing) await preparing;
+		if (execution && config.prepareToolResultMessage) {
+			try {
+				const preparing = config.prepareToolResultMessage(execution, message);
+				if (preparing) await preparing;
+			} catch (error) {
+				throw new AgentHostError(error);
+			}
+		}
 		await emit({ type: "message_start", message });
-		await emit({ type: "message_end", message });
-		messages.push(message);
+		messages.push(await finishMessage(message, emit, commitMessage));
 		if (outcome.result.terminate !== true) terminate = false;
 	}
 
@@ -362,9 +369,17 @@ export async function executeToolBatch(
 		throw error;
 	}
 	if (!sequential) {
-		const outcomes = await Promise.all(
-			pending.map(({ prepared, options }) => (prepared.kind === "immediate" ? prepared : run(prepared, options))),
+		const calls = pending.map(({ prepared, options }) =>
+			prepared.kind === "immediate" ? prepared : run(prepared, options),
 		);
+		let outcomes: BatchResult[];
+		try {
+			outcomes = await Promise.all(calls);
+		} catch (error) {
+			// A host failure ends the run, but already dispatched work still belongs to it.
+			await Promise.allSettled(calls);
+			throw error;
+		}
 		for (const outcome of outcomes) await commit(outcome);
 	}
 	return { messages, terminate };

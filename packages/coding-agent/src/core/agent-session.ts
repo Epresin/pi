@@ -4,7 +4,7 @@
  * This class is shared between all run modes (interactive, print, rpc).
  * It encapsulates:
  * - Agent state access
- * - Event subscription with automatic session persistence
+ * - Message commit and lifecycle notifications
  * - Model and thinking level management
  * - Compaction (manual and auto)
  * - Bash execution
@@ -93,7 +93,6 @@ import {
 	ExtensionRunner,
 	type ExtensionUIContext,
 	type InputSource,
-	type MessageEndEvent,
 	type MessageStartEvent,
 	type MessageUpdateEvent,
 	type ReplacedSessionContext,
@@ -428,7 +427,6 @@ export class AgentSession {
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
 
 	// Event subscription state
-	private _unsubscribeAgent?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
 	private _isAgentRunActive = false;
 	private _promptPreflightCount = 0;
@@ -540,9 +538,7 @@ export class AgentSession {
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 
-		// Always subscribe to agent events for internal handling
-		// (session persistence, extensions, auto-compaction, retry logic)
-		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
+		this.agent.host = { commitMessage: this._commitMessage, onEvent: this._handleAgentEvent };
 		// The agent and nested calls share hooks that read the current runner after reload.
 		this.agent.beforeToolCall = this._beforeToolCall;
 		this.agent.afterToolCall = this._afterToolCall;
@@ -1085,10 +1081,20 @@ export class AgentSession {
 		});
 	}
 
-	/** Emit an event to all listeners */
+	/** Session observers do not participate in commits or delay the run. */
 	private _emit(event: AgentSessionEvent): void {
-		for (const l of this._eventListeners) {
-			l(event);
+		for (const listener of this._eventListeners) {
+			try {
+				// Public void callbacks may actually return promises or incidental values like Array.push's length.
+				const result: unknown = listener(event);
+				if (result !== null && typeof result === "object" && "then" in result) {
+					void Promise.resolve(result).catch((error: unknown) => {
+						console.error(`Session listener error (${event.type}):`, error);
+					});
+				}
+			} catch (error) {
+				console.error(`Session listener error (${event.type}):`, error);
+			}
 		}
 	}
 
@@ -1149,7 +1155,46 @@ export class AgentSession {
 		this._resolveIdleWaitIfIdle();
 	}
 
-	/** Internal handler for agent events - shared by subscribe and reconnect */
+	/** Extensions may replace a draft. Only the accepted message reaches the loop and observers. */
+	private readonly _commitMessage = async (draft: AgentMessage): Promise<AgentMessage> => {
+		const replacement = await this._extensionRunner.emitMessageEnd({ type: "message_end", message: draft });
+		// Synchronous disposal may have detached this session while an extension was awaiting.
+		if (this.agent.host?.commitMessage !== this._commitMessage) return draft;
+		let message = replacement ?? draft;
+		// Untyped extension replacements may have null/missing content.
+		if (
+			replacement &&
+			(replacement.role === "user" ||
+				replacement.role === "assistant" ||
+				replacement.role === "toolResult" ||
+				replacement.role === "custom") &&
+			replacement.content == null
+		) {
+			message = { ...replacement, content: [] };
+		}
+
+		let entryId: string | undefined;
+		if (message.role === "custom") {
+			entryId = this.sessionManager.appendCustomMessageEntry(
+				message.customType,
+				message.content,
+				message.display,
+				message.details,
+			);
+		} else if (
+			message.role === "system" ||
+			message.role === "user" ||
+			message.role === "assistant" ||
+			message.role === "toolResult"
+		) {
+			entryId = this.sessionManager.appendMessage(message);
+		}
+		// Bash executions and summaries have their own session entries.
+		if (entryId) this._entryIdsByMessage.set(message, entryId);
+		return message;
+	};
+
+	/** Coordinate the run and forward events after any corresponding message commit. */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
@@ -1185,47 +1230,17 @@ export class AgentSession {
 		await this._emitExtensionEvent(event);
 		this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);
 
-		// Handle session persistence
-		if (event.type === "message_end") {
-			let entryId: string | undefined;
-			// Check if this is a custom message from extensions
-			if (event.message.role === "custom") {
-				// Persist as CustomMessageEntry
-				entryId = this.sessionManager.appendCustomMessageEntry(
-					event.message.customType,
-					event.message.content,
-					event.message.display,
-					event.message.details,
-				);
-			} else if (
-				event.message.role === "system" ||
-				event.message.role === "user" ||
-				event.message.role === "assistant" ||
-				event.message.role === "toolResult"
-			) {
-				// Regular LLM message - persist as SessionMessageEntry
-				entryId = this.sessionManager.appendMessage(event.message);
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			const assistantMsg = event.message;
+			this._lastAssistantMessage = assistantMsg;
+			if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
+				this._overflowRecoveryAttempted = false;
 			}
-			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
-			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
-			if (event.message.role === "assistant") {
-				const assistantMsg = event.message as AssistantMessage;
-				this._lastAssistantMessage = assistantMsg;
-				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
-					this._overflowRecoveryAttempted = false;
-				}
-
-				// Reset retry counter immediately on successful assistant response
-				// This prevents accumulation across multiple LLM calls within a turn
-				if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
-					this._emit({
-						type: "auto_retry_end",
-						success: true,
-						attempt: this._retryAttempt,
-					});
-					this._retryAttempt = 0;
-				}
+			// A successful intermediate turn also ends a retry sequence.
+			if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
+				this._emit({ type: "auto_retry_end", success: true, attempt: this._retryAttempt });
+				this._retryAttempt = 0;
 			}
 		}
 
@@ -1325,23 +1340,6 @@ export class AgentSession {
 		return undefined;
 	}
 
-	private _replaceMessageInPlace(target: AgentMessage, replacement: AgentMessage): void {
-		// Agent-core stores the finalized message object in its state before emitting message_end.
-		// SessionManager persistence happens later in _handleAgentEvent() with event.message.
-		// Mutating this object in place keeps agent state, later turn/agent events, listeners,
-		// and the eventual SessionManager.appendMessage(event.message) persistence in sync.
-		if (target === replacement) {
-			return;
-		}
-
-		const targetRecord = target as unknown as Record<string, unknown>;
-		for (const key of Object.keys(targetRecord)) {
-			delete targetRecord[key];
-		}
-		Object.assign(targetRecord, replacement);
-	}
-
-	/** Emit extension events based on agent events */
 	private async _emitExtensionEvent(event: AgentEvent): Promise<void> {
 		if (event.type === "agent_start") {
 			this._turnIndex = 0;
@@ -1373,25 +1371,6 @@ export class AgentSession {
 				assistantMessageEvent: event.assistantMessageEvent,
 			};
 			await this._extensionRunner.emit(extensionEvent);
-		} else if (event.type === "message_end") {
-			const extensionEvent: MessageEndEvent = {
-				type: "message_end",
-				message: event.message,
-			};
-			const replacement = await this._extensionRunner.emitMessageEnd(extensionEvent);
-			if (replacement) {
-				// Untyped extension handlers can return messages with null/missing content;
-				// normalize so it never enters agent state or session history.
-				const normalized =
-					(replacement.role === "user" ||
-						replacement.role === "assistant" ||
-						replacement.role === "toolResult" ||
-						replacement.role === "custom") &&
-					replacement.content == null
-						? ({ ...replacement, content: [] } as AgentMessage)
-						: replacement;
-				this._replaceMessageInPlace(event.message, normalized);
-			}
 		} else if (event.type === "tool_execution_start") {
 			const extensionEvent: ToolExecutionStartEvent = {
 				type: "tool_execution_start",
@@ -1424,7 +1403,7 @@ export class AgentSession {
 
 	/**
 	 * Subscribe to agent events.
-	 * Session persistence is handled internally (saves messages on message_end).
+	 * message_end observes the final message after the session accepted it.
 	 * Multiple listeners can be added. Returns unsubscribe function for this listener.
 	 */
 	subscribe(listener: AgentSessionEventListener): () => void {
@@ -1437,14 +1416,6 @@ export class AgentSession {
 				this._eventListeners.splice(index, 1);
 			}
 		};
-	}
-
-	/** Disconnect from agent events during disposal. */
-	private _disconnectFromAgent(): void {
-		if (this._unsubscribeAgent) {
-			this._unsubscribeAgent();
-			this._unsubscribeAgent = undefined;
-		}
 	}
 
 	/**
@@ -1465,7 +1436,7 @@ export class AgentSession {
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
-		this._disconnectFromAgent();
+		if (this.agent.host?.onEvent === this._handleAgentEvent) this.agent.host = undefined;
 		this._eventListeners = [];
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = undefined;
@@ -1809,26 +1780,25 @@ export class AgentSession {
 		this._agentRunAbortRequested = false;
 		let messages: AgentMessage[];
 		try {
-			messages = await this._prepareRun(trigger);
+			try {
+				messages = await this._prepareRun(trigger);
+			} finally {
+				// Even if preparation fails, messages held during startup belong before the prompt.
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+			}
+			onStarted?.();
+			// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
+			this._failedResponse = undefined;
+			this._recordSelection();
+			// The run records the loadout; drop restored tools that did not register by now.
+			this._pendingToolNames.clear();
 		} catch (error) {
 			this._isAgentRunActive = false;
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
 			this._resolveIdleWaitIfIdle();
 			throw error;
 		}
-		// Messages held while the run was starting go before its starting messages, as they would
-		// have while idle. No run exists yet, so they cannot split a tool call from its result.
-		this._flushPendingBashMessages();
-		this._flushPendingCustomMessages();
-		onStarted?.();
 
-		// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
-		this._failedResponse = undefined;
-		this._recordSelection();
-		// The run records the loadout in the transcript; restored tools that did not register by now
-		// are dropped, so a tool that never registers does not stay pending.
-		this._pendingToolNames.clear();
 		try {
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
@@ -1841,12 +1811,14 @@ export class AgentSession {
 				if (this._agentRunAbortRequested) break;
 				await this.agent.continue();
 			}
-		} finally {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
-			this._failedResponse = undefined;
-			this._runSystemPromptOptions = undefined;
+			// A rejected host write must not be followed by more writes to the same store.
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
+		} finally {
+			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			this._lastAssistantMessage = undefined;
+			this._failedResponse = undefined;
+			this._runSystemPromptOptions = undefined;
 			await this._emitAgentSettled();
 		}
 	}
