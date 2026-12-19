@@ -17,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.unstubAllEnvs();
 	if (originalSkipVersionCheck === undefined) {
 		delete process.env.PI_SKIP_VERSION_CHECK;
 	} else {
@@ -56,6 +57,54 @@ describe("version checks", () => {
 				}),
 			}),
 		);
+	});
+
+	it("checks only the EPI repository for a newer complete EPI release", async () => {
+		vi.stubEnv("PI_EPI_REPO", undefined);
+		vi.stubEnv("PI_SKIP_VERSION_CHECK", undefined);
+		vi.stubEnv("GITHUB_TOKEN", "test-token");
+		const fetchMock = vi.fn(async () =>
+			Response.json({
+				tag_name: "v1.9.0-epr.10",
+				html_url: "https://example.invalid/not-the-release",
+				assets: [{ name: "epi-v1.9.0-epr.10.tar.gz" }, { name: "SHA256SUMS.txt" }],
+			}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		await expect(checkForNewPiVersion("1.9.0-epr.9")).resolves.toEqual({
+			version: "1.9.0-epr.10",
+			releaseUrl: "https://github.com/Epresin/pi/releases/tag/v1.9.0-epr.10",
+		});
+		expect(fetchMock).toHaveBeenCalledWith(
+			"https://api.github.com/repos/Epresin/pi/releases/latest",
+			expect.objectContaining({
+				headers: expect.objectContaining({ Authorization: "Bearer test-token" }),
+			}),
+		);
+		await expect(checkForNewPiVersion("1.9.0-epr.10")).resolves.toBeUndefined();
+	});
+
+	it("rejects upstream tags, invalid tags and incomplete assets without falling back to npm", async () => {
+		vi.stubEnv("PI_EPI_REPO", "test/epi");
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		for (const tag of ["v1.10.0", "v1.9.0-epr.10/other", "v1.9.0-epr.10"]) {
+			fetchMock.mockResolvedValueOnce(
+				Response.json({
+					tag_name: tag,
+					assets: [{ name: "epi-v1.9.0-epr.9.tar.gz" }, { name: "SHA256SUMS.txt" }],
+				}),
+			);
+			await expect(getLatestPiRelease("1.9.0-epr.8")).resolves.toBeUndefined();
+		}
+		expect(fetchMock).toHaveBeenCalledTimes(3);
+		expect(fetchMock).toHaveBeenCalledWith(
+			"https://api.github.com/repos/test/epi/releases/latest",
+			expect.anything(),
+		);
+		vi.stubEnv("PI_OFFLINE", "1");
+		await expect(getLatestPiRelease("1.9.0-epr.8")).resolves.toBeUndefined();
+		expect(fetchMock).toHaveBeenCalledTimes(3);
 	});
 
 	it("retries a transient version request when explicitly requested", async () => {

@@ -39,10 +39,16 @@ import { DefaultResourceLoader, formatPackageInstallWarning, isBuiltinExtension 
 import { SettingsManager } from "./core/settings-manager.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "./core/trust-manager.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./utils/child-process.ts";
+import { runEpiSelfUpdate } from "./utils/epi-self-update.ts";
 import { canonicalizePath, getCwdRelativePath } from "./utils/paths.ts";
 import { getPiUserAgent } from "./utils/pi-user-agent.ts";
 import { stripBom } from "./utils/text.ts";
-import { formatVersionCheckError, getLatestPiRelease, isNewerPackageVersion } from "./utils/version-check.ts";
+import {
+	formatVersionCheckError,
+	getLatestPiRelease,
+	isEpiVersion,
+	isNewerPackageVersion,
+} from "./utils/version-check.ts";
 import {
 	cleanupWindowsSelfUpdateQuarantine,
 	quarantineWindowsNativeDependencies,
@@ -1173,7 +1179,8 @@ export async function handlePackageCommand(
 						settingsManager.getGlobalSettings().selfUpdateCommand,
 					);
 					// A configured command is explicit user intent, so it replaces the managed install path too.
-					const managedInstallRoot = configuredSelfUpdateArgv ? undefined : getActiveManagedInstallRoot();
+					const epi = isEpiVersion(VERSION);
+					const managedInstallRoot = configuredSelfUpdateArgv || epi ? undefined : getActiveManagedInstallRoot();
 					if (managedInstallRoot && options.force) {
 						console.error(
 							chalk.red(
@@ -1189,6 +1196,13 @@ export async function handlePackageCommand(
 					}
 					if (configuredSelfUpdateArgv) {
 						await runConfiguredSelfUpdate(configuredSelfUpdateArgv, selfUpdatePlan);
+						return true;
+					}
+					if (epi) {
+						console.log(chalk.dim(`Updating ${APP_NAME} from GitHub release v${selfUpdatePlan.version}...`));
+						const { cliPath, symlinkUpdated } = await runEpiSelfUpdate(selfUpdatePlan.version);
+						console.log(chalk.green(`Updated ${APP_NAME} from ${VERSION} to ${selfUpdatePlan.version}`));
+						if (!symlinkUpdated) console.log(chalk.dim(`Installed CLI at ${cliPath}`));
 						return true;
 					}
 					if (managedInstallRoot) {

@@ -25,6 +25,12 @@ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { handlePackageCommand } from "../src/package-manager-cli.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
+// These fixtures exercise upstream npm/managed installs, not the GitHub release updater.
+vi.mock("../src/config.ts", async (importOriginal) => {
+	const actual = await importOriginal<{ VERSION: string }>();
+	return { ...actual, VERSION: actual.VERSION.replace(/-epr\.\d+$/, "") };
+});
+
 describe("package commands", () => {
 	let tempDir: string;
 	let agentDir: string;
