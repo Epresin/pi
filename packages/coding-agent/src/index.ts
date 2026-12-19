@@ -1,4 +1,5 @@
 // Bundled extensions
+export { createCodexUiExtension } from "./bundled/codex-ui/index.ts";
 export { createWebRunExtension } from "./bundled/codex-web/index.ts";
 
 export { type Args, parseArgs } from "./cli/args.ts";
@@ -181,6 +182,9 @@ export type {
 	ToolExecutionUpdateEvent,
 	ToolExposure,
 	ToolInfo,
+	ToolLayout,
+	ToolLayoutContext,
+	ToolLayoutItem,
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,

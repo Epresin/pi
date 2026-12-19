@@ -104,6 +104,11 @@ export class AssistantMessageComponent extends Container {
 		}
 	}
 
+	/** An assistant turn with only tool calls or fully hidden thinking occupies no transcript rows. */
+	get hasVisibleContent(): boolean {
+		return this.contentContainer.children.length > 0;
+	}
+
 	override render(width: number): readonly string[] {
 		const lines = super.render(width);
 		if (this.hasToolCalls || lines.length === 0) {

@@ -521,6 +521,8 @@ export interface ToolRenderContext<TState = any, TArgs = any> extends Keybinding
 	durationMs: number | undefined;
 	/** Horizontal padding configured by the outputPad setting. Renderers with `renderShell: "self"` apply it themselves. */
 	outputPad: number;
+	/** A transcript layout owns the padding and status decoration around this row. */
+	unframed?: boolean;
 }
 
 /**
@@ -724,7 +726,41 @@ export interface ToolDefinition<
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;
 
-export type ToolRenderers = Pick<AnyToolDefinition, "renderShell" | "renderCall" | "renderResult">;
+/** A snapshot of one top-level call, with its original, unboxed TUI component. */
+export interface ToolLayoutItem {
+	readonly toolCallId: string;
+	readonly toolName: string;
+	readonly cwd: string;
+	readonly args: unknown;
+	readonly argsComplete: boolean;
+	readonly isPartial: boolean;
+	readonly expanded: boolean;
+	readonly outputPad: number;
+	readonly result?: {
+		readonly content: readonly { readonly type: string; readonly text?: string }[];
+		readonly details?: unknown;
+		readonly isError: boolean;
+		readonly durationMs?: number;
+	};
+	readonly component: Component;
+	/** Expand this call in place, including its native tool-specific detail view. */
+	setExpanded(expanded: boolean): void;
+}
+
+/** Live viewport information for layouts that animate rows in terminal scrollback. */
+export interface ToolLayoutContext extends KeybindingHints {
+	readonly mode: TUI["mode"];
+	readonly rows: number;
+	requestRender(): void;
+}
+
+/** Lay out adjacent calls sharing this function. The TUI rebuilds the view when the items change. */
+export type ToolLayout = (items: readonly ToolLayoutItem[], theme: Theme, context: ToolLayoutContext) => Component;
+
+export type ToolRenderers = Pick<AnyToolDefinition, "renderShell" | "renderCall" | "renderResult"> & {
+	/** TUI only. Reuse one function across calls. It owns spacing and framing; self-framed tools opt out. */
+	layout?: ToolLayout;
+};
 
 /**
  * Chooses how calls to a tool are drawn, including tools that are not registered. `next()` returns

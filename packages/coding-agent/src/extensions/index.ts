@@ -1,3 +1,4 @@
+import { codexUiExtension } from "../bundled/codex-ui/index.ts";
 import { codexWebExtension } from "../bundled/codex-web/index.ts";
 import type { InlineExtension } from "../core/extensions/types.ts";
 import { createToolDefinition } from "../core/tools/index.ts";
@@ -29,6 +30,7 @@ function fileTool(name: "read" | "edit" | "write"): InlineExtension {
 }
 
 export const builtInExtensions: InlineExtension[] = [
+	codexUiExtension,
 	{ name: "llama.cpp", factory: llamaExtension, builtin: true },
 	// An extension with a conflicting tool or command replaces the entire built-in extension.
 	fileTool("read"),

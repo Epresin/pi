@@ -22,6 +22,12 @@ To include files or images:
 
 Pi shows each tool call and result while it works. Press `Ctrl+O` to expand or collapse tool output. Press `Ctrl+T` to show or hide thinking blocks.
 
+EPI's `builtin:codex-ui` extension places adjacent tool calls together, using the current theme. A working dot pulses while a call is pending. `↗ background` marks a task receipt, **not** a successful result. The result arrives separately. The terminal title also animates while the agent works.
+
+Consecutive file reads and simple searches appear as `Exploring` or `Explored`. Click the summary to see the original calls and output. Edits, failed calls, image results and background receipts stay separate. A collapsed Codemode row shows actions, failures and timing. Expand it to inspect the script and output. Grouping is for display only, not a check that a command is safe.
+
+For Pi's standard layout, disable `codex-ui` in `pi config` or add `"-builtin:codex-ui"` to the `extensions` array in `settings.json` and run `/reload`. This doesn't change your theme or enabled tools. Extension authors can supply a [tool layout](tool-layout.md) without replacing the tools.
+
 The startup header lists the instructions and resources Pi loaded. The editor border indicates the current thinking level. The footer updates as the model uses context and reports usage.
 
 Pi does not ask before every tool call. Review commands and changed files, and use a sandbox for untrusted or unattended work. See [Security](security.md).

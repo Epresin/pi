@@ -35,15 +35,19 @@ type EditCallRenderComponent = Box & {
 	previewPending?: boolean;
 	settledError?: boolean;
 };
-function createEditCallRenderComponent(): EditCallRenderComponent {
-	return Object.assign(new Box(1, 1, (text: string) => text), {
+function createEditCallRenderComponent(unframed: boolean): EditCallRenderComponent {
+	return Object.assign(unframed ? new Box(0, 0) : new Box(1, 1), {
 		preview: undefined as EditPreview | undefined,
 		previewArgsKey: undefined as string | undefined,
 		previewPending: false,
 		settledError: false,
 	});
 }
-function getEditCallRenderComponent(state: EditRenderState, lastComponent: unknown): EditCallRenderComponent {
+function getEditCallRenderComponent(
+	state: EditRenderState,
+	lastComponent: unknown,
+	unframed = false,
+): EditCallRenderComponent {
 	if (lastComponent instanceof Box) {
 		const component = lastComponent as EditCallRenderComponent;
 		state.callComponent = component;
@@ -52,7 +56,7 @@ function getEditCallRenderComponent(state: EditRenderState, lastComponent: unkno
 	if (state.callComponent) {
 		return state.callComponent;
 	}
-	const component = createEditCallRenderComponent();
+	const component = createEditCallRenderComponent(unframed);
 	state.callComponent = component;
 	return component;
 }
@@ -133,10 +137,12 @@ function buildEditCallComponent(
 	args: RenderableEditArgs | undefined,
 	theme: Theme,
 	cwd: string,
-	outputPad: number,
+	outputPad: number | undefined,
 ): EditCallRenderComponent {
-	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
-	component.setPaddingX(outputPad);
+	if (outputPad !== undefined) {
+		component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
+		component.setPaddingX(outputPad);
+	}
 	component.clear();
 	component.addChild(new Text(formatEditCall(args, theme, cwd), 0, 0));
 
@@ -172,7 +178,7 @@ function setEditPreview(
 
 export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
-		const component = getEditCallRenderComponent(context.state, context.lastComponent);
+		const component = getEditCallRenderComponent(context.state, context.lastComponent, context.unframed);
 		const previewInput = getRenderablePreviewInput(args as RenderableEditArgs | undefined);
 		const argsKey = previewInput ? JSON.stringify({ path: previewInput.path, edits: previewInput.edits }) : undefined;
 
@@ -199,7 +205,7 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 			args as RenderableEditArgs | undefined,
 			theme,
 			context.cwd,
-			context.outputPad,
+			context.unframed ? undefined : context.outputPad,
 		);
 	},
 	renderResult(result, _options, theme, context) {
@@ -228,7 +234,7 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 					context.args as RenderableEditArgs | undefined,
 					theme,
 					context.cwd,
-					context.outputPad,
+					context.unframed ? undefined : context.outputPad,
 				);
 			}
 		}
@@ -246,7 +252,7 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 			return component;
 		}
 		component.addChild(new Spacer(1));
-		component.addChild(new Text(output, context.outputPad, 0));
+		component.addChild(new Text(output, context.unframed ? 0 : context.outputPad, 0));
 		return component;
 	},
 };

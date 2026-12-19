@@ -10,7 +10,13 @@ import {
 	type TUI,
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
-import type { ToolDefinition, ToolRenderContext, ToolRenderers } from "../../../core/extensions/types.ts";
+import type {
+	ToolDefinition,
+	ToolLayout,
+	ToolLayoutItem,
+	ToolRenderContext,
+	ToolRenderers,
+} from "../../../core/extensions/types.ts";
 
 /** What this component needs from a tool: how to draw it, without executing it. */
 export type { ToolRenderers };
@@ -50,7 +56,7 @@ export class ToolExecutionComponent extends Container {
 	private outputPad: number;
 	private isPartial = true;
 	private toolDefinition?: ToolRenderers;
-	private ui: TUI;
+	private ui: Pick<TUI, "requestRender">;
 	private cwd: string;
 	private executionStarted = false;
 	private argsComplete = false;
@@ -63,6 +69,7 @@ export class ToolExecutionComponent extends Container {
 		durationMs?: number;
 	};
 	private hideComponent = false;
+	private layoutItem?: ToolLayoutItem;
 
 	constructor(
 		toolName: string,
@@ -70,7 +77,7 @@ export class ToolExecutionComponent extends Container {
 		args: any,
 		options: ToolExecutionOptions = {},
 		toolDefinition: ToolRenderers | ToolDefinition<any, any, any> | undefined,
-		ui: TUI,
+		ui: Pick<TUI, "requestRender">,
 		cwd: string,
 	) {
 		super();
@@ -84,7 +91,7 @@ export class ToolExecutionComponent extends Container {
 		this.ui = ui;
 		this.cwd = cwd;
 
-		this.addChild(new Spacer(1));
+		if (!this.layout) this.addChild(new Spacer(1));
 
 		// Always create all shell variants. contentBox is used for default renderer-based composition.
 		// selfRenderContainer is used when the tool renders its own framing.
@@ -95,7 +102,7 @@ export class ToolExecutionComponent extends Container {
 		this.selfRenderContainer = new Container();
 
 		if (this.hasRendererDefinition()) {
-			this.addChild(this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox);
+			this.addChild(this.getRenderShell() === "default" ? this.contentBox : this.selfRenderContainer);
 		} else {
 			this.addChild(this.contentTextRegion);
 		}
@@ -115,8 +122,35 @@ export class ToolExecutionComponent extends Container {
 		return this.toolDefinition !== undefined;
 	}
 
-	private getRenderShell(): "default" | "self" {
-		return this.toolDefinition?.renderShell ?? "default";
+	get layout(): ToolLayout | undefined {
+		return this.toolDefinition?.renderShell === "self" ? undefined : this.toolDefinition?.layout;
+	}
+
+	private getRenderShell(): "default" | "self" | "layout" {
+		return this.layout ? "layout" : (this.toolDefinition?.renderShell ?? "default");
+	}
+
+	/** Keep identity until the next display update, even when a layout hides the native row. */
+	getLayoutItem(): ToolLayoutItem {
+		if (this.argsPending) this.updateDisplay();
+		this.layoutItem ??= {
+			toolCallId: this.toolCallId,
+			toolName: this.toolName,
+			cwd: this.cwd,
+			args: this.args,
+			// Replay and calls first seen at execution start skip setArgsComplete().
+			argsComplete: this.argsComplete || this.executionStarted || !this.isPartial,
+			isPartial: this.isPartial,
+			expanded: this.expanded,
+			outputPad: this.outputPad,
+			result: this.result,
+			component: this,
+			setExpanded: (expanded) => {
+				this.setExpanded(expanded);
+				this.ui.requestRender();
+			},
+		};
+		return this.layoutItem;
 	}
 
 	private getRenderContext(lastComponent: Component | undefined): ToolRenderContext {
@@ -138,6 +172,7 @@ export class ToolExecutionComponent extends Container {
 			isError: this.result?.isError ?? false,
 			durationMs: this.isPartial ? undefined : this.result?.durationMs,
 			outputPad: this.outputPad,
+			unframed: !!this.layout,
 			keyText,
 			keyHint,
 		};
@@ -280,6 +315,7 @@ export class ToolExecutionComponent extends Container {
 
 	private updateDisplay(): void {
 		this.argsPending = false;
+		this.layoutItem = undefined;
 		const bgFn = this.isPartial
 			? (text: string) => theme.bg("toolPendingBg", text)
 			: this.result?.isError
@@ -289,7 +325,7 @@ export class ToolExecutionComponent extends Container {
 		let hasContent = false;
 		this.hideComponent = false;
 		if (this.hasRendererDefinition()) {
-			const renderContainer = this.getRenderShell() === "self" ? this.selfRenderContainer : this.contentBox;
+			const renderContainer = this.getRenderShell() === "default" ? this.contentBox : this.selfRenderContainer;
 			if (renderContainer instanceof Box) {
 				renderContainer.setBgFn(bgFn);
 				renderContainer.setPaddingX(this.outputPad);
