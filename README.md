@@ -66,10 +66,13 @@ nix run github:Epresin/pi/stable
 
 Supports ARM64 and x86-64 on Linux and macOS. Use `nix build .` or `nix run .` to build or run your checkout.
 
-Nix and release builds use the pi.dev model catalog revision pinned in `nix/model-catalog.json`. At runtime, Pi can overlay newer catalog data. After an upstream merge, refresh the pin if needed and review the change before releasing:
+CI, Nix and release builds use the same SHA-256 pin in `nix/model-catalog.json`. At runtime Pi can still overlay newer catalog data. After an upstream merge, check that the pinned catalog matches the release. A pi.dev revision can predate new models; a newer one can drop models used by the release's tests. In that case, use the built-in data from the matching `@earendil-works/pi-ai` release: set `piAiVersion` to the exact `packages/ai` version and `revision` to `sha256-` followed by the hex SHA-256 of its verified npm tarball. Only the model JSON is extracted. To switch back to a pi.dev pin, run `npm run update:model-catalog-pin` and review the change.
+
+To reproduce the pinned build:
 
 ```bash
-npm run update:model-catalog-pin
+node scripts/update-model-catalog-pin.mjs --hydrate-only
+npm run build:offline
 ```
 
 ## Packages
@@ -108,8 +111,8 @@ Open a PR against `epi` without a prior issue or approval. See [CONTRIBUTING.md]
 
 ```bash
 npm install --ignore-scripts  # Install all dependencies without running lifecycle scripts
-npm run build         # Refresh model data, then build all packages
-npm run build:offline # Rebuild using existing model data without network access
+node scripts/update-model-catalog-pin.mjs --hydrate-only # Use the release's pinned model data
+npm run build:offline # Build using existing model data without network access
 npm run check         # Lint, format, and type check
 ./test.sh            # Run tests (skips LLM-dependent tests without API keys)
 ./pi-test.sh         # Run pi from sources (can be run from any directory)

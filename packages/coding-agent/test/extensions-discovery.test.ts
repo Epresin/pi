@@ -351,6 +351,18 @@ describe("extensions discovery", () => {
 		expect(result.extensions[0].path).toContain("exists.ts");
 	});
 
+	it("loads a configured symlink to a discovered extension once", async () => {
+		const extensionPath = path.join(extensionsDir, "foo.ts");
+		const aliasPath = path.join(tempDir, "alias.ts");
+		fs.writeFileSync(extensionPath, extensionCode);
+		fs.symlinkSync(extensionPath, aliasPath);
+
+		const result = await discoverAndLoadExtensions([aliasPath], tempDir, tempDir);
+
+		expect(result.errors).toHaveLength(0);
+		expect(result.extensions.map((e) => e.path)).toEqual([extensionPath]);
+	});
+
 	it("loads extensions and registers commands", async () => {
 		fs.writeFileSync(path.join(extensionsDir, "with-command.ts"), extensionCode);
 
@@ -434,6 +446,7 @@ describe("extensions discovery", () => {
 	it("reports error when extension throws during initialization", async () => {
 		const extCode = `
 			export default function(pi) {
+				pi.registerPendingNamespace({ name: "failed" }, new Promise(() => {}));
 				throw new Error("Initialization failed!");
 			}
 		`;
@@ -444,6 +457,20 @@ describe("extensions discovery", () => {
 		expect(result.errors).toHaveLength(1);
 		expect(result.errors[0].error).toContain("Initialization failed!");
 		expect(result.extensions).toHaveLength(0);
+		expect(result.runtime.pendingNamespaces.size).toBe(0);
+	});
+
+	it("does not leave a connecting namespace when its tools arrive during extension initialization", async () => {
+		const extCode = `
+			export default async function(pi) {
+				pi.registerPendingNamespace({ name: "ready" }, Promise.resolve());
+				await new Promise(resolve => setImmediate(resolve));
+			}
+		`;
+		fs.writeFileSync(path.join(extensionsDir, "ready.ts"), extCode);
+		const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+		expect(result.errors).toEqual([]);
+		expect(result.runtime.pendingNamespaces.size).toBe(0);
 	});
 
 	it("reports error when extension has no default export", async () => {

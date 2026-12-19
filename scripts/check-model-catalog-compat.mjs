@@ -23,26 +23,16 @@
 //                     written by `npm run generate:model-catalog`)
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { MINIMUM_PI_VERSION } from "./model-catalog-minimum-version.mjs";
 import { compareModelCatalogPiVersions } from "./model-catalog-protocol.ts";
+import { readBuiltinModels } from "./update-model-catalog-pin.mjs";
 
 const PI_AI_PACKAGE = "@earendil-works/pi-ai";
-
-/** Read a release's built-in model data (`dist/providers/data`) as model lists by provider. */
-function readBuiltinModels(dataDir) {
-	const builtin = {};
-	for (const file of readdirSync(dataDir)) {
-		if (!file.endsWith(".json") || file === ".manifest.json") continue;
-		const groups = JSON.parse(readFileSync(join(dataDir, file), "utf8"));
-		builtin[file.slice(0, -".json".length)] = Object.values(groups).flatMap((group) => Object.values(group));
-	}
-	return builtin;
-}
 
 /**
  * Return the models a released client ends up with for each provider it ships:
@@ -95,7 +85,7 @@ function main() {
 
 		// The built-in models users have: the data shipped in the published package.
 		const [{ filename }] = JSON.parse(
-			run("npm", ["pack", `${PI_AI_PACKAGE}@${release}`, "--pack-destination", temporaryDir, "--json"], root),
+			run("npm", ["pack", `${PI_AI_PACKAGE}@${release}`, "--ignore-scripts", "--pack-destination", temporaryDir, "--json"], root),
 		);
 		run("tar", ["xzf", join(temporaryDir, filename), "-C", temporaryDir, "package/dist/providers/data"], root);
 		const builtin = readBuiltinModels(join(temporaryDir, "package/dist/providers/data"));

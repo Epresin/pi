@@ -20,13 +20,21 @@ import {
 	type CodemodeResult,
 	CodemodeSandbox,
 	type CodemodeTool,
+	findToolNamed,
 	loadQuickJSWasm,
 	parseCodemodeSource,
+	pendingNamespaceOf,
 	renderToolSample,
 } from "@earendil-works/pi-codemode";
-import { DISCOVERY_GLOBALS, type DiscoveryCatalog, discover } from "@earendil-works/pi-codemode/discovery";
+import {
+	DISCOVERY_GLOBALS,
+	type DiscoveryCatalog,
+	type DiscoveryNamespace,
+	discover,
+	namedNamespaces,
+} from "@earendil-works/pi-codemode/discovery";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
-import type { ToolInfo, ToolNamespace } from "../../core/extensions/types.ts";
+import type { PendingNamespace, ToolInfo, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
 import { MAX_PROGRESS_IMAGES } from "../../core/tasks/progress.ts";
 import { TASK_INITIAL_WAIT_MS, type TaskProgress, type TaskWork } from "../../core/tasks/runtime.ts";
@@ -34,6 +42,7 @@ import { formatToolDuration } from "../../core/tools/render-utils.ts";
 import type { BuiltinToolContext } from "../../core/tools/tool-definition-wrapper.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
+import { raceWithAbortSignal } from "../../utils/abort.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
 import {
 	CODEMODE_DOCS_PATH,
@@ -627,7 +636,8 @@ export async function executeCodemode(
 	const publish = () => {
 		if (preview) update({ content: [], details: { calls: progress.calls.map((call) => ({ ...call })) } });
 	};
-	const globals = createDiscoveryGlobals(callable, metadata);
+	const pending = createPendingCalls(ctx, options.getPendingNamespaces?.() ?? []);
+	const globals = createDiscoveryGlobals(callable, metadata, pending, options, progress);
 	if (options.models && ctx.modelRegistry) {
 		const models = createModelGlobals(
 			ctx.modelRegistry,
@@ -678,45 +688,47 @@ export async function executeCodemode(
 		onStarted?: () => void,
 	): Promise<CodemodeResult> {
 		publish();
+		// Count the wait in the same row as the call. Both paths must use the work's executor after a receipt.
+		const invoke = (name: string, args: unknown, callSignal: AbortSignal, known?: AgentTool) =>
+			progress.track(name, async (call) => {
+				if (!executeTool) throw new Error("Tool calls need a session");
+				const record: CodemodeNestedCall = {
+					id: `${toolCallId}/?`,
+					name,
+					args: previewArgs(args),
+					status: "running",
+				};
+				progress.calls.push(record);
+				publish();
+				try {
+					const tool = known ?? (await pending.resolve(name, callSignal));
+					callSignal.throwIfAborted();
+					call.name = record.name = tool.name;
+					const outcome = await executeTool(tool.name, args, {
+						signal: callSignal,
+						onTaskStarted: (id) => {
+							call.taskId = id;
+						},
+					});
+					record.id = outcome.toolCall.id;
+					const value = toScriptValue(tool, outcome);
+					record.status = outcome.isError ? "error" : "ok";
+					if (outcome.isError) record.error = truncateText(textOf(outcome.result), ERROR_PREVIEW_CHARS);
+					return value;
+				} catch (error) {
+					record.status = "error";
+					record.error = truncateText(error instanceof Error ? error.message : String(error), ERROR_PREVIEW_CHARS);
+					throw error;
+				} finally {
+					if (callSignal.aborted) record.status = "cancelled";
+					record.durationMs = performance.now() - call.startedAt;
+					publish();
+				}
+			});
 		const tools: CodemodeTool[] = callable.map((tool) => ({
 			name: tool.name,
 			description: renderToolSample(toCodemodeDeclaration(tool, metadata?.get(tool.name)?.promptGuidelines)),
-			execute: (args, { signal: callSignal }) =>
-				progress.track(tool.name, async (call) => {
-					if (!executeTool) throw new Error("Tool calls need a session");
-					const record: CodemodeNestedCall = {
-						id: `${toolCallId}/?`,
-						name: tool.name,
-						args: previewArgs(args),
-						status: "running",
-					};
-					progress.calls.push(record);
-					publish();
-					try {
-						const outcome = await executeTool(tool.name, args, {
-							signal: callSignal,
-							onTaskStarted: (id) => {
-								call.taskId = id;
-							},
-						});
-						record.id = outcome.toolCall.id;
-						const value = toScriptValue(tool, outcome);
-						record.status = outcome.isError ? "error" : "ok";
-						if (outcome.isError) record.error = truncateText(textOf(outcome.result), ERROR_PREVIEW_CHARS);
-						return value;
-					} catch (error) {
-						record.status = "error";
-						record.error = truncateText(
-							error instanceof Error ? error.message : String(error),
-							ERROR_PREVIEW_CHARS,
-						);
-						throw error;
-					} finally {
-						if (callSignal.aborted) record.status = "cancelled";
-						record.durationMs = performance.now() - call.startedAt;
-						publish();
-					}
-				}),
+			execute: (args, { signal }) => invoke(tool.name, args, signal, tool),
 		}));
 		let exited: Promise<void> | undefined;
 		const sandbox = new CodemodeSandbox({
@@ -744,6 +756,8 @@ export async function executeCodemode(
 				signal: workSignal,
 				store,
 				onOutput: onStarted && ((item) => progress.output.push(item)),
+				pendingNamespaces: pending.names,
+				executePending: (name, args, { signal }) => invoke(name, args, signal),
 			});
 			if (onStarted && !result.ok && result.error.kind === "aborted") workSignal?.throwIfAborted();
 			return result;
@@ -755,32 +769,149 @@ export async function executeCodemode(
 	}
 }
 
+/** How long a call, or a lookup, waits for a pending namespace's tools. */
+const PENDING_WAIT_MS = 60_000;
+
+/** Tools a missing tool's error lists of its namespace. */
+const MISSING_TOOL_LIST = 10;
+
+/** The namespaces pending when a script starts, and what it knows of them while it runs. */
+interface ScriptPending {
+	/** Their names: the script calls their tools by name (`CodemodeExecuteOptions.pendingNamespaces`). */
+	names: string[];
+	/** Resolve a late tool against the session's callable view, never all registrations. */
+	resolve(name: string, signal: AbortSignal): Promise<AgentTool>;
+	/** Waits until each of the namespaces `names` names stopped being pending, a minute at most. */
+	waitFor(names: readonly string[], signal: AbortSignal): Promise<void>;
+	/** Those still pending. */
+	stillPending(): ToolNamespace[];
+	/** Tools registered since the script started under one of them. */
+	arrived(): AgentTool[];
+	/** How many of them stopped being pending so far: a catalog built before a change is stale. */
+	settled(): number;
+}
+
+/**
+ * The namespaces pending when the script starts (`CodemodeToolOptions.getPendingNamespaces`). A call to one of their
+ * tools that the script started without shows as a running row while it waits for the namespace, a minute at most,
+ * then runs the tool the name names among the namespace's ({@link findToolNamed}: `tools.Docs.Search` calls
+ * `docs__Search`, which runs `docs__search`), or fails saying whether the namespace failed, is still connecting, or has
+ * no such tool.
+ */
+function createPendingCalls(ctx: BuiltinToolContext, pending: readonly PendingNamespace[]): ScriptPending {
+	const names = pending.map(({ namespace }) => namespace.name);
+	/** How each one stopped being pending: its tools came, or why they will not. */
+	const outcomes = new Map<PendingNamespace, { ok: true } | { ok: false; reason: string }>();
+	for (const entry of pending) {
+		entry.ready.then(
+			() => outcomes.set(entry, { ok: true }),
+			(error: unknown) =>
+				outcomes.set(entry, { ok: false, reason: error instanceof Error ? error.message : String(error) }),
+		);
+	}
+	const named = (wanted: readonly string[]) => pending.filter(({ namespace }) => wanted.includes(namespace.name));
+	const unavailable = (name: string, entry: PendingNamespace, callable: readonly AgentTool[]): string => {
+		const namespace = entry.namespace.name;
+		const outcome = outcomes.get(entry);
+		const why =
+			outcome === undefined
+				? `${namespace} is still connecting after a minute`
+				: !outcome.ok
+					? `${namespace} failed to connect: ${outcome.reason}`
+					: undefined;
+		if (why !== undefined) return `Tool "${name}" is not available: ${why}`;
+		const tools = callable.map((tool) => tool.name);
+		if (tools.length === 0) return `Tool "${name}" is not available: ${namespace} has no tools`;
+		const listed = tools.slice(0, MISSING_TOOL_LIST).join(", ") + (tools.length > MISSING_TOOL_LIST ? ", ..." : "");
+		return `Tool "${name}" is not available: ${namespace} has no such tool. Its tools: ${listed}`;
+	};
+	return {
+		names,
+		waitFor: (wanted, signal) => waitForPending(named(wanted), signal),
+		stillPending: () => pending.filter((entry) => !outcomes.has(entry)).map(({ namespace }) => namespace),
+		arrived: () =>
+			names.length === 0
+				? []
+				: getCodemodeCallableTools(ctx.tools ?? []).filter(
+						(tool) => pendingNamespaceOf(tool.name, names) !== undefined,
+					),
+		settled: () => outcomes.size,
+		resolve: async (name, signal) => {
+			// The sandbox calls only under one of `names`, by the namespace's name and the rest as the script wrote it.
+			const entry = named([pendingNamespaceOf(name, names)!])[0]!;
+			await waitForPending([entry], signal);
+			signal.throwIfAborted();
+			const prefix = `${entry.namespace.name}__`;
+			const callable = getCodemodeCallableTools(ctx.tools ?? []).filter((tool) => tool.name.startsWith(prefix));
+			const tool = findToolNamed(callable, name);
+			if (!tool) throw new Error(unavailable(name, entry, callable));
+			return tool;
+		},
+	};
+}
+
+/** Waits until each of `entries` stopped being pending, `PENDING_WAIT_MS` at most. Rejects when `signal` aborts. */
+async function waitForPending(entries: readonly PendingNamespace[], signal: AbortSignal): Promise<void> {
+	if (entries.length === 0) return;
+	let timer: NodeJS.Timeout | undefined;
+	const capped = Promise.race([
+		Promise.allSettled(entries.map((entry) => entry.ready)),
+		new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, PENDING_WAIT_MS);
+		}),
+	]);
+	try {
+		await raceWithAbortSignal(capped, signal);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /**
  * `api()`, `searchTools()`, `describeTool()`, and `describeNamespace()`: lookup and ranked search over the script's
- * nested tools and their namespaces. The catalog is built on the first call, so scripts that look nothing up do not
- * pay for it.
+ * nested tools and their namespaces, also the tools that arrived under a pending namespace. A lookup that names a
+ * pending namespace (`namedNamespaces`) waits for it first, a minute at most; a search across namespaces answers from
+ * what is there and lists the namespaces still connecting. The catalog is built on the first call and again after a
+ * pending namespace settled, so scripts that look nothing up do not pay for it.
  */
 function createDiscoveryGlobals(
 	tools: readonly AgentTool[],
-	metadata: ReadonlyMap<string, ToolInfo> | undefined,
+	initialMetadata: ReadonlyMap<string, ToolInfo> | undefined,
+	pending: ScriptPending,
+	options: CodemodeToolOptions,
+	progress: ScriptProgress,
 ): CodemodeTool[] {
-	let catalog: DiscoveryCatalog | undefined;
+	let catalog: { built: DiscoveryCatalog; settled: number } | undefined;
 	const buildCatalog = (): DiscoveryCatalog => {
-		const namespaces = new Map<string, ToolNamespace>();
-		const catalogTools = tools.map((tool) => {
+		const namespaces = new Map<string, DiscoveryNamespace>();
+		const arrived = pending.arrived();
+		const metadata = arrived.length ? options.getToolMetadata?.() : initialMetadata;
+		const known = new Map(tools.map((tool) => [tool.name, tool]));
+		for (const tool of arrived) known.set(tool.name, tool);
+		const catalogTools = Array.from(known.values(), (tool) => {
 			const info = metadata?.get(tool.name);
 			const namespace = info?.namespace;
 			if (namespace && !namespaces.has(namespace.name)) namespaces.set(namespace.name, namespace);
 			return { ...toCodemodeDeclaration(tool, info?.promptGuidelines), namespace: namespace?.name };
 		});
+		for (const namespace of pending.stillPending()) {
+			namespaces.set(namespace.name, { ...(namespaces.get(namespace.name) ?? namespace), pending: true });
+		}
 		return { tools: catalogTools, namespaces: [...namespaces.values()] };
+	};
+	const current = (): DiscoveryCatalog => {
+		if (catalog?.settled !== pending.settled()) catalog = { built: buildCatalog(), settled: pending.settled() };
+		return catalog.built;
 	};
 	return DISCOVERY_GLOBALS.map((name) => ({
 		name,
 		spread: true,
-		execute: (args) => {
-			catalog ??= buildCatalog();
-			return discover(catalog, name, args as unknown[]);
+		execute: async (args, { signal }) => {
+			const named = namedNamespaces(current(), name, args as unknown[]).flatMap((namespace) =>
+				namespace.pending === true ? [namespace.name] : [],
+			);
+			if (named.length) await progress.track(name, () => pending.waitFor(named, signal));
+			return discover(current(), name, args as unknown[]);
 		},
 	}));
 }

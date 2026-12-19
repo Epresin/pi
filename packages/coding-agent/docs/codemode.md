@@ -42,7 +42,7 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
 | `exit()` | End the script successfully. |
 | `store(key, value)` / `load(key)` | Keep small JSON values across `codemode` calls. See [Store values](#store-values). |
 | `api(...args)` | List callable tools with no arguments, or look up specific APIs. See [Find tools](#find-tools). |
-| `ALL_TOOLS` | Every callable tool as `{ name, description }`, including tools the prompt does not list. |
+| `ALL_TOOLS` | Tools callable at script start as `{ name, description }`, including tools the prompt does not list. Use `await api()` to see tools that arrived later. |
 | `searchTools(query, { limit?, namespace? })` | Rank callable tools by relevance (BM25, default limit 8). Resolves to `{ name, description }[]`. |
 | `describeTool(name)` | Resolves to a tool's description and TypeScript declaration, or `undefined`. |
 | `describeNamespace(name)` | Resolves to `{ name, description?, instructions?, tools }` for a namespace such as an MCP server, or `undefined`. |
@@ -84,7 +84,9 @@ tools.bash
 
 Use `return await api("bash")` for the function signature. Large groups list the shared prefix once: under `tools.notes.<name>:`, `list` means `tools.notes.list`. If nothing is callable, the result is `// No callable tools.`
 
-The `codemode` tool's description stays the same. While the tool is active, the `codemode` section of the system prompt names the tools scripts can call and lists their namespaces (for example one MCP server) one line each. Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not named, but their namespaces are listed; MCP servers that have not connected yet are listed in the `mcp_servers` section. Pi updates the section when a prompt starts and appends it to the conversation when it changed. Declarations are listed only within `codemode.inlineBudget` in [settings](settings.md#tools) (estimated tokens, default 0), except for the tools `only` mode hides from the model.
+The `codemode` tool's description stays the same. While the tool is active, the `codemode` section of the system prompt names the tools scripts can call and lists their namespaces (for example one MCP server) one line each. Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not named, but their namespaces are listed. Pi updates the section when a prompt starts and appends it to the conversation when it changed. Declarations are listed only within `codemode.inlineBudget` in [settings](settings.md#tools) (estimated tokens, default 0), except for the tools `only` mode hides from the model.
+
+The prompt and `api()` mark namespaces whose tools have not arrived yet as `connecting`. The overview and searches across namespaces return immediately. A lookup that names a connecting namespace (`api("blender")`) or a call to one of its tools (`tools.mcp__blender__render(...)` or `tools.MCP.Blender.Render(...)`) waits up to one minute for that namespace. This limits only the wait for registration, not the tool's execution. The script can move to the background after 30 seconds while it waits.
 
 Scripts look up APIs with `await api(...)`, which answers in compact TypeScript. Each argument is one of:
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -105,6 +106,45 @@ test("rejects a mismatched catalog before replacing local data", async () => {
 	mockPiDev({ failure: "revision-hash" });
 	await assert.rejects(hydratePinnedCatalog(root), /does not match its content/);
 	assert.equal(readPin(), pinFile(currentRevision));
+});
+
+test("hydrates the same release catalog from the registry or a prefetched Nix file without live discovery", async () => {
+	const dir = join(root, "package/dist/providers/data");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "test-provider.json"), JSON.stringify({ [model.api]: { "chat:model-a": model } }));
+	writeFileSync(join(dir, ".manifest.json"), "{}");
+	const archive = execFileSync("tar", ["-czf", "-", "-C", root, "package/dist/providers/data"]);
+	const revision = revisionOf(archive);
+	const pin = JSON.stringify({ piAiVersion: "1.10.0", revision });
+	writeFileSync(join(root, "nix/model-catalog.json"), pin);
+	writeFileSync(join(root, "packages/ai/package.json"), '{"version":"1.10.0"}');
+	const requests = [];
+	mock.method(globalThis, "fetch", async (url) => {
+		requests.push(url);
+		return new Response(archive);
+	});
+	assert.equal(await hydratePinnedCatalog(root), revision);
+	const file = join(root, "packages/ai/src/providers/data/test-provider.json");
+	const original = readFileSync(file, "utf8");
+	assert.deepEqual(JSON.parse(original), { [model.api]: { "chat:model-a": model } });
+	const localFile = join(root, "nix-artifact");
+	writeFileSync(localFile, archive);
+	writeFileSync(file, "stale");
+	assert.equal(await hydratePinnedCatalog(root, localFile), revision);
+	assert.equal(readFileSync(file, "utf8"), original);
+	writeFileSync(localFile, "wrong");
+	await assert.rejects(hydratePinnedCatalog(root, localFile), /does not match its content/);
+	assert.equal(readFileSync(file, "utf8"), original);
+	assert.deepEqual(requests, ["https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.10.0.tgz"]);
+	assert.equal(readPin(), pin);
+});
+
+test("does not use an older pi-ai archive after an upstream sync", async () => {
+	const requests = mockPiDev();
+	writeFileSync(join(root, "packages/ai/package.json"), '{"version":"1.10.0"}');
+	writeFileSync(join(root, "nix/model-catalog.json"), JSON.stringify({ piAiVersion: "1.9.0", revision: currentRevision }));
+	await assert.rejects(hydratePinnedCatalog(root), /Expected a pi-ai 1\.10\.0 catalog/);
+	assert.deepEqual(requests, []);
 });
 
 test("pins the newest typed catalog after verifying its immutable URL", async () => {

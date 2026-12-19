@@ -117,6 +117,125 @@ async function finalNotice() {
 }
 
 describe("Codemode task controls", () => {
+	it("runs local work immediately, then resolves a pending call and its lookup in the same background script", async () => {
+		const ready = Promise.withResolvers<void>();
+		const namespace = { name: "mcp__docs", aliases: ["docs"] };
+		const hooks: string[] = [];
+		await setup((pi) => {
+			pi.registerPendingNamespace(
+				namespace,
+				ready.promise.then(() => {
+					pi.registerTool({
+						name: "mcp__docs__search",
+						namespace,
+						exposure: "deferred",
+						label: "Search",
+						description: "Search the docs.",
+						promptGuidelines: ["Use exact terms."],
+						parameters: Type.Object({ query: Type.String() }),
+						execute: async ({ query }) => ({ content: [{ type: "text", text: query }], details: {} }),
+					});
+				}),
+			);
+			pi.on("tool_call", (event) => {
+				if (event.toolName === "mcp__docs__search") hooks.push(event.toolName);
+			});
+		});
+		const id = await background(`
+			text(await api());
+			text((await api("bash")).includes("command") ? "local ready" : "missing bash");
+			const docs = api("docs");
+			const search = tools.MCP.Docs.Search({ query: "private term" });
+			await tools.gate({});
+			return [await search, await docs, await api()];
+		`);
+		const receipt = getMessageText(getToolResult(h, "codemode"));
+		expect(receipt).toContain("mcp__docs (connecting:");
+		expect(receipt).toContain("local ready");
+		expect(receipt).toContain("mcp__docs__Search (");
+		expect(receipt).not.toContain("private term");
+		expect(receipt.match(/task_\w+/g)).toEqual([id]);
+		expect(hooks).toEqual([]);
+		release.resolve();
+		const next = getMessageText(await expireWait(() => call("wait", { wait_ms: 5000 })));
+		expect(next).toContain("api (");
+		expect(next).toContain("mcp__docs__Search (");
+		expect(next).not.toMatch(/local ready|private term|connecting:/);
+		ready.resolve();
+		const final = await finalNotice();
+		expect(getMessageText(final)).toContain("private term");
+		expect(getMessageText(final)).toContain("Use exact terms.");
+		expect(getMessageText(final)).toContain("tools.mcp__docs.search");
+		expect(getMessageText(final)).not.toMatch(/local ready|connecting:/);
+		expect(hooks).toEqual(["mcp__docs__search"]);
+		expect(final).toMatchObject({
+			details: { nestedCalls: { complete: true, calls: [{ name: "gate" }, { name: "mcp__docs__search" }] } },
+		});
+	});
+
+	it("cancels a pending tool and lookup without invoking the tool after it registers", async () => {
+		const ready = Promise.withResolvers<void>();
+		const execute = vi.fn(async () => ({ content: [], details: {} }));
+		await setup((pi) => {
+			const namespace = { name: "mcp__docs" };
+			pi.registerPendingNamespace(
+				namespace,
+				ready.promise.then(() => {
+					pi.registerTool({
+						name: "mcp__docs__search",
+						namespace,
+						exposure: "codemode",
+						label: "Search",
+						description: "Search docs.",
+						parameters: Type.Object({}),
+						execute,
+					});
+				}),
+			);
+		});
+		const task_id = await background(`
+			store("discard", true);
+			await Promise.all([tools.mcp.docs.search({}), api("docs"), tools.gate({})]);
+		`);
+		expect(getMessageText(await call("cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
+		ready.resolve();
+		await setImmediate();
+		expect(h.session.getCallableToolNames()).toContain("mcp__docs__search");
+		expect(execute).not.toHaveBeenCalled();
+		expect(store()).toEqual({});
+		expect(notices()).toEqual([]);
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
+	});
+
+	it("limits connection waits to one minute without imposing a script deadline", async () => {
+		const entered = Promise.withResolvers<void>();
+		await setup((pi) => {
+			pi.registerPendingNamespace({ name: "mcp__slow" }, Promise.withResolvers<void>().promise);
+			pi.on("tool_call", ({ toolName }) => {
+				if (toolName === "gate") entered.resolve();
+			});
+		});
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const result = call("codemode", {
+			code: `
+			const pending = tools.mcp.slow.search({}).catch(error => error.message);
+			await tools.gate({});
+			return [await pending, await tools.counter.run({count: 1, interval_ms: 0})];
+		`,
+		});
+		await entered.promise;
+		release.resolve();
+		await vi.advanceTimersByTimeAsync(30_000);
+		expect(getMessageText(await result)).toContain("mcp__slow__search (");
+		await vi.advanceTimersByTimeAsync(29_999);
+		expect(notices()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		vi.useRealTimers();
+		const output = getMessageText(await finalNotice());
+		expect(output).toContain("still connecting after a minute");
+		expect(output).toContain('"values":[1]');
+	});
+
 	it("keeps raw script options distinct from nested arguments and registers no list or read operations", async () => {
 		await setup();
 		const result = await call("codemode", { code: "return await api()" });

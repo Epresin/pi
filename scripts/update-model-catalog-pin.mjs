@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,12 +17,46 @@ function sha256(bytes) {
 	return `sha256-${createHash("sha256").update(bytes).digest("hex")}`;
 }
 
-async function fetchRevision(revision) {
-	const response = await fetch(`https://pi.dev/api/models/revisions/${revision}?${MODEL_TYPES}`);
-	if (!response.ok) throw new Error(`Catalog revision ${revision} is unavailable: HTTP ${response.status}`);
-	const bytes = Buffer.from(await response.arrayBuffer());
+/** Read only the bundled model data of a pi-ai release, never install or execute its code. */
+export function readBuiltinModels(dataDir) {
+	const builtin = {};
+	for (const file of readdirSync(dataDir)) {
+		if (!file.endsWith(".json") || file === ".manifest.json") continue;
+		const groups = JSON.parse(readFileSync(join(dataDir, file), "utf8"));
+		builtin[file.slice(0, -".json".length)] = Object.values(groups).flatMap((group) => Object.values(group));
+	}
+	return builtin;
+}
+
+/** A tag's pi.dev pin can predate its last catalog changes. Pin the published pi-ai tarball in that case. */
+async function readCatalog(root, { revision, piAiVersion }, localFile) {
+	if (typeof revision !== "string" || !REVISION_RE.test(revision)) throw new Error("Invalid model catalog pin");
+	let url = `https://pi.dev/api/models/revisions/${revision}?${MODEL_TYPES}`;
+	if (piAiVersion !== undefined) {
+		const { version } = JSON.parse(readFileSync(join(root, "packages/ai/package.json"), "utf8"));
+		if (typeof piAiVersion !== "string" || piAiVersion !== version || !/^\d+\.\d+\.\d+$/.test(piAiVersion)) {
+			throw new Error(`Expected a pi-ai ${version} catalog, got ${piAiVersion}`);
+		}
+		url = `https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-${piAiVersion}.tgz`;
+	}
+	let bytes;
+	if (localFile !== undefined) {
+		// Nix has fetched this exact artifact outside the offline build.
+		bytes = readFileSync(localFile);
+	} else {
+		const response = await fetch(url);
+		if (!response.ok) throw new Error(`Catalog revision ${revision} is unavailable: HTTP ${response.status}`);
+		bytes = Buffer.from(await response.arrayBuffer());
+	}
 	if (sha256(bytes) !== revision) throw new Error(`Catalog revision ${revision} does not match its content`);
-	return bytes;
+	if (piAiVersion === undefined) return bytes;
+	const directory = mkdtempSync(join(tmpdir(), "pi-ai-catalog-"));
+	try {
+		execFileSync("tar", ["-xzf", "-", "-C", directory, "package/dist/providers/data"], { input: bytes });
+		return Buffer.from(JSON.stringify(readBuiltinModels(join(directory, "package/dist/providers/data"))));
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
 }
 
 /**
@@ -83,12 +118,11 @@ function hydrationProblem(root, bytes) {
 }
 
 /** Build CI and EPI packages against the same verified revision as the checkout's Nix build. */
-export async function hydratePinnedCatalog(root) {
+export async function hydratePinnedCatalog(root, localFile) {
 	const pinPath = join(root, "nix/model-catalog.json");
-	const { revision } = JSON.parse(readFileSync(pinPath, "utf8"));
-	if (typeof revision !== "string" || !REVISION_RE.test(revision)) throw new Error(`Invalid pin in ${pinPath}`);
-	hydrateModelCatalogBytes(root, await fetchRevision(revision));
-	return revision;
+	const pin = JSON.parse(readFileSync(pinPath, "utf8"));
+	hydrateModelCatalogBytes(root, await readCatalog(root, pin, localFile));
+	return pin.revision;
 }
 
 /**
@@ -99,11 +133,11 @@ export async function hydratePinnedCatalog(root) {
  */
 export async function updateModelCatalogPin(root, { ifStale = false } = {}) {
 	const pinPath = join(root, "nix/model-catalog.json");
-	const current = JSON.parse(readFileSync(pinPath, "utf8")).revision;
+	const pin = JSON.parse(readFileSync(pinPath, "utf8"));
+	const current = pin.revision;
 	let currentBytes;
 	if (ifStale) {
-		if (typeof current !== "string" || !REVISION_RE.test(current)) throw new Error(`Invalid pin in ${pinPath}`);
-		currentBytes = await fetchRevision(current);
+		currentBytes = await readCatalog(root, pin);
 		const problem = hydrationProblem(root, currentBytes);
 		if (problem) {
 			console.error(`Pinned model catalog is stale: ${problem}`);
@@ -113,7 +147,7 @@ export async function updateModelCatalogPin(root, { ifStale = false } = {}) {
 
 	const revision = await fetchLiveCatalog();
 	// Do not record a pin until its immutable URL serves a catalog this checkout can build with.
-	const bytes = await fetchRevision(revision);
+	const bytes = await readCatalog(root, { revision });
 	if (currentBytes) {
 		// The live catalog is generated from main. Main's code may depend on a model
 		// group the pin lacks, e.g. after a provider gained classifier models or
@@ -137,14 +171,13 @@ export async function updateModelCatalogPin(root, { ifStale = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
 	const args = process.argv.slice(2);
-	if (args.length > 1 || (args.length === 1 && !["--if-stale", "--hydrate-only"].includes(args[0]))) {
-		throw new Error("Usage: node scripts/update-model-catalog-pin.mjs [--if-stale | --hydrate-only]");
-	}
 	const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-	if (args[0] === "--hydrate-only") {
-		console.log(`Hydrated model catalog ${await hydratePinnedCatalog(root)}`);
-	} else {
+	if (args[0] === "--hydrate-only" && args.length <= 2) {
+		console.log(`Hydrated model catalog ${await hydratePinnedCatalog(root, args[1])}`);
+	} else if (args.length === 0 || (args.length === 1 && args[0] === "--if-stale")) {
 		const { revision, updated } = await updateModelCatalogPin(root, { ifStale: args[0] === "--if-stale" });
 		console.log(`${updated ? "Pinned" : "Kept"} model catalog ${revision}`);
+	} else {
+		throw new Error("Usage: node scripts/update-model-catalog-pin.mjs [--if-stale | --hydrate-only [file]]");
 	}
 }

@@ -23,9 +23,11 @@ let
   installLock = source + "/packages/coding-agent/install-lock";
   modelCatalogPin = lib.importJSON ./model-catalog.json;
   modelCatalog = fetchurl {
-    name = "pi-model-catalog.json";
-    # The typed catalog is the representation whose bytes the revision hashes.
-    url = "https://pi.dev/api/models/revisions/${modelCatalogPin.revision}?types=chat,image,classifier";
+    name = "pi-model-catalog";
+    url = if modelCatalogPin ? piAiVersion then
+      "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-${modelCatalogPin.piAiVersion}.tgz"
+    else
+      "https://pi.dev/api/models/revisions/${modelCatalogPin.revision}?types=chat,image,classifier";
     sha256 = lib.removePrefix "sha256-" modelCatalogPin.revision;
   };
 
@@ -44,7 +46,7 @@ let
 
     buildPhase = ''
       runHook preBuild
-      node packages/ai/scripts/hydrate-model-catalog.ts ${modelCatalog}
+      node scripts/update-model-catalog-pin.mjs --hydrate-only ${modelCatalog}
       npm run build:offline
       runHook postBuild
     '';

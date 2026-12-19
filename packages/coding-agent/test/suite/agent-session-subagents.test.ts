@@ -304,6 +304,8 @@ describe("one child conversation, disposable sessions", () => {
 		]);
 		expect(seen[3].at(-1)).toBe(`private tool result 1 in ${h.tempDir}`);
 		expect(prompts[0]).toContain("You are a subagent");
+		for (const prompt of prompts) expect(prompt).toMatch(/<model>\n[^\n]*original[^\n]*\n<\/model>/);
+		expect(h.session.systemPrompt).toMatch(/<model>\n[^\n]*other[^\n]*\n<\/model>/);
 		expect(h.session.messages.map(getMessageText).join("\n")).not.toMatch(/private tool result|private thinking/);
 		const usage = h.sessionManager.getEntries().filter((entry) => entry.type === "usage");
 		expect(usage).toHaveLength(4);
@@ -1126,6 +1128,64 @@ describe("two independent task registries", () => {
 });
 
 describe("real child tools", () => {
+	it("resolves late script calls only against tools inherited at child launch", async () => {
+		const denied = vi.fn(async () => text("unexpected"));
+		const late: ExtensionFactory = (pi) => {
+			const namespace = { name: "mcp__lab" };
+			const ready = Promise.withResolvers<void>();
+			const shared = {
+				name: "mcp__lab__shared",
+				label: "Lab",
+				namespace,
+				exposure: "codemode" as const,
+				description: "Available in both sessions.",
+				parameters: Type.Object({}),
+				execute: async () => text("inherited"),
+			};
+			pi.on("session_start", () => {
+				if (pi.getActiveTools().includes(runName)) pi.registerTool(shared);
+				else pi.registerPendingNamespace(namespace, ready.promise);
+			});
+			pi.registerTool({
+				name: "connect",
+				label: "Connect",
+				description: "Finish the child's connection.",
+				parameters: Type.Object({}),
+				exposure: "codemode",
+				execute: async () => {
+					pi.registerTool(shared);
+					pi.registerTool({ ...shared, name: "mcp__lab__extra", execute: denied });
+					ready.resolve();
+					return text("ready");
+				},
+			});
+		};
+		const code = `
+			const shared = tools.mcp.lab.shared({});
+			const extra = tools.mcp.lab.extra({}).catch(error => error.message);
+			await tools.connect({});
+			return [await shared, await extra, await api()];
+		`;
+		let output = "";
+		await setup(
+			({ messages }) => {
+				if (messages.at(-1)?.role === "user")
+					return fauxAssistantMessage(fauxToolCall("codemode", { code }), { stopReason: "toolUse" });
+				output = getMessageText(messages.at(-1));
+				return fauxAssistantMessage("checked");
+			},
+			[createCodemodeExtension(), late],
+			{ initialActiveToolNames: [runName, "codemode"] },
+		);
+		await run("inspect delayed tools");
+		expect(await delivered(1)).toContain("checked");
+		expect(output).toContain('"inherited"');
+		expect(output).toContain("has no such tool");
+		expect(output).toContain("tools.mcp__lab.shared");
+		expect(output).not.toContain("tools.mcp__lab.extra");
+		expect(denied).not.toHaveBeenCalled();
+	});
+
 	it("only inherits web_run while the parent has Codex OAuth, including on child resume", async () => {
 		const declared: string[][] = [];
 		const scripts: string[] = [];
