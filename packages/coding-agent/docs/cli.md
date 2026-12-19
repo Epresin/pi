@@ -182,7 +182,9 @@ Each run has its own tasks and notifications. It uses the original model and rea
 
 ### Web search
 
-Enable `web_run` with `pi --tools +web_run`. It uses Pi's `openai-codex` login even when another provider is selected. Sign in with `/login openai-codex` if needed. To use it alongside the file tools, Bash and Codemode, run `pi --tools 'wait,cancel,read,edit,write,bash,codemode,web_run'`.
+Web search ships with Pi as the `builtin:web-run` extension. Select `web_run` with `pi --tools +web_run` or `defaultTools`, then sign in with `/login openai-codex`. An API key alone does not enable it. You can use any provider for chat.
+
+Without Codex OAuth, the model, Codemode scripts and subagents do not see `web_run`, even if selected. Signing in or out in the session takes effect on the next prompt without a reload. The extension checks the login locally and only resolves or refreshes the token when a search runs.
 
 `web_run` sends the operations to the standalone Codex search endpoint, not to a second chat model. It does not send conversation history. It returns the service's text directly, without a task receipt. In Codemode, `await tools.web_run(args)` takes the same arguments and returns a string.
 

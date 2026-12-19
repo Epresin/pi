@@ -530,7 +530,7 @@ ${chalk.bold("Session Tools:")}
   write          - Create or overwrite a file (initially inactive)
   bash           - Run a non-interactive command (built-in extension, initially inactive)
   codemode       - Run scripts against callable tools (built-in extension, initially inactive)
-  web_run        - Search the web and read pages (built-in extension, initially inactive)
+  web_run        - Search the web and read pages (initially inactive, requires /login openai-codex)
   subagent       - Delegate work or follow up with a subagent (built-in extension, initially inactive)
   tool_search    - Discover and load tools (built-in extension, initially inactive)
 

@@ -46,7 +46,7 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 | `codemode.mode` | `"on"` \| `"only"` | `"on"` | `on` keeps direct declarations. `only` moves active direct tools into the `codemode` prompt section so the model calls them through scripts. Model-only tools such as `wait` remain declared to the model. |
 | `codemode.inlineBudget` | number | `0` | Estimated tokens (characters / 4) the `codemode` prompt section may spend on tool declarations. Tools that do not fit are named, or only their namespace is listed, and scripts look up their APIs with `api()`. |
 
-Use exact names in `defaultTools`. For example, `["-cancel"]` keeps `wait`. The CLI registers `read`, `edit`, `write`, `bash`, `web_run`, `codemode`, `subagent` and `tool_search` inactive. Use `["+read", "+edit", "+write"]` to add the file tools, `["+bash"]` for non-interactive Bash, `["+web_run"]` for [web search](cli.md#web-search) or `["+subagent"]` for [delegation](cli.md#subagents). Tool names in settings do not install tools.
+Use exact names in `defaultTools`. For example, `["-cancel"]` keeps `wait`. The CLI registers `read`, `edit`, `write`, `bash`, `web_run`, `codemode`, `subagent` and `tool_search` inactive. Use `["+read", "+edit", "+write"]` to add the file tools, `["+bash"]` for non-interactive Bash, `["+web_run"]` for [web search](cli.md#web-search) (requires `openai-codex` OAuth) or `["+subagent"]` for [delegation](cli.md#subagents). Tool names in settings do not install tools.
 
 A list of only `+name` and `-name` entries changes the inherited selection instead of replacing it. For example, this enables `codemode` next to the default tools:
 

@@ -51,6 +51,84 @@ describe("session tool registry", () => {
 		expect(session.systemPrompt).toContain("<tools>\n(none)");
 	});
 
+	it("keeps conditional selections across resume and reload but respects explicit removals", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage({
+			role: "system",
+			content: "",
+			timestamp: 1,
+			toolsAdded: [{ name: "recorded", description: "Recorded", parameters: read.parameters }],
+			toolsRemoved: [{ name: "removed" }],
+		});
+		let ready = false;
+		const defaults = ["read", "removed", "excluded"];
+		const load = () =>
+			createTestExtensionsResult([
+				(pi) => {
+					for (const name of [...defaults, "recorded", "unselected"]) {
+						pi.registerTool({ ...read, name, defaultActive: false, available: () => ready });
+					}
+				},
+			]);
+		let extensions = await load();
+		harness = await createHarness({
+			sessionManager,
+			settings: { defaultTools: defaults },
+			excludedToolNames: ["excluded"],
+			resourceLoader: {
+				...createTestResourceLoader(),
+				getExtensions: () => extensions,
+				async reload() {
+					extensions = await load();
+				},
+			},
+		});
+		const { session } = harness;
+		expect(session.getActiveToolNames()).toEqual([]);
+		await session.reload();
+		ready = true;
+		expect(session.getActiveToolNames().sort()).toEqual(["read", "recorded"]);
+		expect(session.getCallableToolNames().sort()).toEqual(["read", "recorded"]);
+	});
+
+	it("filters indirect tools and loadout metadata, including when an availability check fails", async () => {
+		let ready = true;
+		let registered: string[] = [];
+		harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						...read,
+						prepareLoadout(loadout) {
+							registered = loadout.registered.map((tool) => tool.name);
+							return undefined;
+						},
+					});
+					pi.registerTool({ ...read, name: "script", exposure: "codemode", available: () => ready });
+					pi.registerTool({
+						...read,
+						name: "lookup",
+						exposure: "deferred",
+						available() {
+							if (!ready) throw new Error("dependency missing");
+							return true;
+						},
+					});
+				},
+			],
+		});
+		const { session } = harness;
+		expect(session.getCallableToolNames()).toEqual(["read", "script", "lookup"]);
+		const errors: string[] = [];
+		session.extensionRunner.onError(({ event }) => errors.push(event));
+		ready = false;
+		expect(session.getCallableToolNames()).toEqual(["read"]);
+		expect(registered).toEqual([...controls, "read"]);
+		expect(errors).toEqual(["tool_available"]);
+		ready = true;
+		expect(session.getCallableToolNames()).toEqual(["read", "script", "lookup"]);
+	});
+
 	it("drops stock tools from the effective request on resume and tree navigation", async () => {
 		const sessionManager = SessionManager.inMemory();
 		const target = sessionManager.appendMessage({

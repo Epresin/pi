@@ -1,4 +1,5 @@
-// Core session management
+// Bundled extensions
+export { createWebRunExtension } from "./bundled/codex-web/index.ts";
 
 export { type Args, parseArgs } from "./cli/args.ts";
 
@@ -12,6 +13,7 @@ export {
 	getReadmePath,
 	VERSION,
 } from "./config.ts";
+// Core session management
 export {
 	AgentSession,
 	type AgentSessionConfig,
@@ -418,7 +420,6 @@ export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory 
 export { createSubagentExtension } from "./extensions/subagent.ts";
 export { createTaskBashExtension } from "./extensions/task-bash.ts";
 export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
-export { createWebRunExtension } from "./extensions/web-run.ts";
 // Main entry point
 export { type MainOptions, main } from "./main.ts";
 // Run modes for programmatic SDK usage

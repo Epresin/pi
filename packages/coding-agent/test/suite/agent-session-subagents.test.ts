@@ -23,7 +23,7 @@ import type { TaskWork } from "../../src/core/tasks/runtime.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
 import { createTaskBashExtension } from "../../src/extensions/task-bash.ts";
-import { createSubagentExtension } from "../../src/index.ts";
+import { createSubagentExtension, createWebRunExtension } from "../../src/index.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
 import { createHarness, getMessageText, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 import { expireWait, text } from "./task-fixtures.ts";
@@ -94,6 +94,16 @@ function cancel(taskId: string) {
 	return fauxToolCall("cancel", { task_id: taskId });
 }
 
+async function enableCodexOAuth() {
+	await h.authStorage.modify("openai-codex", async () => ({
+		type: "oauth",
+		access: "unused",
+		refresh: "unused",
+		expires: Date.now() + 3_600_000,
+	}));
+	await h.session.modelRuntime.refresh({ providers: ["openai-codex"], allowNetwork: false });
+}
+
 function waitForAbort(signal: AbortSignal) {
 	return new Promise<void>((resolve) => {
 		if (signal.aborted) resolve();
@@ -133,6 +143,7 @@ describe("the model-facing subagent tool", () => {
 			),
 		});
 		await h.session.bindExtensions({});
+		await enableCodexOAuth();
 		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
 		expect(
 			h.session
@@ -1115,6 +1126,35 @@ describe("two independent task registries", () => {
 });
 
 describe("real child tools", () => {
+	it("only inherits web_run while the parent has Codex OAuth, including on child resume", async () => {
+		const declared: string[][] = [];
+		const scripts: string[] = [];
+		await setup(
+			({ messages }) => {
+				if (messages.at(-1)?.role === "user") {
+					declared.push(getCurrentTools(messages).map((tool) => tool.name));
+					return fauxAssistantMessage(fauxToolCall("codemode", { code: "return Object.keys(tools)" }), {
+						stopReason: "toolUse",
+					});
+				}
+				scripts.push(getMessageText(messages.at(-1)));
+				return fauxAssistantMessage("checked");
+			},
+			[createWebRunExtension(), createCodemodeExtension()],
+			{ allowedToolNames: ["subagent", "codemode", "web_run"] },
+		);
+		const id = await run("before login");
+		await delivered(1);
+		await enableCodexOAuth();
+		await run("after login", id);
+		await delivered(2);
+		await h.session.modelRuntime.logout("openai-codex");
+		await run("after logout", id);
+		await delivered(3);
+		expect(declared.map((names) => names.includes("web_run"))).toEqual([false, true, false]);
+		expect(scripts.map((text) => text.includes("web_run"))).toEqual([false, true, false]);
+	});
+
 	it("isolates Codemode store, restores it with the child history and excludes delegation from script discovery", async () => {
 		const outputs: string[] = [];
 		const commands = [

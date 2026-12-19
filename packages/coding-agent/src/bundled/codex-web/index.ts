@@ -1,9 +1,9 @@
-// Standalone Codex web search. The model and Codemode share the same commands and text result.
+// Bundled Codex web search. The chat provider need not be Codex.
 import { formatUserAgent } from "@earendil-works/pi-ai";
 import { setCodexAuthHeaders } from "@earendil-works/pi-ai/utils/openai-codex";
 import { type Static, type TSchema, Type } from "typebox";
-import type { ExtensionFactory, ExtensionToolContext } from "../core/extensions/types.ts";
-import { defaultModelPerProvider } from "../core/model-resolver.ts";
+import type { ExtensionFactory, ExtensionToolContext, InlineExtension } from "../../core/extensions/types.ts";
+import { defaultModelPerProvider } from "../../core/model-resolver.ts";
 
 const provider = "openai-codex";
 const searchEndpoint = "https://chatgpt.com/backend-api/codex/alpha/search";
@@ -65,6 +65,7 @@ export function createWebRunExtension(): ExtensionFactory {
 			name: "web_run",
 			label: "Web",
 			defaultActive: false,
+			available: ({ modelRegistry }) => modelRegistry.isUsingOAuth({ provider }),
 			annotations: { readOnlyHint: true, openWorldHint: true },
 			promptSnippet: "Search the web and read pages",
 			description,
@@ -93,18 +94,10 @@ async function search(
 	const id = ctx.sessionManager.getSessionId();
 	// The endpoint requires a Codex model ID even when the calling agent uses a different provider.
 	const model = ctx.model?.provider === provider ? ctx.model.id : defaultModelPerProvider[provider];
-	const auth = await ctx.modelRegistry.getProviderAuth(provider, { signal });
-	if (auth?.source !== "OAuth" || !auth.auth.apiKey) throw new Error(loginHint);
-	const headers = new Headers({
-		"content-type": "application/json",
-		"user-agent": formatUserAgent(),
-		originator: "pi",
-	});
-	setCodexAuthHeaders(headers, auth.auth.apiKey);
 	// Only the fixed Codex endpoint receives the token. URLs are data, never destinations for Pi's fetch.
 	const response = await fetch(searchEndpoint, {
 		method: "POST",
-		headers,
+		headers: await searchHeaders(ctx, signal),
 		redirect: "error",
 		signal,
 		body: JSON.stringify({
@@ -132,4 +125,29 @@ async function search(
 	return payload.output;
 }
 
-export default createWebRunExtension();
+// Credentials can change after declaration. Resolve and refresh them only when making a request.
+async function searchHeaders(ctx: ExtensionToolContext, signal: AbortSignal): Promise<Headers> {
+	try {
+		const auth = await ctx.modelRegistry.getProviderAuth(provider, { signal });
+		if (auth?.source === "OAuth" && auth.auth.apiKey) {
+			const headers = new Headers({
+				"content-type": "application/json",
+				"user-agent": formatUserAgent(),
+				originator: "pi",
+			});
+			setCodexAuthHeaders(headers, auth.auth.apiKey);
+			return headers;
+		}
+	} catch {
+		// Refresh and header errors can contain credentials. Preserve cancellation, not the raw error.
+		signal.throwIfAborted();
+	}
+	throw new Error(loginHint);
+}
+
+export const codexWebExtension: InlineExtension = {
+	name: "web-run",
+	factory: createWebRunExtension(),
+	builtin: true,
+	replaceable: true,
+};

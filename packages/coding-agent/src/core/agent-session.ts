@@ -518,6 +518,8 @@ export class AgentSession {
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 
 	private readonly _toolRegistry: SessionToolRegistry;
+	/** Selected tools waiting on availability, not on late registration. Keep them across turns. */
+	private _suspendedToolNames: string[] = [];
 	/** Created on the first `ctx.executeTool()` call. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/** Declared tools whose declarations requests leave out, from `prepareLoadout` hooks. */
@@ -1643,6 +1645,7 @@ export class AgentSession {
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
+		this._refreshToolAvailability();
 		return buildSystemPrompt(this._runSystemPromptOptions ?? this._baseSystemPromptOptions);
 	}
 
@@ -1656,6 +1659,7 @@ export class AgentSession {
 	 * Tools with `codemode` or `deferred` exposure are callable from other tools without being active.
 	 */
 	getActiveToolNames(): string[] {
+		this._refreshToolAvailability();
 		return this.agent.state.tools.map((t) => t.name);
 	}
 
@@ -1665,9 +1669,10 @@ export class AgentSession {
 	}
 
 	/**
-	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
+	 * Get available registrations, including inactive tools, with schemas, guidelines and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
+		this._refreshToolAvailability();
 		return this._toolRegistry.getAllTools();
 	}
 
@@ -1696,13 +1701,27 @@ export class AgentSession {
 		}
 	}
 
+	private _selectedToolNames(): string[] {
+		return [...this.agent.state.tools.map((tool) => tool.name), ...this._suspendedToolNames];
+	}
+
+	private _refreshToolAvailability(): void {
+		const changed = this._phase === "running" ? this._changedToolBindings : undefined;
+		if (this._toolRegistry.refreshAvailability(this._extensionRunner, changed)) {
+			this._setActiveTools(this._selectedToolNames());
+		}
+	}
+
 	private _setActiveTools(toolNames: string[]): void {
+		this._suspendedToolNames = this._toolRegistry.suspendedNames(toolNames);
 		const tools = this._applyToolLoadout(toolNames);
 		for (const tool of tools) this._pendingToolNames.delete(tool.name);
+		for (const name of this._suspendedToolNames) this._pendingToolNames.delete(name);
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
 	}
 
 	private _getCallableTools(): AgentTool[] {
+		this._refreshToolAvailability();
 		return this._toolRegistry.getCallableTools(this.agent.state.tools);
 	}
 
@@ -1902,7 +1921,7 @@ export class AgentSession {
 		// never made a choice about it. Extension registrations keep their own defaultActive.
 		const defaults = this._usesDefaultTools ? (this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES) : [];
 		const newTools = this._toolRegistry
-			.getDefaultActiveNames()
+			.getDefaultActiveNames(defaults)
 			.filter(
 				(name) =>
 					!mentioned.has(name) &&
@@ -2013,6 +2032,7 @@ export class AgentSession {
 			await this._checkCompaction(lastAssistant, false);
 		}
 
+		this._refreshToolAvailability();
 		this._changedToolBindings.clear();
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
@@ -3691,7 +3711,10 @@ export class AgentSession {
 					})();
 				},
 				getSystemPrompt: () => this.systemPrompt,
-				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				getSystemPromptOptions: () => {
+					this._refreshToolAvailability();
+					return this._baseSystemPromptOptions;
+				},
 				executeTool: (parent, name, args, options) => this._executeNestedToolCall(parent, name, args, options),
 				getToolTasks: (execution, tool) => this._tasks.bind(execution, tool),
 				getCallableTools: () => this._getCallableTools(),
@@ -3724,7 +3747,7 @@ export class AgentSession {
 	}
 
 	private _refreshToolRegistry(initialNames?: string[]): void {
-		const selected = initialNames ?? this.getActiveToolNames();
+		const selected = initialNames ?? this._selectedToolNames();
 		const activate = this._toolRegistry.refresh(
 			this._extensionRunner,
 			this._baseToolDefinitions,
@@ -3808,10 +3831,11 @@ export class AgentSession {
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
 		// Tools the new extensions register later, such as MCP tools, are pending until then.
-		for (const name of this.getActiveToolNames()) this._pendingToolNames.add(name);
-		this._restoredToolNames = new Set(this.getActiveToolNames());
+		const selected = this._selectedToolNames();
+		for (const name of selected) this._pendingToolNames.add(name);
+		this._restoredToolNames = new Set(selected);
 		this._buildRuntime({
-			activeToolNames: [...this.getActiveToolNames(), ...addedDefaultTools],
+			activeToolNames: [...selected, ...addedDefaultTools],
 			flagValues: previousFlagValues,
 		});
 

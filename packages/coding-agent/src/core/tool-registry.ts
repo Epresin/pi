@@ -13,6 +13,7 @@ import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 interface SessionTool extends RegisteredTool {
 	tool: AgentTool;
 	callable: AgentTool;
+	available: boolean;
 	snippet?: string;
 	guidelines?: string[];
 	/** Reuse the model schema across turns so argument validation keeps its compiled validator. */
@@ -20,7 +21,11 @@ interface SessionTool extends RegisteredTool {
 }
 
 export class SessionToolRegistry {
-	private entries = new Map<string, SessionTool>();
+	private registered = new Map<string, SessionTool>();
+	/** All views of the loadout use the same available subset, in registration order. */
+	private entries = this.registered;
+	private readonly conditional: SessionTool[] = [];
+	private checkingAvailability = false;
 	private readonly allowed?: (name: string) => boolean;
 	private readonly excluded?: (name: string) => boolean;
 	private readonly allowlistFiltersMcp: boolean;
@@ -68,6 +73,7 @@ export class SessionToolRegistry {
 
 		const entries = new Map<string, SessionTool>();
 		const activate: string[] = [];
+		this.conditional.length = 0;
 		for (const [name, registration] of registrations) {
 			if (!this.isAllowed(name)) continue;
 			const { definition } = registration;
@@ -81,15 +87,18 @@ export class SessionToolRegistry {
 				continue;
 			if (changed && this.getDefinition(name) !== definition) changed.add(name);
 			const tool = wrapRegisteredTool(registration, runner);
-			entries.set(name, {
+			const entry: SessionTool = {
 				...registration,
 				tool,
+				available: true,
 				callable: definition.nested
 					? { ...tool, description: definition.nested.description, parameters: definition.nested.parameters }
 					: tool,
 				snippet: definition.promptSnippet?.replace(/\s+/g, " ").trim(),
 				guidelines: normalizeGuidelines(definition.promptGuidelines),
-			});
+			};
+			entries.set(name, entry);
+			if (definition.available) this.conditional.push(entry);
 			if (this.allowed) {
 				// Naming a tool overrides defaultActive, but not exposure.
 				if (this.allowed(name) && isDeclarable(definition)) activate.push(name);
@@ -98,7 +107,9 @@ export class SessionToolRegistry {
 				activate.push(name);
 			}
 		}
+		this.registered = entries;
 		this.entries = entries;
+		this.refreshAvailability(runner, changed);
 		if (!this.allowed && mode === "initial") {
 			// Extension activation follows registration order even for overrides of built-in names.
 			for (const { definition } of overrides) {
@@ -108,14 +119,50 @@ export class SessionToolRegistry {
 		return activate;
 	}
 
-	getDefinition(name: string): ToolDefinition | undefined {
-		return this.entries.get(name)?.definition;
+	/** Recheck only conditional registrations. An unavailable override never reveals the tool it replaced. */
+	refreshAvailability(runner: ExtensionRunner, changedBindings?: Set<string>): boolean {
+		// An extension may inspect the current loadout from its check or an error handler.
+		if (!this.conditional.length || this.checkingAvailability) return false;
+		let changed = false;
+		this.checkingAvailability = true;
+		try {
+			for (const entry of this.conditional) {
+				const available = checkAvailability(entry, runner);
+				if (entry.available === available) continue;
+				entry.available = available;
+				changedBindings?.add(entry.definition.name);
+				changed = true;
+			}
+		} finally {
+			this.checkingAvailability = false;
+		}
+		if (changed) {
+			this.entries = this.conditional.every((entry) => entry.available)
+				? this.registered
+				: new Map([...this.registered].filter(([, entry]) => entry.available));
+		}
+		return changed;
 	}
 
-	getDefaultActiveNames(): string[] {
+	/** Only remember real, selectable tools; an unknown, excluded or hidden name grants nothing. */
+	suspendedNames(names: readonly string[]): string[] {
+		return this.conditional
+			.filter(
+				({ available, definition }) =>
+					!available && names.includes(definition.name) && this.isActivatable(definition),
+			)
+			.map(({ definition }) => definition.name);
+	}
+
+	getDefinition(name: string): ToolDefinition | undefined {
+		return this.registered.get(name)?.definition;
+	}
+
+	getDefaultActiveNames(defaults: readonly string[]): string[] {
 		const names: string[] = [];
-		for (const [name, { definition }] of this.entries) {
-			if (isDefaultActive(definition)) names.push(name);
+		for (const [name, { definition }] of this.registered) {
+			// A selected conditional tool may never have been available to record in the transcript.
+			if (isDefaultActive(definition) || (definition.available && defaults.includes(name))) names.push(name);
 		}
 		return names;
 	}
@@ -181,8 +228,8 @@ export class SessionToolRegistry {
 			declared: tools,
 			callable: this.getCallableTools(tools),
 			registered: Array.from(this.entries.values(), (entry) => entry.tool),
-			getExposure: (name) => this.getDefinition(name)?.exposure ?? "direct",
-			getNamespace: (name) => this.getDefinition(name)?.namespace,
+			getExposure: (name) => this.entries.get(name)?.definition.exposure ?? "direct",
+			getNamespace: (name) => this.entries.get(name)?.definition.namespace,
 			getPromptGuidelines: (name) => this.entries.get(name)?.guidelines ?? [],
 		};
 		const descriptions = new Map<string, string>();
@@ -233,6 +280,19 @@ export class SessionToolRegistry {
 			toolGuidelines,
 			skillReaders,
 		};
+	}
+}
+
+function checkAvailability(entry: SessionTool, runner: ExtensionRunner): boolean {
+	try {
+		return entry.definition.available!({ modelRegistry: runner.getModelRegistry() });
+	} catch (error) {
+		runner.emitError({
+			extensionPath: entry.sourceInfo.path,
+			event: "tool_available",
+			error: error instanceof Error ? error.message : String(error),
+		});
+		return false;
 	}
 }
 

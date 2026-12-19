@@ -203,7 +203,8 @@ export class ModelRegistry {
 		}
 	}
 
-	isUsingOAuth(model: Model<Api>): boolean {
+	/** Read the provider's auth snapshot without resolving a key or refreshing a token. */
+	isUsingOAuth(model: Pick<Model<Api>, "provider">): boolean {
 		return this.runtime.isUsingOAuth(model.provider);
 	}
 

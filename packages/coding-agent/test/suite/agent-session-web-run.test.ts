@@ -1,6 +1,12 @@
 // The real session, Codemode and credential resolver, with a faux model and no network.
 import { executeToolDirect } from "@earendil-works/pi-agent-core";
-import { fauxAssistantMessage, fauxToolCall, getCurrentTools, type ToolCall } from "@earendil-works/pi-ai";
+import {
+	fauxAssistantMessage,
+	fauxToolCall,
+	getCurrentSystemPrompt,
+	getCurrentTools,
+	type ToolCall,
+} from "@earendil-works/pi-ai";
 import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultModelPerProvider } from "../../src/core/model-resolver.ts";
@@ -20,13 +26,15 @@ function token(account: string) {
 	return `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
 }
 
-async function signIn(access = token("test-account")) {
-	await h.authStorage.modify("openai-codex", async () => ({
+async function signIn(access = token("test-account"), expires = Date.now() + 3_600_000) {
+	const runtime = h.session.modelRuntime;
+	vi.spyOn(runtime.getProvider("openai-codex")!.auth.oauth!, "login").mockResolvedValueOnce({
 		type: "oauth",
 		access,
-		refresh: "unused",
-		expires: Date.now() + 3_600_000,
-	}));
+		refresh: "refresh",
+		expires,
+	});
+	await runtime.login("openai-codex", "oauth", { prompt: async () => "", notify: () => {} });
 }
 
 async function call(args: ToolCall["arguments"], name = "web_run") {
@@ -53,6 +61,7 @@ describe("web_run", () => {
 	});
 
 	it("is opt-in and advertises only the standalone search commands, also to scripts", async () => {
+		await signIn();
 		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
 		expect(h.session.getCallableToolNames()).toEqual([]);
 		expect(h.session.getToolDefinition("web_run")?.annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
@@ -74,6 +83,56 @@ describe("web_run", () => {
 			"screenshot",
 			"response_length",
 		]);
+		expect(request).not.toHaveBeenCalled();
+	});
+
+	it.each(["on", "only"] as const)("follows Codex login and logout without a reload in Codemode %s", async (mode) => {
+		const { session } = h;
+		const model = session.model;
+		h.settingsManager.applyOverrides({ codemode: { mode } });
+		session.setActiveToolsByName(["web_run", "codemode"]);
+		async function checkHidden() {
+			const script = await call({ code: "return [Object.keys(tools), await api()]" }, "codemode");
+			expect(script.isError).toBe(false);
+			expect(getMessageText(script)).not.toContain("web_run");
+			expect(getCurrentTools(session.messages).map((tool) => tool.name)).toEqual(["codemode"]);
+			expect(getCurrentSystemPrompt(session.messages)).not.toContain("web_run");
+			expect(session.getAllTools().map((tool) => tool.name)).not.toContain("web_run");
+			expect(session.getActiveToolNames()).toEqual(["codemode"]);
+			expect(session.getCallableToolNames()).toEqual([]);
+		}
+		await checkHidden();
+		await signIn();
+		const script = await call({ code: "return Object.keys(tools)" }, "codemode");
+		expect(getMessageText(script)).toContain("web_run");
+		expect(getCurrentSystemPrompt(session.messages)).toContain("web_run");
+		const tool = session.agent.state.tools.find((t) => t.name === "web_run")!;
+		await session.modelRuntime.logout("openai-codex");
+		await checkHidden();
+		// A previously captured tool cannot keep using a logged-out account.
+		await expect(executeToolDirect(tool, query)).rejects.toThrow("/login openai-codex");
+		await signIn();
+		expect(session.getCallableToolNames()).toEqual(["web_run"]);
+		expect(session.model).toBe(model);
+		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("never treats a provider API key as OAuth or enables a deselected tool at login", async () => {
+		const { session } = h;
+		await signIn();
+		session.setActiveToolsByName(["web_run"]);
+		expect(session.getActiveToolNames()).toEqual(["web_run"]);
+		await session.modelRuntime.setRuntimeApiKey("openai-codex", "not-oauth");
+		expect(session.modelRuntime.getProviderAuthStatus("openai-codex").configured).toBe(true);
+		expect(session.getActiveToolNames()).toEqual([]);
+		expect(session.systemPrompt).not.toContain("web_run");
+		await session.modelRuntime.removeRuntimeApiKey("openai-codex");
+		expect(session.getActiveToolNames()).toEqual(["web_run"]);
+		await session.modelRuntime.logout("openai-codex");
+		session.setActiveToolsByName(["wait"]);
+		await signIn();
+		expect(session.getActiveToolNames()).toEqual(["wait"]);
+		expect(session.getCallableToolNames()).toEqual([]);
 		expect(request).not.toHaveBeenCalled();
 	});
 
@@ -137,6 +196,7 @@ describe("web_run", () => {
 	});
 
 	it("rejects missing operations, invalid fields and transport overrides before authentication", async () => {
+		await signIn();
 		h.session.setActiveToolsByName(["web_run"]);
 		const invalid: ToolCall["arguments"][] = [
 			{},
@@ -157,11 +217,12 @@ describe("web_run", () => {
 
 	it("requires Pi's Codex login, not the active model's API key, and reads current credentials per call", async () => {
 		h.session.setActiveToolsByName(["web_run"]);
-		expect(getMessageText(await call(query))).toContain("/login openai-codex");
+		expect(getMessageText(await call(query))).toContain("Tool web_run not found");
 		for (const invalid of ["invalid.secret.signature", `${token("a")}\nsecret`]) {
 			await signIn(invalid);
 			const result = await call(query);
 			expect(result.isError).toBe(true);
+			expect(getMessageText(result)).toContain("/login openai-codex");
 			expect(getMessageText(result)).not.toContain("secret");
 		}
 		expect(request).not.toHaveBeenCalled();
@@ -175,12 +236,9 @@ describe("web_run", () => {
 
 	it("uses the refreshed account for search when Pi rotates an expired token", async () => {
 		h.session.setActiveToolsByName(["web_run"]);
-		await h.authStorage.modify("openai-codex", async () => ({
-			type: "oauth",
-			access: token("old"),
-			refresh: "refresh",
-			expires: 0,
-		}));
+		await signIn(token("old"), 0);
+		expect(h.session.getActiveToolNames()).toEqual(["web_run"]);
+		expect(request).not.toHaveBeenCalled();
 		request
 			.mockResolvedValueOnce(
 				Response.json({ access_token: token("new"), refresh_token: "rotated", expires_in: 3600 }),
@@ -191,6 +249,17 @@ describe("web_run", () => {
 		const headers = new Headers(request.mock.calls[1][1]?.headers);
 		expect(headers.get("chatgpt-account-id")).toBe("new");
 		expect(headers.get("authorization")).toBe(`Bearer ${token("new")}`);
+	});
+
+	it("does not send a search or leak a provider response if token refresh fails", async () => {
+		await signIn(token("expired"), 0);
+		h.session.setActiveToolsByName(["web_run"]);
+		request.mockResolvedValueOnce(new Response("private refresh error", { status: 401 }));
+		const result = await call(query);
+		expect(result.isError).toBe(true);
+		expect(getMessageText(result)).toContain("/login openai-codex");
+		expect(getMessageText(result)).not.toContain("private");
+		expect(request.mock.calls.map(([url]) => url)).toEqual(["https://auth.openai.com/oauth/token"]);
 	});
 
 	it("reports HTTP and malformed response failures without echoing response bodies", async () => {
@@ -211,8 +280,8 @@ describe("web_run", () => {
 	});
 
 	it("propagates caller cancellation to an in-flight search", async () => {
-		h.session.setActiveToolsByName(["web_run"]);
 		await signIn();
+		h.session.setActiveToolsByName(["web_run"]);
 		const start = Promise.withResolvers<AbortSignal>();
 		request.mockImplementationOnce(async (_, init) => {
 			const signal = init?.signal;

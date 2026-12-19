@@ -575,7 +575,7 @@ export interface ToolLoadout {
 	readonly declared: readonly AgentTool[];
 	/** Tools callable through `ctx.executeTool()`. */
 	readonly callable: readonly AgentTool[];
-	/** Every registered tool. */
+	/** Every available registration, including inactive tools. */
 	readonly registered: readonly AgentTool[];
 	getExposure(name: string): ToolExposure;
 	getNamespace(name: string): ToolNamespace | undefined;
@@ -665,6 +665,12 @@ export interface ToolDefinition<
 	 * activated by naming it in `--tools` or the `defaultTools` setting, or with `setActiveTools()`.
 	 */
 	defaultActive?: boolean;
+
+	/**
+	 * Synchronous, side-effect-free check for exposing this tool to the model and nested callers.
+	 * A selected tool becomes active again when available. Check credentials again at execution time.
+	 */
+	available?: (ctx: Pick<ExtensionContext, "modelRegistry">) => boolean;
 
 	/**
 	 * Adjust how the loadout is presented to the model while this tool is active. Called whenever
@@ -1676,7 +1682,7 @@ export interface ExtensionAPI {
 	/** Get the names of the active tools, which are the tools declared to the model. */
 	getActiveTools(): string[];
 
-	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
+	/** Get all available registrations, including inactive tools, with schemas, guidelines, exposure and source metadata. */
 	getAllTools(): ToolInfo[];
 
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
