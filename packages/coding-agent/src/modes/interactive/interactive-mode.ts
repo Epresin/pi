@@ -131,7 +131,6 @@ import {
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
-import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
@@ -1250,14 +1249,8 @@ export class InteractiveMode {
 		if (this.renderer.mode === "fullscreen") this.showFullscreenModelScopeNotice();
 		this.ui.requestRender();
 
-		// Ensure fd and rg are available after mounting the TUI (downloads if missing, adds to PATH via getBinDir)
-		// so slow downloads do not make startup appear frozen.
-		// Both are needed: fd for autocomplete, rg for grep tool and bash commands.
-		const [fdPath] = await Promise.all([
-			ensureTool("fd", (status) => this.showManagedToolStatus(status)),
-			ensureTool("rg", (status) => this.showManagedToolStatus(status)),
-		]);
-		this.fdPath = fdPath;
+		// Autocomplete needs fd. Tools provision their own dependencies on demand.
+		this.fdPath = await ensureTool("fd", (status) => this.showManagedToolStatus(status));
 
 		// Enable the remaining input handlers only after managed-tool setup completes.
 		this.setupKeyHandlers();
@@ -2461,16 +2454,10 @@ export class InteractiveMode {
 		this.renderInitialMessages();
 	}
 
-	/**
-	 * Get a registered tool definition by name (for custom rendering).
-	 */
-	/**
-	 * Extension-registered definition, falling back to the built-in one. The renderer components take
-	 * whatever this returns, so they never reach into the tool registry themselves.
-	 */
+	/** Match HTML export: only extensions and the winning definition supply renderers. */
 	private getRegisteredToolDefinition(toolName: string) {
 		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
-			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
+			this.session.getToolDefinition(toolName),
 		);
 	}
 

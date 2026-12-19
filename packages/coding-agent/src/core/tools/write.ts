@@ -1,6 +1,7 @@
 import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
+import { countTextLines } from "../../utils/text.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { writeRenderers } from "./renderers/write.ts";
@@ -47,6 +48,7 @@ export function createWriteToolDefinition(
 	return {
 		name: "write",
 		label: "write",
+		fileOperation: { kind: "written", pathArgument: "path" },
 		description:
 			"Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
 		promptSnippet: writeToolSystemPromptContribution.snippet,
@@ -75,8 +77,11 @@ export function createWriteToolDefinition(
 				await ops.writeFile(absolutePath, content);
 				throwIfAborted();
 
+				const lines = countTextLines(content);
+				const bytes = Buffer.byteLength(content);
+				const text = `Wrote ${path} (${lines} ${lines === 1 ? "line" : "lines"}, ${bytes} ${bytes === 1 ? "byte" : "bytes"}).`;
 				return {
-					content: [{ type: "text", text: `Successfully wrote to ${path}` }],
+					content: [{ type: "text", text }],
 					details: undefined,
 				};
 			});

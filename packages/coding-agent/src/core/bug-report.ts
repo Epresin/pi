@@ -9,7 +9,6 @@ import { completeSummarization, estimateTokens, getSummarizationFailure } from "
 import { serializeConversation } from "./compaction/utils.ts";
 import type { CrashRecord } from "./crash-log.ts";
 import type { Extension } from "./extensions/types.ts";
-import { convertToLlm } from "./messages.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import type { ReadonlySessionManager } from "./session-manager.ts";
 import type { Settings } from "./settings-manager.ts";
@@ -336,7 +335,7 @@ export async function generateBugReportSummary(options: GenerateBugReportSummary
 		messages.length < options.messages.length
 			? `Note: only the last ${messages.length} of ${options.messages.length} messages are shown.`
 			: undefined,
-		`<conversation>\n${serializeConversation(convertToLlm(messages))}\n</conversation>`,
+		`<conversation>\n${serializeConversation(messages)}\n</conversation>`,
 		hint ? `<user-report>\n${hint}\n</user-report>` : undefined,
 		BUG_SUMMARY_INSTRUCTIONS,
 	]

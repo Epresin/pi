@@ -484,19 +484,6 @@
       font-weight: bold;
     }
 
-    .tool-path {
-      color: var(--accent);
-      word-break: break-all;
-    }
-
-    .line-numbers {
-      color: var(--warning);
-    }
-
-    .line-count {
-      color: var(--dim);
-    }
-
     .tool-command {
       font-weight: bold;
       white-space: pre-wrap;
@@ -582,17 +569,6 @@
     .expand-hint {
       color: var(--toolOutput);
     }
-
-    /* Diff */
-    .tool-diff {
-      font-size: 11px;
-      overflow-x: auto;
-      white-space: pre;
-    }
-
-    .diff-added { color: var(--toolDiffAdded); }
-    .diff-removed { color: var(--toolDiffRemoved); }
-    .diff-context { color: var(--toolDiffContext); }
 
     /* Model change */
     .model-change {
@@ -865,9 +841,6 @@
     .error-text {
       color: var(--error);
       padding: 0 var(--line-height);
-    }
-    .tool-error {
-      color: var(--error);
     }
 
     /* Images */

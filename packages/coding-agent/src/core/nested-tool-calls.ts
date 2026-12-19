@@ -104,6 +104,8 @@ export class NestedCallRecorder {
 }
 
 export interface NestedToolCallOptions {
+	/** Bind host-side progress to the actual invocation, not its potentially repeated provider ID. */
+	onExecution?(child: ToolExecution): void;
 	/** Defaults to the calling tool's signal. */
 	signal?: AbortSignal;
 	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */
@@ -132,6 +134,8 @@ export type NestedToolExecutionEvent =
 	  };
 
 export interface NestedToolCallHost {
+	/** Associate a nested execution with its enclosing work before any child can start. */
+	link?(parent: ToolExecution, child: ToolExecution): void;
 	/** Tools nested calls resolve against. */
 	getTools(): readonly AgentTool[];
 	/** Whether every nested call runs exclusively, as when the agent executes tool calls sequentially. */
@@ -280,6 +284,8 @@ export class NestedToolCallRunner {
 				beforeToolCall: async (call, signal) => {
 					// Bind at the first point where the pipeline has assigned the child's identity.
 					child = call.execution;
+					this.host.link?.(parent, child);
+					options.onExecution?.(child);
 					this.scopes.set(child, scope);
 					return context.beforeToolCall?.(call, signal);
 				},

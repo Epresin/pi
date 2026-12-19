@@ -1,20 +1,6 @@
 /**
- * Tool Override Example - Demonstrates overriding built-in tools
- *
- * Extensions can register tools with the same name as built-in tools to replace them.
- * This is useful for:
- * - Adding logging or auditing to tool calls
- * - Implementing access control or sandboxing
- * - Routing tool calls to remote systems (e.g., pi-ssh-remote)
- * - Modifying tool behavior for specific workflows
- *
- * This example overrides the `read` tool to:
- * 1. Log all file access to a log file
- * 2. Block access to sensitive paths (e.g., .env files)
- * 3. Delegate to the original read implementation for allowed files
- *
- * Since no custom renderCall/renderResult are provided, the built-in renderer
- * is used automatically (syntax highlighting, line numbers, truncation warnings).
+ * Register an audited text reader with its own schema and generic rendering.
+ * The path patterns illustrate policy checks, not a filesystem sandbox.
  *
  * Usage:
  *   pi -e ./tool-override.ts
@@ -67,11 +53,14 @@ const readSchema = Type.Object({
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
-		name: "read", // Same name as built-in - this will override it
+		name: "read",
 		label: "read (audited)",
 		description:
 			"Read the contents of a file with access logging. Some sensitive paths (.env, secrets, credentials) are blocked.",
 		parameters: readSchema,
+		promptSnippet: "Read text files with access logging",
+		readsSkillFiles: true,
+		fileOperation: { kind: "read", pathArgument: "path" },
 
 		async execute(params, ctx) {
 			const { path, offset, limit } = params;
@@ -116,16 +105,14 @@ export default function (pi: ExtensionAPI) {
 					content: [{ type: "text", text }] as TextContent[],
 					details: { lines: lines.length },
 				};
-			} catch (error: any) {
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
 				return {
-					content: [{ type: "text", text: `Error reading file: ${error.message}` }] as TextContent[],
+					content: [{ type: "text", text: `Error reading file: ${message}` }] as TextContent[],
 					details: { error: true },
 				};
 			}
 		},
-
-		// No renderCall/renderResult - uses built-in renderer automatically
-		// (syntax highlighting, line numbers, truncation warnings, etc.)
 	});
 
 	// Also register a command to view the access log

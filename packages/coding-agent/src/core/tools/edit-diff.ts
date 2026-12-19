@@ -5,7 +5,7 @@
 import * as Diff from "diff";
 import { constants } from "fs";
 import { access, readFile } from "fs/promises";
-import { splitBom } from "../../utils/text.ts";
+import { countLineFeeds, splitBom } from "../../utils/text.ts";
 import { resolveToCwd } from "./path-utils.ts";
 
 export function normalizeToLF(text: string): string {
@@ -245,11 +245,11 @@ export interface AppliedEditsResult {
  * Find oldText in content, trying exact match first, then fuzzy match.
  * When fuzzy matching is used, the returned contentForReplacement is the
  * fuzzy-normalized version of the content (trailing whitespace stripped,
- * Unicode quotes/dashes normalized to ASCII).
+ * Unicode quotes/dashes normalized to ASCII). A batch can reuse its normalized copy.
  */
-export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResult {
+export function fuzzyFindText(content: string, oldText: string, normalized?: string): FuzzyMatchResult {
 	// Try exact match first
-	const exactIndex = content.indexOf(oldText);
+	const exactIndex = oldText.length ? content.indexOf(oldText) : -1;
 	if (exactIndex !== -1) {
 		return {
 			found: true,
@@ -261,9 +261,10 @@ export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResul
 	}
 
 	// Try fuzzy match - work entirely in normalized space
-	const fuzzyContent = normalizeForFuzzyMatch(content);
+	const fuzzyContent = normalized ?? normalizeForFuzzyMatch(content);
 	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	const fuzzyIndex = fuzzyContent.indexOf(fuzzyOldText);
+	// Trimming can erase a whitespace anchor. Never treat an empty match as an insertion.
+	const fuzzyIndex = fuzzyOldText.trim() ? fuzzyContent.indexOf(fuzzyOldText) : -1;
 
 	if (fuzzyIndex === -1) {
 		return {
@@ -287,10 +288,11 @@ export function fuzzyFindText(content: string, oldText: string): FuzzyMatchResul
 	};
 }
 
-function countOccurrences(content: string, oldText: string): number {
-	const fuzzyContent = normalizeForFuzzyMatch(content);
-	const fuzzyOldText = normalizeForFuzzyMatch(oldText);
-	return fuzzyContent.split(fuzzyOldText).length - 1;
+function countOccurrences(content: string, target: string, first = content.indexOf(target)): number {
+	// A second match can start inside the first (e.g. "aa" in "aaa").
+	let count = 0;
+	for (let index = first; index !== -1; index = content.indexOf(target, index + 1)) count++;
+	return count;
 }
 
 function getNotFoundError(path: string, editIndex: number, totalEdits: number): Error {
@@ -356,19 +358,36 @@ export function applyEditsToNormalizedContent(
 		}
 	}
 
-	const initialMatches = normalizedEdits.map((edit) => fuzzyFindText(normalizedContent, edit.oldText));
+	const fuzzyContent = normalizeForFuzzyMatch(normalizedContent);
+	const initialMatches = normalizedEdits.map((edit) => fuzzyFindText(normalizedContent, edit.oldText, fuzzyContent));
 	const usedFuzzyMatch = initialMatches.some((match) => match.usedFuzzyMatch);
-	const replacementBaseContent = usedFuzzyMatch ? normalizeForFuzzyMatch(normalizedContent) : normalizedContent;
+	const replacementBaseContent = usedFuzzyMatch ? fuzzyContent : normalizedContent;
+	const contentChanged = fuzzyContent !== normalizedContent;
 
 	const matchedEdits: MatchedEdit[] = [];
 	for (let i = 0; i < normalizedEdits.length; i++) {
 		const edit = normalizedEdits[i];
-		const matchResult = fuzzyFindText(replacementBaseContent, edit.oldText);
+		const initial = initialMatches[i];
+		if (!initial.found) throw getNotFoundError(path, i, normalizedEdits.length);
+		const fuzzyTarget = normalizeForFuzzyMatch(edit.oldText);
+		const literalOnly = !fuzzyTarget.trim();
+		// A sibling's fuzzy edit may remove spaces or move the only match to a different line.
+		if (usedFuzzyMatch && literalOnly) {
+			throw new Error(
+				`Cannot safely locate whitespace-only edits[${i}] with fuzzy edits in ${path}. Include surrounding text.`,
+			);
+		}
+		const matchResult =
+			usedFuzzyMatch && !initial.usedFuzzyMatch ? fuzzyFindText(fuzzyContent, edit.oldText, fuzzyContent) : initial;
 		if (!matchResult.found) {
 			throw getNotFoundError(path, i, normalizedEdits.length);
 		}
 
-		const occurrences = countOccurrences(replacementBaseContent, edit.oldText);
+		// Unicode composition can also hide literal duplicates (e.g. two e's followed by combining accents).
+		let occurrences = initial.usedFuzzyMatch ? 0 : countOccurrences(normalizedContent, edit.oldText, initial.index);
+		if (occurrences <= 1 && !literalOnly && (contentChanged || fuzzyTarget !== edit.oldText)) {
+			occurrences = countOccurrences(fuzzyContent, fuzzyTarget);
+		}
 		if (occurrences > 1) {
 			throw getDuplicateError(path, i, normalizedEdits.length, occurrences);
 		}
@@ -435,15 +454,7 @@ export function generateDiffString(
 
 /** Number of lines as `text.split("\n").length` counts them, without building the array. */
 function countLines(text: string): number {
-	return countLineFeeds(text, 0, text.length) + 1;
-}
-
-function countLineFeeds(text: string, start: number, end: number): number {
-	let count = 0;
-	for (let index = text.indexOf("\n", start); index !== -1 && index < end; index = text.indexOf("\n", index + 1)) {
-		count++;
-	}
-	return count;
+	return countLineFeeds(text) + 1;
 }
 
 /** Format jsdiff line parts as display diff lines, numbering from the given 1-based old and new lines. */
@@ -568,11 +579,52 @@ function formatDisplayDiff(
 	return { output, firstChangedLine };
 }
 
-/** Display diff and unified patch of an edit, as returned in the edit tool's details. */
+/** The model's short summary and the full diff and patch for the edit tool's details. */
 export interface EditDiff {
 	diff: string;
 	patch: string;
 	firstChangedLine: number | undefined;
+	summary: string;
+}
+
+// Keep the model's reply short even for an edit that changes hundreds of disjoint locations.
+const MAX_EDIT_RANGES = 8;
+
+function summarizeEdit(path: string, hunks: Diff.StructuredPatchHunk[], lastLine: number): string {
+	let added = 0;
+	let removed = 0;
+	const ranges: LineSpan[] = [];
+	for (const hunk of hunks) {
+		let line = hunk.newStart;
+		for (const row of hunk.lines) {
+			if (row.startsWith(" ")) {
+				line++;
+				continue;
+			}
+			// A deletion points to the next surviving line, or the last line at EOF.
+			let at: number;
+			if (row.startsWith("+")) {
+				added++;
+				at = line++;
+			} else if (row.startsWith("-")) {
+				removed++;
+				at = Math.min(line, lastLine);
+			} else {
+				continue; // The patch's "No newline at end of file" marker.
+			}
+			const previous = ranges.at(-1);
+			if (previous && at <= previous.end + 1) previous.end = at;
+			else if (ranges.length <= MAX_EDIT_RANGES) ranges.push({ start: at, end: at });
+		}
+	}
+	const counts = `+${added} -${removed} lines`;
+	if (!lastLine) return `Edited ${path} (${counts}, file now empty).`;
+	const locations = ranges
+		.slice(0, MAX_EDIT_RANGES)
+		.map(({ start, end }) => (start === end ? `${start}` : `${start}–${end}`));
+	if (ranges.length > MAX_EDIT_RANGES) locations.push("…");
+	const single = ranges.length === 1 && ranges[0].start === ranges[0].end;
+	return `Edited ${path} (${counts}, changes at ${single ? "line" : "lines"} ${locations.join(", ")}).`;
 }
 
 /**
@@ -593,7 +645,8 @@ export function generateEditDiff(
 	replacements: TextReplacement[],
 	contextLines = 4,
 ): EditDiff {
-	const lineNumWidth = String(Math.max(countLines(baseContent), countLines(newContent))).length;
+	const newLines = countLines(newContent);
+	const lineNumWidth = String(Math.max(countLines(baseContent), newLines)).length;
 	const skipMarker = ` ${"".padStart(lineNumWidth, " ")} ...`;
 	const output: string[] = [];
 	const hunks: Diff.StructuredPatchHunk[] = [];
@@ -618,11 +671,14 @@ export function generateEditDiff(
 			hunks.push({ ...hunk, oldStart: hunk.oldStart + window.oldLine, newStart: hunk.newStart + window.newLine });
 		}
 	}
+	// formatPatch adjusts the start of a zero-line hunk to unified-diff coordinates.
+	const lastLine = newContent && !newContent.endsWith("\n") ? newLines : newLines - 1;
+	const summary = summarizeEdit(path, hunks, lastLine);
 	const patch = Diff.formatPatch(
 		{ oldFileName: path, newFileName: path, oldHeader: undefined, newHeader: undefined, hunks },
 		Diff.FILE_HEADERS_ONLY,
 	);
-	return { diff: output.join("\n"), patch, firstChangedLine };
+	return { diff: output.join("\n"), patch, firstChangedLine, summary };
 }
 
 /** Matching ranges of the old and new contents around one or more replacements: offsets and 0-based first lines. */
@@ -662,8 +718,7 @@ function getDiffWindows(baseContent: string, replacements: TextReplacement[]): D
 		}
 		const replacementOffsetDelta = replacement.newText.length - replacement.matchLength;
 		const replacementLineDelta =
-			countLineFeeds(replacement.newText, 0, replacement.newText.length) -
-			countLineFeeds(baseContent, replacement.matchIndex, matchEnd);
+			countLineFeeds(replacement.newText) - countLineFeeds(baseContent, replacement.matchIndex, matchEnd);
 		const previous = windows.at(-1);
 		if (previous && start <= previous.oldEnd) {
 			previous.oldEnd = Math.max(previous.oldEnd, end);

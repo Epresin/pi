@@ -61,8 +61,8 @@ function workerLauncher(options: CodemodeSandboxOptions): VmLauncher {
 			// A non-interruptible built-in can delay Bun's terminate() until it returns (#10748).
 			// Do not hold up the result while that worker exits.
 			void worker.terminate().catch(() => undefined);
-			// terminate() refs the worker internally; unref it after requesting termination.
-			worker.unref();
+			// terminate() refs the worker. A host joining its exit may have no other live handles.
+			if (!options.keepAliveUntilExit) worker.unref();
 		};
 		try {
 			options.onWorkerStarted?.(new Promise<void>((resolve) => worker.once("exit", () => resolve())));

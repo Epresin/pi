@@ -3,6 +3,16 @@ export interface DecodedHtmlEntity {
 	length: number;
 }
 
+/** Escape element text without obscuring quotes in commands or JSON. */
+export function escapeXmlText(text: string): string {
+	return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+/** Escape XML values that can also occur in quoted attributes. */
+export function escapeXml(text: string): string {
+	return escapeXmlText(text).replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+}
+
 function decodeCodePoint(codePoint: number): string | undefined {
 	if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
 		return undefined;

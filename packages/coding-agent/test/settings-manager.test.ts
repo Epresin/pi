@@ -710,10 +710,8 @@ describe("SettingsManager", () => {
 		});
 
 		it("applies +name and -name to the default selection", () => {
-			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-write"] }).getDefaultTools()).toEqual([
-				"read",
-				"bash",
-				"edit",
+			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-task__cancel"] }).getDefaultTools()).toEqual([
+				"task__wait",
 				"codemode",
 			]);
 			expect(SettingsManager.inMemory({ defaultTools: ["read", "+grep", "+read"] }).getDefaultTools()).toEqual([
@@ -743,10 +741,8 @@ describe("SettingsManager", () => {
 			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
 
 			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual([
-				"read",
-				"bash",
-				"edit",
-				"write",
+				"task__wait",
+				"task__cancel",
 				"codemode",
 			]);
 		});

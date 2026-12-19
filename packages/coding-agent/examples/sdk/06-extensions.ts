@@ -49,7 +49,7 @@ try {
 		}
 	});
 
-	await session.prompt("List files in the current directory.");
+	await session.prompt("What tools can you use?");
 	console.log();
 } finally {
 	session.dispose();

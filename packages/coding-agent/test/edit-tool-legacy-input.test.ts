@@ -84,7 +84,7 @@ describe("edit tool prepareArguments", () => {
 		});
 
 		const result = await executeToolDirect(definition, prepared);
-		expect(result.content).toEqual([{ type: "text", text: "Successfully replaced 1 block(s) in legacy.txt." }]);
+		expect(result.content).toEqual([{ type: "text", text: "Edited legacy.txt (+1 -1 lines, changes at line 1)." }]);
 		expect(await readFile(filePath, "utf8")).toBe("after\n");
 	});
 });

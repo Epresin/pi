@@ -141,7 +141,7 @@ describe("AgentSession dynamic tool registration", () => {
 
 		const allTools = session.getAllTools();
 		const dynamicTool = allTools.find((tool) => tool.name === "dynamic_tool");
-		const readTool = allTools.find((tool) => tool.name === "read");
+		const taskTool = allTools.find((tool) => tool.name === "task__wait");
 
 		expect(allTools.map((tool) => tool.name)).toContain("dynamic_tool");
 		expect(dynamicTool?.promptGuidelines).toEqual([
@@ -153,8 +153,8 @@ describe("AgentSession dynamic tool registration", () => {
 			scope: "temporary",
 			origin: "top-level",
 		});
-		expect(readTool?.sourceInfo).toMatchObject({
-			path: "builtin:read",
+		expect(taskTool?.sourceInfo).toMatchObject({
+			path: "builtin:task__wait",
 			source: "builtin",
 			scope: "temporary",
 			origin: "top-level",

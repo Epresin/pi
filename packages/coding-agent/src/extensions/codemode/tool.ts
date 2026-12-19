@@ -22,17 +22,20 @@
  */
 
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { CodemodeJsonSchema, CodemodeTool } from "@earendil-works/pi-codemode";
-import { describeToolOutput, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
-import { CODEMODE_DESCRIPTION, codemodeSection } from "@earendil-works/pi-codemode/discovery";
+import { describeToolOutput, schemaToType, toCodemodeIdentifier } from "@earendil-works/pi-codemode/declarations";
+import { CODEMODE_DESCRIPTION, codemodeMember, codemodeSection } from "@earendil-works/pi-codemode/discovery";
 import { CODEMODE_SOURCE_GRAMMAR } from "@earendil-works/pi-codemode/source";
 import { type Static, Type } from "typebox";
+import { IsProperties, IsRequired, IsSchemaObject } from "typebox/schema";
 import { getDocsPath } from "../../config.ts";
-import type { ToolInfo, ToolLoadout, ToolLoadoutChanges, ToolNamespace } from "../../core/extensions/types.ts";
+import type { ToolInfo, ToolLoadout, ToolLoadoutChanges } from "../../core/extensions/types.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { SETTINGS_DEFAULTS } from "../../core/settings-defaults.ts";
 import type { CodemodeMode } from "../../core/settings-manager.ts";
+import { TASK_INITIAL_WAIT_MS } from "../../core/tasks/runtime.ts";
 import {
 	type BuiltinToolDefinition,
 	type TypeBoxAgentTool,
@@ -42,6 +45,7 @@ import { loadCodemodeExecutor } from "./execute.lazy.ts";
 import { codemodeRenderers } from "./renderer.ts";
 
 export const CODEMODE_TOOL_NAME = "codemode";
+export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 
 /** Custom entry type holding one script's `store()` writes: {@link CodemodeStoreEntryData}. */
 export const CODEMODE_STORE_ENTRY_TYPE = "codemode-store";
@@ -58,10 +62,8 @@ export type CodemodeModelRuntime = Pick<
 >;
 
 export interface CodemodeToolOptions {
-	/** Namespace of a tool, for `api()` and `searchTools()`. */
-	getToolNamespace?: (toolName: string) => ToolNamespace | undefined;
-	/** Prompt guidelines of every tool, by tool name, shown with declarations by `api()`, `describeTool()` and `ALL_TOOLS`. */
-	getToolGuidelines?: () => ReadonlyMap<string, readonly string[]>;
+	/** One lookup per script for the namespaces and prompt guidelines of its callable tools. */
+	getToolMetadata?: () => ReadonlyMap<string, ToolInfo>;
 	/**
 	 * Expose the `models` namespace to scripts, backed by the session's model registry
 	 * (`ctx.modelRegistry`). Without it, `models` is not declared.
@@ -84,11 +86,10 @@ export interface CodemodeToolOptions {
 
 const TEXT_OUTPUT_SCHEMA: CodemodeJsonSchema = { type: "string" };
 
-export const codemodeSchema = Type.Object({
-	code: Type.String({
-		description: "Raw JavaScript source.",
-	}),
-});
+export const codemodeSchema = Type.Object(
+	{ code: Type.String({ description: "Raw JavaScript source." }) },
+	{ additionalProperties: false },
+);
 
 export type CodemodeToolInput = Static<typeof codemodeSchema>;
 
@@ -126,10 +127,13 @@ export const CODEMODE_DOCS_PATH = join(getDocsPath(), "codemode.md");
 
 /** The fixed part of the description; the details live in {@link CODEMODE_DOCS_PATH}. */
 function describeScripts(models: boolean): string {
+	const description = `${CODEMODE_DESCRIPTION}
+Optional first line: \`// @options: {"max_output_tokens": ${DEFAULT_MAX_OUTPUT_TOKENS}}\`. If still running after ${TASK_INITIAL_WAIT_MS / 1000} seconds, the script continues in the background.
+Tool calls inside a script always wait for their final results and cannot run independently in the background.`;
 	const reference = `When a script does not work as described: ${CODEMODE_DOCS_PATH}.`;
 	return models
-		? `${CODEMODE_DESCRIPTION}\n\`models\`: classifiers and image generation, described in the same file. ${reference}`
-		: `${CODEMODE_DESCRIPTION}\n${reference}`;
+		? `${description}\n\`models\`: classifiers and image generation, described in the same file. ${reference}`
+		: `${description}\n${reference}`;
 }
 
 /**
@@ -137,14 +141,16 @@ function describeScripts(models: boolean): string {
  * prompt only has for declared tools. Tools without an output schema resolve to their text output.
  */
 export function toCodemodeDeclaration(
-	tool: Pick<AgentTool<any>, "name" | "description" | "parameters" | "outputSchema">,
+	tool: Pick<AgentTool, "name" | "description" | "parameters" | "outputSchema"> & Pick<ToolInfo, "nested">,
 	guidelines: readonly string[] = [],
 ): Omit<CodemodeTool, "execute"> {
+	// The prompt gets registry metadata; script discovery already gets the callable definition.
+	const { description, parameters } = tool.nested ?? tool;
 	const bullets = guidelines.flatMap((guideline) => (guideline.trim() ? [`- ${guideline.trim()}`] : []));
 	return {
 		name: tool.name,
-		description: bullets.length > 0 ? `${tool.description.trim()}\n\n${bullets.join("\n")}` : tool.description,
-		inputSchema: tool.parameters as CodemodeJsonSchema,
+		description: bullets.length > 0 ? `${description.trim()}\n\n${bullets.join("\n")}` : description,
+		inputSchema: parameters as CodemodeJsonSchema,
 		outputSchema: (tool.outputSchema as CodemodeJsonSchema | undefined) ?? TEXT_OUTPUT_SCHEMA,
 	};
 }
@@ -188,43 +194,95 @@ export function createCodemodeSection(
 	);
 }
 
-/**
- * A declared tool's description followed by how scripts call it and what the call resolves to, or undefined for a tool
- * that resolves to its text, which the codemode tool's description says is the default. The arguments are the tool's
- * declared parameters, so they are not repeated.
- */
-function describeScriptCall(tool: AgentTool<any>): string | undefined {
-	const output = describeToolOutput(tool.name, toCodemodeDeclaration(tool).outputSchema);
-	if (output === undefined) return undefined;
-	return `${tool.description.trim()}\n\nCodemode: \`tools.${toCodemodeIdentifier(tool.name)}(args)\` resolves to ${output}.`;
+const NOT_IN_SCRIPTS = "Not available in codemode scripts.";
+
+interface ScriptArguments {
+	args: string;
+	note?: string;
+	parameterDescriptions?: Record<string, string>;
 }
 
-/**
- * How the codemode tool presents tools that are both declared and callable from scripts:
- * - `on`: the descriptions of those that do not resolve to their text say how scripts call them and what the call
- *   resolves to; the `codemode` section lists only tools without `direct` exposure.
- * - `only`: requests leave out the declarations of active `direct` tools; the `codemode` section lists them.
- */
+/** Mark omitted parameters individually. Other changes need the script signature. */
+function scriptArguments(tool: AgentTool, nested: AgentTool): ScriptArguments {
+	if (tool === nested) return { args: "args" };
+	const direct = tool.parameters;
+	const script = nested.parameters;
+	let parameterDescriptions: Record<string, string> | undefined;
+	// The registry also accepts plain JSON Schema, without TypeBox's hidden kind markers.
+	if (IsProperties(direct) && IsProperties(script)) {
+		const names = Object.keys(script.properties);
+		const omitted = Object.keys(direct.properties).filter((key) => !Object.hasOwn(script.properties, key));
+		const fields: Record<string, string> = Object.create(null);
+		for (const key of omitted) {
+			const field = direct.properties[key];
+			if (!IsSchemaObject(field)) continue;
+			const { description } = field as { description?: unknown };
+			const prefix = typeof description === "string" ? description.trimEnd() : "";
+			fields[key] = prefix ? `${prefix} ${NOT_IN_SCRIPTS}` : NOT_IN_SCRIPTS;
+			parameterDescriptions = fields;
+		}
+		const required = IsRequired(direct) ? direct.required : [];
+		const scriptRequired = IsRequired(script) ? script.required : [];
+		// Boolean schemas have no description to annotate. Keep the script signature in that case.
+		if (
+			omitted.every((key) => Object.hasOwn(fields, key)) &&
+			names.every(
+				(key) =>
+					isDeepStrictEqual(direct.properties[key], script.properties[key]) &&
+					required.includes(key) === scriptRequired.includes(key),
+			)
+		) {
+			const args = names.length === 1 && toCodemodeIdentifier(names[0]) === names[0] ? `{ ${names[0]} }` : "args";
+			return { args, parameterDescriptions };
+		}
+	} else if (isDeepStrictEqual(direct, script)) return { args: "args" };
+	const type = schemaToType(script as CodemodeJsonSchema, { maxChars: 256 });
+	const note =
+		type === "unknown" || type.includes("\n")
+			? `Script arguments: \`await api(${JSON.stringify(tool.name)})\`.`
+			: `Script arguments: \`${type}\`.`;
+	return { args: "args", note, parameterDescriptions };
+}
+
+/** Annotate only model-facing declarations. In `only` mode the section already has the hidden tools' script signatures. */
 function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptions): ToolLoadoutChanges {
 	const mode = options.getMode?.() ?? SETTINGS_DEFAULTS.codemode.mode;
-	const callable = new Set(getCodemodeCallableTools(loadout.callable).map((tool) => tool.name));
-	const declared = loadout.declared.filter((tool) => callable.has(tool.name));
-	if (mode === "only") {
-		const listed = options.getListedTools?.();
-		return {
-			hiddenDeclarations: declared
-				.filter((tool) => loadout.getExposure(tool.name) === "direct" && (listed?.has(tool.name) ?? true))
-				.map((tool) => tool.name),
-		};
+	const callable = new Map(getCodemodeCallableTools(loadout.callable).map((tool) => [tool.name, tool]));
+	const listed = mode === "only" ? options.getListedTools?.() : undefined;
+	const hiddenDeclarations: string[] = [];
+	const descriptions: Record<string, string> = Object.create(null);
+	const parameterDescriptions: Record<string, Record<string, string>> = Object.create(null);
+	let ids: Set<string> | undefined;
+	for (const tool of loadout.declared) {
+		const nested = callable.get(tool.name);
+		const prefixText = `${tool.description.trim()}\n\n`;
+		if (!nested) {
+			const note =
+				tool.name === CODEMODE_TOOL_NAME ? "Codemode: Scripts cannot call codemode itself." : NOT_IN_SCRIPTS;
+			descriptions[tool.name] = prefixText + note;
+			continue;
+		}
+		if (mode === "only" && loadout.getExposure(tool.name) === "direct" && (listed?.has(tool.name) ?? true)) {
+			hiddenDeclarations.push(tool.name);
+			continue;
+		}
+		const output = describeToolOutput(tool.name, toCodemodeDeclaration(nested).outputSchema);
+
+		// A separate script declaration can share the direct schema but still have its own dotted alias.
+		let name = toCodemodeIdentifier(tool.name);
+		const namespace = tool !== nested ? loadout.getNamespace(tool.name) : undefined;
+		if (namespace) {
+			ids ??= new Set(Array.from(callable.keys(), toCodemodeIdentifier));
+			const prefix = toCodemodeIdentifier(namespace.name);
+			const member = codemodeMember(prefix, name, ids);
+			if (member) name = `${prefix}.${member}`;
+		}
+		const { args, note, parameterDescriptions: fields } = scriptArguments(tool, nested);
+		if (fields) parameterDescriptions[tool.name] = fields;
+		descriptions[tool.name] =
+			`${prefixText}Codemode: \`tools.${name}(${args})\` resolves to ${output ?? "text"}.${note ? ` ${note}` : ""}`;
 	}
-	return {
-		descriptions: Object.fromEntries(
-			declared.flatMap((tool) => {
-				const description = describeScriptCall(tool);
-				return description === undefined ? [] : [[tool.name, description]];
-			}),
-		),
-	};
+	return { descriptions, parameterDescriptions, hiddenDeclarations };
 }
 
 /** Script globals that list or look up tools and namespaces, which the script may then call by any name. */
@@ -244,7 +302,7 @@ function getScriptReach(code: unknown): "all" | readonly string[] {
 
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
-): BuiltinToolDefinition<typeof codemodeSchema, CodemodeToolDetails | undefined> {
+): BuiltinToolDefinition<typeof codemodeSchema, unknown> {
 	return {
 		name: CODEMODE_TOOL_NAME,
 		label: CODEMODE_TOOL_NAME,

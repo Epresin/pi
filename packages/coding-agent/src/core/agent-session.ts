@@ -25,6 +25,7 @@ import type {
 	AgentState,
 	AgentTool,
 	AgentToolCallOutcome,
+	AgentToolResult,
 	BeforeToolCallContext,
 	BeforeToolCallResult,
 	PrepareNextTurnContext,
@@ -122,7 +123,6 @@ import { SessionDeliveries } from "./session-deliveries.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
-	type CompactionEntry,
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	type SessionEntry,
@@ -145,9 +145,10 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 } from "./system-prompt.ts";
+import { createTaskTools } from "./tasks/control.ts";
+import { SessionTasks } from "./tasks/session-tasks.ts";
 import { SessionToolRegistry } from "./tool-registry.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
-import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
 import {
@@ -277,7 +278,7 @@ export interface AgentSessionConfig {
 	modelRuntime: ModelRuntime;
 	/** Keeps the prompt cache entry of the last session request warm. */
 	cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
-	/** Initial active built-in tool names. Default: [read, bash, edit, write] */
+	/** Initial selection. Defaults to the configured tools or all supplied base overrides. */
 	initialActiveToolNames?: string[];
 	/**
 	 * Whether the initial tools come from the `defaultTools` setting. When true, a resumed session
@@ -435,6 +436,7 @@ export class AgentSession {
 	private _closed = false;
 	private _inputEpoch = 0;
 	private readonly _deliveries: SessionDeliveries;
+	private readonly _tasks: SessionTasks;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
@@ -484,7 +486,7 @@ export class AgentSession {
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
-	private _baseToolDefinitions!: ReadonlyMap<string, ToolDefinition>;
+	private readonly _baseToolDefinitions: ReadonlyMap<string, ToolDefinition>;
 	private _cwd: string;
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
 	/**
@@ -497,7 +499,6 @@ export class AgentSession {
 	private _restoredToolNames = new Set<string>();
 	private _usesDefaultTools: boolean;
 	private _defaultToolModifiers: string[];
-	private _baseToolsOverride?: Record<string, AgentTool>;
 	private _sessionStartEvent: SessionStartEvent;
 	private _extensionUIContext?: ExtensionUIContext;
 	private _extensionMode: ExtensionMode = "print";
@@ -521,6 +522,7 @@ export class AgentSession {
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
+	private readonly _changedToolBindings = new Set<string>();
 
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
@@ -540,14 +542,38 @@ export class AgentSession {
 		this._usesDefaultTools = config.usesDefaultTools ?? false;
 		this._defaultToolModifiers = config.defaultToolModifiers ?? [];
 		this._toolRegistry = new SessionToolRegistry(config.allowedToolNames, config.excludedToolNames);
-		this._baseToolsOverride = config.baseToolsOverride;
+		this._tasks = new SessionTasks({
+			history: this.sessionManager,
+			queue: this._deliveries,
+			hasSteering: () => this.agent.hasQueuedMessages("steering"),
+			wake: () => {
+				void this._wakeForDelivery()?.catch((error: unknown) => console.error("Task notification failed:", error));
+			},
+			definition: (name) => this._toolRegistry.getDefinition(name),
+			declared: (name) => !this._hiddenDeclarations.has(name) && this.agent.state.tools.some((t) => t.name === name),
+			execute: (parent, name, args, options) => this._executeNestedToolCall(parent, name, args, options),
+			finalize: (execution, result) => this._finalizeTask(execution, result),
+			usage: (usage, id, provider, model) => {
+				const entry = this.sessionManager.appendUsage("task", provider, model, usage, id);
+				this._emit({ type: "entry_appended", entry });
+			},
+		});
+		const base = config.baseToolsOverride
+			? Object.values(config.baseToolsOverride).map(createToolDefinitionFromAgentTool)
+			: createTaskTools();
+		this._baseToolDefinitions = new Map(base.map((definition) => [definition.name, definition]));
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 
-		this.agent.host = { commitMessage: this._commitMessage, onEvent: this._handleAgentEvent };
+		this.agent.host = {
+			commitMessage: this._commitMessage,
+			onEvent: this._handleAgentEvent,
+			onSteer: () => this._deliveries.interruptWait(),
+		};
 		// The agent and nested calls share hooks that read the current runner after reload.
 		this.agent.beforeToolCall = this._beforeToolCall;
 		this.agent.afterToolCall = this._afterToolCall;
 		this.agent.prepareToolResultMessage = (execution, message) => {
+			if (this._tasks.commits.prepare(execution, message)) return;
 			const summary = this._nestedToolCalls?.takeRecord(execution);
 			if (summary?.calls) message.nestedCalls = summary.calls;
 			if (summary?.usage) {
@@ -560,8 +586,14 @@ export class AgentSession {
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
 
-		this._buildRuntime({ activeToolNames: config.initialActiveToolNames });
-		if (this._usesDefaultTools) this._restoreToolsFromTranscript(this._defaultToolModifiers);
+		this._buildRuntime({
+			activeToolNames:
+				config.initialActiveToolNames ??
+				(config.baseToolsOverride
+					? [...this._baseToolDefinitions.keys()]
+					: (this.settingsManager.getDefaultTools() ?? [...DEFAULT_TOOL_NAMES])),
+		});
+		if (this._usesDefaultTools) this._restoreToolsFromTranscript();
 	}
 
 	get modelRuntime(): ModelRuntime {
@@ -711,7 +743,9 @@ export class AgentSession {
 	private readonly _beforeToolCall = async ({
 		execution,
 		args,
+		assistantMessage,
 	}: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> => {
+		this._tasks.register(execution, assistantMessage);
 		const runner = this._extensionRunner;
 		if (!runner.hasHandlers("tool_call")) return undefined;
 
@@ -735,31 +769,59 @@ export class AgentSession {
 		}
 	};
 
-	private readonly _afterToolCall = async ({
-		execution,
-		args,
-		result,
-		isError,
-	}: AfterToolCallContext): Promise<AfterToolCallResult | undefined> => {
+	private readonly _afterToolCall = async (
+		context: AfterToolCallContext,
+	): Promise<AfterToolCallResult | undefined> => {
+		const closing = this._tasks.closeChildren(context.execution);
+		if (closing) await closing;
+		const receipt = this._tasks.commits.skipHooks(context.execution, context.result);
+		return this._processToolResult(context, receipt ? "receipt" : "result");
+	};
+
+	/** Background notifications still use the initiating tool's hook and image policy. */
+	private async _finalizeTask(execution: ToolExecution, result: AgentToolResult<unknown>) {
+		const summary = this._nestedToolCalls?.takeRecord(execution);
+		const after = await this._processToolResult({
+			execution,
+			args: execution.args,
+			result,
+			isError: result.isError === true,
+		});
+		const usage = after?.usage ?? result.usage;
+		return {
+			content: after?.content ?? result.content,
+			isError: after?.isError ?? result.isError,
+			details: after?.details ?? result.details,
+			usage: summary?.usage && usage ? combineUsage(usage, summary.usage) : (summary?.usage ?? usage),
+			nestedCalls: summary?.calls,
+		};
+	}
+
+	private readonly _processToolResult = async (
+		{ execution, args, result, isError }: Pick<AfterToolCallContext, "execution" | "args" | "result" | "isError">,
+		kind: "receipt" | "result" = "result",
+	): Promise<AfterToolCallResult | undefined> => {
 		const runner = this._extensionRunner;
 		const { toolName, toolCallId, parentToolCallId } = execution;
-		const hookResult = runner.hasHandlers("tool_result")
-			? await runner.emitToolResult(
-					{
-						type: "tool_result",
-						toolName,
-						toolCallId,
-						...(parentToolCallId ? { parentToolCallId } : {}),
-						input: args as Record<string, unknown>,
-						content: result.content,
-						details: result.details,
-						...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
-						isError,
-						usage: result.usage,
-					},
-					execution,
-				)
-			: undefined;
+		// Receipts may include progress images, but only the actual result runs this tool's hook.
+		const hookResult =
+			kind === "result" && runner.hasHandlers("tool_result")
+				? await runner.emitToolResult(
+						{
+							type: "tool_result",
+							toolName,
+							toolCallId,
+							...(parentToolCallId ? { parentToolCallId } : {}),
+							input: args as Record<string, unknown>,
+							content: result.content,
+							details: result.details,
+							...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
+							isError,
+							usage: result.usage,
+						},
+						execution,
+					)
+				: undefined;
 
 		const content = hookResult?.content ?? result.content ?? [];
 		// Runs after the extension hook so images injected or replaced by extensions are normalized too.
@@ -794,6 +856,7 @@ export class AgentSession {
 		options: ExecuteToolOptions,
 	): Promise<AgentToolCallOutcome> {
 		this._nestedToolCalls ??= new NestedToolCallRunner({
+			link: (caller, child) => this._tasks.link(caller, child),
 			getTools: () => this._getCallableTools(),
 			isSequential: () => this.agent.toolExecution === "sequential",
 			getCallContext: () => {
@@ -844,7 +907,7 @@ export class AgentSession {
 				const projection = this.sessionManager.buildSessionProjection();
 				const canonicalContext = {
 					...request.context,
-					messages: projection.messages,
+					messages: this._tasks.project(projection),
 					// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 					tools: this.agent.state.tools.slice(),
 				};
@@ -972,15 +1035,13 @@ export class AgentSession {
 			const options = normalizeBuildSystemPromptOptions({
 				...runOptions,
 				selectedTools: this.getActiveToolNames(),
-				toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
-				toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
 			const messages = [...(previousSnapshot?.messages ?? [])];
 			if (updateMessage) messages.push(updateMessage);
-			const notifications = this._deliveries.preview();
+			const notifications = this._deliveries.select();
 			if (notifications) messages.push(...notifications);
 
 			return {
@@ -1224,21 +1285,27 @@ export class AgentSession {
 			message = { ...replacement, content: [] };
 		}
 
+		const onWriteFailure = this._tasks.commits.guardWrite(draft, this.sessionManager, this._deliveries);
 		let entryId: string | undefined;
-		if (message.role === "custom") {
-			entryId = this.sessionManager.appendCustomMessageEntry(
-				message.customType,
-				message.content,
-				message.display,
-				message.details,
-			);
-		} else if (
-			message.role === "system" ||
-			message.role === "user" ||
-			message.role === "assistant" ||
-			message.role === "toolResult"
-		) {
-			entryId = this.sessionManager.appendMessage(message);
+		try {
+			if (message.role === "custom") {
+				entryId = this.sessionManager.appendCustomMessageEntry(
+					message.customType,
+					message.content,
+					message.display,
+					message.details,
+				);
+			} else if (
+				message.role === "system" ||
+				message.role === "user" ||
+				message.role === "assistant" ||
+				message.role === "toolResult"
+			) {
+				entryId = this.sessionManager.appendMessage(message);
+			}
+		} catch (error) {
+			onWriteFailure?.();
+			throw error;
 		}
 		// Bash executions and summaries have their own session entries.
 		if (entryId) this._entryIdsByMessage.set(message, entryId);
@@ -1248,6 +1315,7 @@ export class AgentSession {
 			this._deliveringInput = undefined;
 		}
 		if (draft.role === "custom") this._deliveries.accept(draft);
+		if (entryId) this._tasks.commits.accept(draft, message, entryId);
 		if (draft === this._pendingNextTurnMessages[0]) this._pendingNextTurnMessages.shift();
 		return message;
 	};
@@ -1258,7 +1326,9 @@ export class AgentSession {
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
 		if (event.type === "agent_end") {
-			this._nestedToolCalls?.clear();
+			this._deliveries.release();
+			await this._tasks.endTurn();
+			if (!this._tasks.hasWork) this._nestedToolCalls?.clear();
 			// A rejected commit leaves the input in the core queue. Make it visible again.
 			if (this._deliveringInput) {
 				this._deliveringInput = undefined;
@@ -1479,6 +1549,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._closed = true;
+		void this._tasks.close();
 		this._inputEpoch++;
 		this._agentRunAbortRequested = true;
 		this._deliveries.clear();
@@ -1591,6 +1662,8 @@ export class AgentSession {
 	getToolDefinition(name: string): ToolDefinition | undefined {
 		return this._toolRegistry.getDefinition(name);
 	}
+
+	private readonly _fileOperationFor = (name: string) => this.getToolDefinition(name)?.fileOperation;
 
 	/**
 	 * Set active tools by name.
@@ -1719,6 +1792,18 @@ export class AgentSession {
 		messages: AgentMessage[] = this.agent.state.messages,
 	): SystemMessage | undefined {
 		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
+		// Preserve per-run overrides for unchanged tools, never for a different tool reusing a name.
+		if (this._changedToolBindings.size) {
+			const base = this._baseSystemPromptOptions;
+			for (const name of this._changedToolBindings) {
+				if (base.toolSnippets[name]) options.toolSnippets[name] = base.toolSnippets[name];
+				else delete options.toolSnippets[name];
+				if (base.toolGuidelines[name]) options.toolGuidelines[name] = base.toolGuidelines[name];
+				else delete options.toolGuidelines[name];
+			}
+			options.skillReaders = base.skillReaders;
+			this._changedToolBindings.clear();
+		}
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
 		const sections = diffSystemPromptSections(
@@ -1784,9 +1869,8 @@ export class AgentSession {
 	 * Restore the active tool loadout declared by the session transcript, if it declares one.
 	 * Tools reachable only from other tools are never declared, but they do not depend on the active
 	 * set, so the transcript's declarations are the whole loadout.
-	 * @param modifiers `+name`/`-name` entries applied to the restored loadout.
 	 */
-	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
+	private _restoreToolsFromTranscript(): void {
 		this._pendingToolNames.clear();
 		this._restoredToolNames.clear();
 		// All system messages on the branch, including those before a compaction. Compaction snapshots
@@ -1802,25 +1886,23 @@ export class AgentSession {
 				.flatMap((message) => [...(message.toolsAdded ?? []), ...(message.toolsRemoved ?? [])])
 				.map((tool) => tool.name),
 		);
-		// Extension tools the branch never mentioned were registered after it recorded its loadout, so
-		// they are activated like newly registered tools. Built-in tools follow `defaultTools` instead.
+		// An older branch can predate a new default (such as task__wait). Add it only if the branch
+		// never made a choice about it. Extension registrations keep their own defaultActive.
+		const defaults = this._usesDefaultTools ? (this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES) : [];
 		const newTools = this._toolRegistry
 			.getDefaultActiveNames()
-			.filter((name) => !mentioned.has(name) && !this._baseToolDefinitions.has(name));
+			.filter(
+				(name) =>
+					!mentioned.has(name) &&
+					(this._baseToolDefinitions.get(name) !== this.getToolDefinition(name) || defaults.includes(name)),
+			);
 		// The recorded loadout plus the new tools, with `--tools +name`/`-name` applied.
-		const names = applyToolModifiers(
-			[...getCurrentTools(systemMessages).map((tool) => tool.name), ...newTools],
-			modifiers,
-		);
+		const recorded = getCurrentTools(systemMessages).map((tool) => tool.name);
+		const names = applyToolModifiers([...recorded, ...newTools], this._defaultToolModifiers);
 		// Recorded tools that are not registered yet, such as MCP tools of servers still connecting, are
 		// activated when they register. Excluded tools never register, so they are not kept pending.
 		this._pendingToolNames = new Set(names.filter((name) => this._toolRegistry.isAllowed(name)));
-		this._restoredToolNames = new Set(
-			applyToolModifiers(
-				getCurrentTools(systemMessages).map((tool) => tool.name),
-				modifiers,
-			),
-		);
+		this._restoredToolNames = new Set(applyToolModifiers(recorded, this._defaultToolModifiers));
 		// Ignores names that are not registered.
 		this._setActiveTools(names);
 	}
@@ -1861,6 +1943,7 @@ export class AgentSession {
 			this._pendingToolNames.clear();
 		} catch (error) {
 			this._phase = "idle";
+			this._deliveries.release();
 			this._deliveries.paused = true;
 			this._runSystemPromptOptions = undefined;
 			this._releaseSession();
@@ -1911,6 +1994,7 @@ export class AgentSession {
 			await this._checkCompaction(lastAssistant, false);
 		}
 
+		this._changedToolBindings.clear();
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
@@ -1938,7 +2022,7 @@ export class AgentSession {
 		}
 		// Inject any pending "nextTurn" messages as context alongside the starting message
 		messages.push(...this._pendingNextTurnMessages);
-		const notifications = this._deliveries.preview();
+		const notifications = this._deliveries.select();
 		if (notifications) {
 			for (const message of notifications) {
 				if (trigger.messageType !== "custom" || message !== trigger.message) messages.push(message);
@@ -2533,7 +2617,7 @@ export class AgentSession {
 	 */
 	async abort(): Promise<void> {
 		this._inputEpoch++;
-		if (!this._available) this._deliveries.paused = true;
+		if (!this._available || this._tasks.hasWork) this._deliveries.paused = true;
 		this._settledPrompts.cancel("Operation aborted");
 		if (this.isStreaming || this._phase === "settling") this._agentRunAbortRequested = true;
 		this.abortRetry();
@@ -2547,7 +2631,7 @@ export class AgentSession {
 	/** Stop admitting new runs before asynchronous shutdown handlers are invoked. */
 	async beginShutdown(): Promise<void> {
 		this._closed = true;
-		await this.abort();
+		await Promise.all([this.abort(), this._tasks.close()]);
 	}
 
 	async waitForIdle(): Promise<void> {
@@ -2875,7 +2959,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._fileOperationFor);
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -2942,20 +3026,22 @@ export class AgentSession {
 				throw new Error("Compaction cancelled");
 			}
 
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-			const newEntries = this.sessionManager.getEntries();
+			const compactionId = this.sessionManager.appendCompaction(
+				summary,
+				firstKeptEntryId,
+				tokensBefore,
+				details,
+				fromExtension,
+				usage,
+			);
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary) as
-				| CompactionEntry
-				| undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
+			const compactionEntry = this.sessionManager.getEntry(compactionId);
+			if (compactionEntry?.type === "compaction") {
 				await this._extensionRunner.emit({
 					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
+					compactionEntry,
 					fromExtension,
 					reason: "manual",
 					willRetry: false,
@@ -3206,7 +3292,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._fileOperationFor);
 			if (!preparation) {
 				return false;
 			}
@@ -3271,8 +3357,9 @@ export class AgentSession {
 				details = compactResult.details;
 			}
 			abortController.signal.throwIfAborted();
+			let compactionId: string;
 			try {
-				this.sessionManager.appendCompaction(
+				compactionId = this.sessionManager.appendCompaction(
 					summary,
 					firstKeptEntryId,
 					tokensBefore,
@@ -3283,19 +3370,14 @@ export class AgentSession {
 			} catch (error) {
 				throw new AgentHostError(error);
 			}
-			const newEntries = this.sessionManager.getEntries();
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary) as
-				| CompactionEntry
-				| undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
+			const compactionEntry = this.sessionManager.getEntry(compactionId);
+			if (compactionEntry?.type === "compaction") {
 				await this._extensionRunner.emit({
 					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
+					compactionEntry,
 					fromExtension,
 					reason,
 					willRetry,
@@ -3581,6 +3663,7 @@ export class AgentSession {
 				getSystemPrompt: () => this.systemPrompt,
 				getSystemPromptOptions: () => this._baseSystemPromptOptions,
 				executeTool: (parent, name, args, options) => this._executeNestedToolCall(parent, name, args, options),
+				getToolTasks: (execution, tool) => this._tasks.bind(execution, tool),
 				getCallableTools: () => this._getCallableTools(),
 			},
 			{
@@ -3615,26 +3698,12 @@ export class AgentSession {
 			this._baseToolDefinitions,
 			this._customTools,
 			initialNames ? "initial" : "dynamic",
+			this._phase === "running" ? this._changedToolBindings : undefined,
 		);
 		this._setActiveTools([...selected, ...activate, ...this._pendingToolNames]);
 	}
 
-	private _buildRuntime(options: { activeToolNames?: string[]; flagValues?: Map<string, boolean | string> }): void {
-		if (this._baseToolsOverride) {
-			this._baseToolDefinitions = new Map(
-				Object.values(this._baseToolsOverride).map((tool) => [tool.name, createToolDefinitionFromAgentTool(tool)]),
-			);
-		} else {
-			const definitions = createAllToolDefinitions(this._cwd, {
-				read: { autoResizeImages: this.settingsManager.getImageAutoResize() },
-				bash: {
-					commandPrefix: this.settingsManager.getShellCommandPrefix(),
-					shellPath: this.settingsManager.getShellPath(),
-				},
-			});
-			this._baseToolDefinitions = new Map(Object.entries(definitions));
-		}
-
+	private _buildRuntime(options: { activeToolNames: string[]; flagValues?: Map<string, boolean | string> }): void {
 		const extensionsResult = this._resourceLoader.getExtensions();
 		if (options.flagValues) {
 			for (const [name, value] of options.flagValues) {
@@ -3655,10 +3724,7 @@ export class AgentSession {
 		this._bindExtensionCore(this._extensionRunner);
 		this._applyExtensionBindings(this._extensionRunner);
 
-		const defaultActiveToolNames = this._baseToolsOverride
-			? [...this._baseToolDefinitions.keys()]
-			: ["read", "bash", "edit", "write"];
-		this._refreshToolRegistry(options.activeToolNames ?? defaultActiveToolNames);
+		this._refreshToolRegistry(options.activeToolNames);
 	}
 
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
@@ -3685,6 +3751,8 @@ export class AgentSession {
 	private async _reloadExtensions(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
+		await this._tasks.drain();
+		this._assertOpen();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		this._assertOpen();
 		oldRunner.invalidate();
@@ -4092,6 +4160,7 @@ export class AgentSession {
 				const signal = abortController.signal;
 				const branchSummarySettings = this.settingsManager.getBranchSummarySettings();
 				const result = await generateBranchSummary(entriesToSummarize, {
+					fileOperationFor: this._fileOperationFor,
 					...(await this._getSummarizationRequestAuth(this.model!, signal)),
 					signal,
 					customInstructions,

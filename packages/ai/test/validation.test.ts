@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import type { JsonValue, Tool, ToolCall } from "../src/types.ts";
+import { parseToolCallArguments } from "../src/utils/json-parse.ts";
 import { validateToolArguments } from "../src/utils/validation.ts";
 
 function createToolCallWithPlainSchema(
@@ -208,10 +209,58 @@ describe("validateToolArguments", () => {
 			expect(() => validateToolArguments(tool, toolCall)).toThrow("Validation failed");
 		}
 	});
-	it("lists pi-schema's errors, then the arguments it received", () => {
+	it("lists pi-schema's errors and the expected signature without repeating values", () => {
 		const { tool, toolCall } = createToolCallWithPlainSchema({ type: "number" } as Tool["parameters"], "many");
 		expect(() => validateToolArguments(tool, toolCall)).toThrow(
-			'Validation failed for tool "echo":\n  - value: expected number, got string\n\nReceived arguments:\n{\n  "value": "many"\n}',
+			'Validation failed for tool "echo":\n  - value: expected number, got string\nExpected: echo(value: number)',
+		);
+	});
+
+	it("names a misspelled path without echoing a large write", () => {
+		const tool = {
+			name: "write",
+			description: "",
+			parameters: Type.Object({ path: Type.String(), content: Type.String() }),
+		};
+		const call: ToolCall = {
+			type: "toolCall",
+			id: "1",
+			name: tool.name,
+			arguments: { file_path: "doc", content: "x".repeat(30000) },
+		};
+		expect(() => validateToolArguments(tool, call)).toThrow(
+			new Error(
+				'Validation failed for tool "write":\n  - path: missing\n  - Unlisted arguments: file_path\nExpected: write(path: string, content: string)',
+			),
+		);
+	});
+
+	it("shows nested fields, optional arguments and a bounded number of validation errors", () => {
+		const tool = {
+			name: "edit",
+			description: "",
+			parameters: Type.Object({
+				path: Type.String(),
+				edits: Type.Array(Type.Object({ oldText: Type.String(), newText: Type.String() })),
+				limit: Type.Optional(Type.Integer()),
+			}),
+		};
+		const call: ToolCall = {
+			type: "toolCall",
+			id: "2",
+			name: tool.name,
+			arguments: { path: "a", edits: Array.from({ length: 100 }, () => ({})) },
+		};
+		expect(() => validateToolArguments(tool, call)).toThrow(
+			/edits\.0\.oldText: missing[\s\S]*196 more errors\nExpected: edit\(path: string, edits: \{ oldText: string, newText: string \}\[\], limit\?: integer\)$/,
+		);
+	});
+
+	it("does not replay the raw transcript when the final JSON is malformed", () => {
+		const { tool, toolCall } = createToolCallWithPlainSchema({ type: "string" }, "");
+		const malformed = parseToolCallArguments(`{"value":"${"x".repeat(30000)}`);
+		expect(() => validateToolArguments(tool, { ...toolCall, ...malformed })).toThrow(
+			/^Invalid arguments for tool "echo": .{1,201}\nExpected: echo\(value: string\)$/,
 		);
 	});
 

@@ -1,12 +1,28 @@
 import { Text } from "@earendil-works/pi-tui";
 import { describe, expect, test } from "vitest";
 import type { MarkdownTransformContext, MessageRenderer, MessageRenderOptions } from "../src/core/extensions/types.ts";
-import type { CustomMessage } from "../src/core/messages.ts";
+import { type CustomMessage, convertToLlm } from "../src/core/messages.ts";
 import { CustomMessageComponent } from "../src/modes/interactive/components/custom-message.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 
 describe("CustomMessageComponent", () => {
+	test.each(["task-input", "task-result"])("renders %s without the model envelope", (customType) => {
+		initTheme("dark");
+		const message: CustomMessage = {
+			role: "custom",
+			customType,
+			content: "Task T1 (job) A & B",
+			display: true,
+			timestamp: 1,
+		};
+		convertToLlm([message]);
+		const rendered = new CustomMessageComponent(message).render(80).map(stripAnsi).join("\n");
+		expect(rendered).toContain(`[${customType}]`);
+		expect(rendered).toContain("Task T1 (job) A & B");
+		expect(rendered).not.toContain("<task-notification");
+	});
+
 	test("provides output padding to custom renderers and updates it", () => {
 		initTheme("dark");
 		const optionsSeen: MessageRenderOptions[] = [];

@@ -230,14 +230,14 @@ describe("AgentSession MCP integration", () => {
 	it("keeps MCP tools when --tools names no MCP tool", async () => {
 		for (const exposure of ["codemode", "deferred"] as const) {
 			const { harness } = await setup(exposure, undefined, {
-				allowedToolNames: ["read", "codemode"],
+				allowedToolNames: ["codemode", "task__*"],
 				resources: true,
 			});
-			expect(harness.session.getActiveToolNames()).toEqual(["read", "codemode"]);
+			expect(harness.session.getActiveToolNames()).toEqual(["codemode", "task__wait", "task__cancel"]);
 			expect(nestedToolNames(harness)).toEqual(
 				expect.arrayContaining(["mcp__docs__search", "mcp__docs__fail", "list_mcp_resources", "read_mcp_resource"]),
 			);
-			expect(harness.session.getAllTools().map((tool) => tool.name)).not.toContain("bash");
+			expect(harness.session.getAllTools().map((tool) => tool.name)).not.toContain("tool_search");
 		}
 
 		// A direct MCP tool stays registered but is declared only when --tools names it.
@@ -269,9 +269,9 @@ describe("AgentSession MCP integration", () => {
 		await first.harness.session.prompt("second");
 		expect(declaredToolNames(first.harness)).toContain("mcp__docs__search");
 
-		// Like `pi --tools read,codemode -c` followed by /tree.
+		// Like `pi --tools 'task__*,codemode' -c` followed by /tree.
 		const second = await setup("direct", undefined, {
-			allowedToolNames: ["read", "codemode"],
+			allowedToolNames: ["task__*", "codemode"],
 			sessionManager: first.harness.sessionManager,
 		});
 		const firstAssistant = second.harness.sessionManager
@@ -625,7 +625,7 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		const description = (name: string) =>
 			harness.session.agent.state.tools.find((tool) => tool.name === name)?.description ?? "";
 		expect(description("codemode")).not.toContain("mcp__docs");
-		expect(description("tool_search")).toBe(TOOL_SEARCH_DESCRIPTION);
+		expect(description("tool_search")).toBe(`${TOOL_SEARCH_DESCRIPTION}\n\nNot available in codemode scripts.`);
 		for (const name of ["codemode", "tool_search"]) expect(description(name)).not.toContain("Always search");
 		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual({
 			docs: {
@@ -1294,6 +1294,14 @@ describe("AgentSession MCP tools after resume and reload", () => {
 
 			// Like plan mode restoring its tools, or an extension adding one to the current loadout.
 			const setLoadout: ExtensionFactory = (pi) => {
+				pi.registerTool({
+					name: "read",
+					label: "Read",
+					description: "Opt-in reader",
+					defaultActive: false,
+					parameters: Type.Object({}),
+					execute: async () => ({ content: [], details: {} }),
+				});
 				pi.on("session_start", () => pi.setActiveTools(loadout ? [...loadout] : [...pi.getActiveTools(), "read"]));
 			};
 			const second = await setup(first.harness.sessionManager, [setLoadout]);

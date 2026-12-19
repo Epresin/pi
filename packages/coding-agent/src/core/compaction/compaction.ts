@@ -24,7 +24,6 @@ import type {
 	Usage,
 } from "@earendil-works/pi-ai/compat";
 import { completeSimple } from "@earendil-works/pi-ai/compat";
-import { convertToLlm } from "../messages.ts";
 import {
 	buildSessionProjection,
 	type CompactionEntry,
@@ -33,11 +32,13 @@ import {
 	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
+import { taskNotificationContent } from "../tasks/notification.ts";
 import { combineUsage } from "../usage-totals.ts";
 import {
 	computeFileLists,
 	createFileOps,
 	extractFileOpsFromMessage,
+	type FileOperationLookup,
 	type FileOperations,
 	formatFileOperations,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -61,6 +62,7 @@ function extractFileOperations(
 	messages: AgentMessage[],
 	entries: SessionEntry[],
 	prevCompactionIndex: number,
+	fileOperationFor?: FileOperationLookup,
 ): FileOperations {
 	const fileOps = createFileOps();
 
@@ -81,7 +83,7 @@ function extractFileOperations(
 
 	// Extract from tool calls in messages
 	for (const msg of messages) {
-		extractFileOpsFromMessage(msg, fileOps);
+		extractFileOpsFromMessage(msg, fileOps, fileOperationFor);
 	}
 
 	return fileOps;
@@ -329,7 +331,11 @@ export function estimateTokens(message: AgentMessage): number {
 			}
 			return Math.ceil(chars / 4);
 		}
-		case "custom":
+		case "custom": {
+			// Count the envelope and escaped text, not just the unescaped session entry.
+			chars = estimateTextAndImageContentChars(taskNotificationContent(message) ?? message.content);
+			return Math.ceil(chars / 4);
+		}
 		case "toolResult": {
 			chars = estimateTextAndImageContentChars(message.content);
 			return Math.ceil(chars / 4);
@@ -718,10 +724,7 @@ export async function generateSummaryWithUsage(
 		basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
 	}
 
-	// Serialize conversation to text so model doesn't try to continue it
-	// Convert to LLM messages first (handles custom types like bashExecution, custom, etc.)
-	const llmMessages = convertToLlm(currentMessages);
-	const conversationText = serializeConversation(llmMessages);
+	const conversationText = serializeConversation(currentMessages);
 
 	// Build the prompt with conversation wrapped in tags
 	let promptText = `<conversation>\n${conversationText}\n</conversation>\n\n`;
@@ -861,6 +864,7 @@ function findProjectedCutPoint(
 export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
+	fileOperationFor?: FileOperationLookup,
 ): CompactionPreparation | undefined {
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
@@ -903,12 +907,12 @@ export function prepareCompaction(
 	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) return undefined;
 
 	// Extract file operations from edited model-visible messages and the previous compaction.
-	const fileOps = extractFileOperations(messagesToSummarize, sourceEntries, prevCompactionIndex);
+	const fileOps = extractFileOperations(messagesToSummarize, sourceEntries, prevCompactionIndex, fileOperationFor);
 
 	// Also extract file ops from turn prefix if splitting
 	if (cutPoint.isSplitTurn) {
 		for (const msg of turnPrefixMessages) {
-			extractFileOpsFromMessage(msg, fileOps);
+			extractFileOpsFromMessage(msg, fileOps, fileOperationFor);
 		}
 	}
 
@@ -1075,8 +1079,7 @@ async function generateTurnPrefixSummary(
 	sessionId?: string,
 	customInstructions?: string,
 ): Promise<{ text: string; usage: Usage }> {
-	const llmMessages = convertToLlm(messages);
-	const conversationText = serializeConversation(llmMessages);
+	const conversationText = serializeConversation(messages);
 	let promptText = `# Conversation\n${conversationText}\n\n# Instructions\n${TURN_PREFIX_SUMMARIZATION_PROMPT}`;
 	if (customInstructions) {
 		promptText = `${promptText}\n\nAdditional focus: ${customInstructions}`;

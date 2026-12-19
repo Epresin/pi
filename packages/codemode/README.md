@@ -73,7 +73,7 @@ const sandbox = new CodemodeSandbox({
 });
 ```
 
-Keep a concurrency slot occupied until `exited` resolves. `close()` does not wait for these promises.
+Keep a concurrency slot occupied until `exited` resolves. `close()` does not wait for these promises. If your host explicitly awaits `exited`, set `keepAliveUntilExit: true` to keep the worker referenced during termination. Otherwise Node may exit before that promise resolves when no other handles are active. This does not change when the sandbox returns its result.
 
 To enforce an admission limit, pass `acquireWorker()`. It runs synchronously after WASM loading, immediately before each worker is created. Throw to reject the execution without starting a worker; otherwise return a release callback. The sandbox calls it once on actual worker exit or if the worker constructor fails. Share reservation state across sandbox instances, and do not release it when a script result settles.
 
@@ -96,12 +96,12 @@ if (result.ok) {
 `parseCodemodeSource()` accepts a script whose first line may be an options line:
 
 ```js
-// @options: {"max_output_tokens": 2000, "timeout_ms": 30000}
+// @options: {"max_output_tokens": 2000}
 const source = await tools.read({ path: "package.json" });
 text(JSON.parse(source).name);
 ```
 
-Supported fields are `max_output_tokens`, a token budget for the output, and `timeout_ms`, a hard deadline. The sandbox does not act on them; the caller decides. The options line is replaced by an empty line, so line numbers in stack traces still match the input. Empty input, invalid JSON, unknown fields, an options line without code, or an options line on any line but the first throw `CodemodeSourceError`. `CODEMODE_SOURCE_GRAMMAR` is a Lark grammar for providers that support grammar-constrained tool input. Both are also available from the lightweight `@earendil-works/pi-codemode/source` entry.
+The only supported field is `max_output_tokens`, a token budget for the output. Only the host can set the sandbox's execution deadline (`timeoutMs`). The options line is replaced by an empty line, so line numbers in stack traces still match the input. Empty input, invalid JSON, unknown fields, an options line without code, or an options line on any line but the first throw `CodemodeSourceError`. `CODEMODE_SOURCE_GRAMMAR` is a Lark grammar for providers that support grammar-constrained tool input. Both are also available from the lightweight `@earendil-works/pi-codemode/source` entry.
 
 ## Bundled Node and Bun hosts
 
@@ -185,7 +185,7 @@ Bind the class with `script_name`. Binding a class exported from the agent's own
 }
 ```
 
-Then replace the sandbox. Tools, options other than the worker-specific `wasm`, `workerUrl`, `acquireWorker`, and `onWorkerStarted`, and results stay the same:
+Then replace the sandbox. Tools, options other than the worker-specific `wasm`, `workerUrl`, `acquireWorker`, `keepAliveUntilExit`, and `onWorkerStarted`, and results stay the same:
 
 ```ts
 import type { CodemodeSandboxDurableObject } from "@earendil-works/pi-codemode/cloudflare";
@@ -281,6 +281,8 @@ const globals = DISCOVERY_GLOBALS.map((name) => ({
 }));
 ```
 
+`return await api()` gives a compact index of the catalog: ungrouped tools first, then namespaces with short descriptions and their tools. Large groups share a prefix: under `tools.notes.<name>:`, `list` means `tools.notes.list`. Pass only tools the script can call in `catalog.tools`. An empty catalog returns `// No callable tools.`
+
 `api(...args)` takes namespaces, tools by name, and searches (`{ query, namespace?, limit? }`) in one call, and answers in compact TypeScript. Names may be written in any spelling: `github`, `GitHub`, and `mcp__github` name one namespace; `get_me`, `github.get_me`, and `mcp__github__get_me` one tool; `notes.list` and `list` find `notes__list` in namespace `notes`, the tool `tools.notes.list()` calls (`_` is no separator). A spelling that fits several tools shows them all. A namespace whose signatures exceed about 6,000 characters is shown as an index of its tool names. Search results after the first two are one line each, and the first two show a description up to 600 characters whole; a search within namespaces small enough to show whole shows them whole, since a first sentence can leave out what a call must get right. A nested object schema with a `title` is declared once per answer as a named type. `searchTools()`, `describeTool()`, and `describeNamespace()` answer as before. `searchCatalog(catalog, query, limit)` is the BM25 search behind them, for hosts with a tool search of their own.
 
 To tell the model about them, use `CODEMODE_DESCRIPTION` as the code mode tool's description (append host extras such as a docs path) and put `codemodeSection(catalog, budget, inline?)` in a system prompt section named `codemode`, which the description refers to: the names of the tools without a namespace, each namespace in one line with its description, and tool declarations as far as `budget` (estimated tokens) allows and always for the tool names in `inline`. Pass the tools and namespaces the model should know of, for example without deferred tools.
@@ -366,6 +368,8 @@ const result = await run.result;
 A run has no deadline unless `timeoutMs` is given. Result numbers must run 1, 2, ... without gaps. The same script, `startedAt`, `seed`, tools (with their `jsName`), globals and store, answered with the same results in the same order, makes the same calls with the same arguments and produces the same output on any VM with the same fingerprint. To end a run with an error the script cannot catch, abort its `signal`.
 
 ## Results
+
+`sandbox.execute(code, { onOutput(item) { ... } })` reports each `text()`, `console.*` and `image()` item as it arrives. Observing items does not consume them. A top-level `return` is available only as `result.value` on success.
 
 `execute()` never rejects for script failures. `result.error.kind` is one of:
 

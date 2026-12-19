@@ -8,8 +8,9 @@ Use `shellPath` to choose the Bash executable and `shellCommandPrefix` to run se
 
 | Command source | Shell |
 |---|---|
-| Model calls the built-in `bash` tool | Pi's resolved Bash executable |
-| You enter `!command` or `!!command` | The same resolved Bash executable |
+| You enter `!command` or `!!command` | Pi's resolved Bash executable |
+| Model calls `bash` or a script calls `tools.bash()` from `builtin:bash` | Pi's resolved Bash executable; no interactive input |
+| Model calls the optional SDK `bash` tool | The shell configured by the registration |
 | Model calls the optional `powershell` tool | PowerShell 7 (`pwsh.exe`) or Windows PowerShell |
 | An extension provides or replaces a shell tool | The operations implemented by that extension |
 
@@ -37,7 +38,7 @@ Run `/reload` after changing the setting. See [Run Pi on Windows](windows.md) fo
 
 ## Run setup before every Bash command
 
-Set `shellCommandPrefix` to prepend shell setup to both the built-in `bash` tool and user-entered `!` or `!!` commands:
+Set `shellCommandPrefix` to prepend shell setup to user-entered `!` or `!!` commands and the optional `bash` tool:
 
 ```json
 {
@@ -80,7 +81,7 @@ Aliases must use Bash-compatible syntax. Do not source an arbitrary `.zshrc` int
 
 ### The prefix works for `!` but not for an extension tool
 
-`shellCommandPrefix` configures Pi's built-in Bash execution. An extension that replaces the `bash` tool or provides its own shell operations controls its own setup. Check that extension's documentation.
+`shellCommandPrefix` does not enable a model tool. Use `--tools 'task__*,bash'` for Pi's task-managed Bash. An extension that replaces that tool or registers another shell controls its own setup. Check that extension's documentation.
 
 ### `shopt` is not found
 

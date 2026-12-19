@@ -142,6 +142,7 @@ export function createEditToolDefinition(
 	return {
 		name: "edit",
 		label: "edit",
+		fileOperation: { kind: "edited", pathArgument: "path" },
 		description:
 			"Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
 		promptSnippet: editToolSystemPromptContribution.snippet,
@@ -191,7 +192,7 @@ export function createEditToolDefinition(
 					path,
 				);
 				// Diff before writing, so diff computation cannot fail after the write.
-				const editDiff = generateEditDiff(path, baseContent, newContent, replacements);
+				const { summary, ...details } = generateEditDiff(path, baseContent, newContent, replacements);
 				throwIfAborted();
 
 				// Splice into the original text, so untouched lines keep their line endings. Without any CR
@@ -202,13 +203,8 @@ export function createEditToolDefinition(
 				throwIfAborted();
 
 				return {
-					content: [
-						{
-							type: "text",
-							text: `Successfully replaced ${edits.length} block(s) in ${path}.`,
-						},
-					],
-					details: editDiff,
+					content: [{ type: "text", text: summary }],
+					details,
 				};
 			});
 		},

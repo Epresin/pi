@@ -63,8 +63,11 @@ describe("strict built-in tools", () => {
 				noThemes: true,
 				extensionFactories: [
 					(pi) => {
+						const definitions = createAllToolDefinitions(cwd);
+						for (const name of strictToolNames) {
+							pi.registerTool({ ...definitions[name], defaultActive: false });
+						}
 						pi.on("session_start", () => {
-							const definitions = createAllToolDefinitions(cwd);
 							for (const name of strictToolNames) {
 								pi.registerTool({ ...definitions[name], constrainedSampling: false });
 							}

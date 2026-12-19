@@ -72,6 +72,47 @@ describe("discover", () => {
 	};
 	const api = (...args: unknown[]) => discover(catalog, "api", args) as string;
 
+	it("lists callable names by namespace without expanding signatures or instructions when api() has no arguments", () => {
+		expect(api()).toBe(
+			[
+				"tools.read",
+				"// billing — Invoices\n  tools.list_invoices",
+				"// mcp__github — GitHub\n  tools.mcp__github.get_release\n  tools.mcp__github.list_issues",
+			].join("\n\n"),
+		);
+		expect(api(["read", "billing"])).toBe(api("read", "billing"));
+		expect(api([])).toBe("");
+	});
+
+	it("shows an explicit empty result and keeps namespaces that have no tools yet", () => {
+		expect(discover({ tools: [], namespaces: [] }, "api", [])).toBe("// No callable tools.");
+		expect(discover({ tools: [], namespaces: [{ name: "notes" }] }, "api", [])).toBe("// notes (no callable tools)");
+	});
+
+	it("lists usable identifiers when a namespace is shadowed or a member cannot use dot syntax", () => {
+		const mixed: DiscoveryCatalog = {
+			namespaces: [{ name: "notes", description: "Shared\n notes" }, { name: "data" }],
+			tools: [
+				{ name: "notes" },
+				{ name: "notes__find-all", namespace: "notes" },
+				{ name: "data__2026", namespace: "data" },
+				{ name: "my-tool" },
+			],
+		};
+		expect(discover(mixed, "api", [])).toBe(
+			"tools.notes\ntools.my_tool\n\n// data\n  tools.data__2026\n\n// notes — Shared notes\n  tools.notes__find_all",
+		);
+	});
+
+	it("shares long groups' prefixes without dropping any tool names", () => {
+		const names = Array.from({ length: 500 }, (_, index) => `operation_${index}`);
+		const large: DiscoveryCatalog = {
+			namespaces: [{ name: "big" }],
+			tools: names.map((name) => ({ name: `big__${name}`, namespace: "big" })),
+		};
+		expect(discover(large, "api", [])).toBe(`// big\n  tools.big.<name>: ${names.join(", ")}`);
+	});
+
 	it("shows a small namespace whole, under its header, in any spelling", () => {
 		const text = api("GitHub");
 		expect(text).toBe(api("mcp__github"));

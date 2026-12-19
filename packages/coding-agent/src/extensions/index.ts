@@ -1,13 +1,38 @@
 import type { InlineExtension } from "../core/extensions/types.ts";
+import { createToolDefinition } from "../core/tools/index.ts";
 import codemodeExtension from "./codemode/index.ts";
 import llamaExtension from "./llama/index.ts";
 import mcpExtension from "./mcp/index.ts";
+import taskBashExtension from "./task-bash.ts";
 import toolSearchExtension from "./tool-search/index.ts";
+
+// Separate extensions so replacing one file tool does not disable the others.
+function fileTool(name: "read" | "edit" | "write"): InlineExtension {
+	return {
+		name,
+		builtin: true,
+		replaceable: true,
+		factory(pi) {
+			const tool = createToolDefinition(name, process.cwd(), {
+				read: {
+					// Settings are bound after extension registration. Read them only for images.
+					get autoResizeImages() {
+						return pi.getSettings().images?.autoResize;
+					},
+				},
+			});
+			pi.registerTool({ ...tool, defaultActive: false });
+		},
+	};
+}
 
 export const builtInExtensions: InlineExtension[] = [
 	{ name: "llama.cpp", factory: llamaExtension, builtin: true },
-	// Replaceable: an extension that registers `codemode`, `tool_search`, or `/mcp` (such as a third-party
-	// MCP extension) takes over instead of running alongside the built-in one.
+	// An extension with a conflicting tool or command replaces the entire built-in extension.
+	fileTool("read"),
+	fileTool("edit"),
+	fileTool("write"),
+	{ name: "bash", factory: taskBashExtension, replaceable: true, builtin: true },
 	{ name: "codemode", factory: codemodeExtension, replaceable: true, builtin: true },
 	{ name: "tool-search", factory: toolSearchExtension, replaceable: true, builtin: true },
 	{ name: "mcp", factory: mcpExtension, replaceable: true, builtin: true },

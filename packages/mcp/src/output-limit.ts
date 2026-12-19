@@ -34,7 +34,7 @@ export async function limitMcpContent(content: LlmContent[], saveOutput?: McpOut
 	if (saveOutput) {
 		try {
 			fullOutputPath = await saveOutput(combined, ".txt");
-			where = `\n\n[Full output: ${fullOutputPath} (read it with offset/limit)]`;
+			where = `\n\n[Full output: ${fullOutputPath}]`;
 		} catch (error) {
 			where = `\n\n[Could not save the full output: ${error instanceof Error ? error.message : String(error)}]`;
 		}

@@ -84,6 +84,7 @@ import type {
 	SessionShutdownEvent,
 	ToolCallEvent,
 	ToolCallEventResult,
+	ToolDefinition,
 	ToolRenderers,
 	ToolResultEvent,
 	ToolResultEventResult,
@@ -385,6 +386,7 @@ export class ExtensionRunner {
 	private getSystemPromptOptionsFn: () => BuildSystemPromptOptions = () =>
 		normalizeBuildSystemPromptOptions({ cwd: this.cwd });
 	private executeToolFn: ExtensionContextActions["executeTool"];
+	private getToolTasksFn: ExtensionContextActions["getToolTasks"];
 	private getCallableToolsFn: () => readonly AgentTool[] = () => [];
 	/** Registered MCP servers already reported as unhandled. */
 	private readonly reportedMcpServers = new Set<string>();
@@ -464,6 +466,7 @@ export class ExtensionRunner {
 		this.getSystemPromptOptionsFn =
 			contextActions.getSystemPromptOptions ?? (() => normalizeBuildSystemPromptOptions({ cwd: this.cwd }));
 		this.executeToolFn = contextActions.executeTool;
+		this.getToolTasksFn = contextActions.getToolTasks;
 		this.getCallableToolsFn = contextActions.getCallableTools ?? (() => []);
 
 		// Servers registered from now on reach the extension that connects them right away. Servers
@@ -985,10 +988,20 @@ export class ExtensionRunner {
 	}
 
 	/** Add session services to one invocation without changing its identity or signal. */
-	createToolContext<TDetails>(execution: ExtensionToolContext<TDetails>["execution"]): ExtensionToolContext<TDetails> {
+	createToolContext<TDetails>(
+		execution: ExtensionToolContext<TDetails>["execution"],
+		definition?: ToolDefinition,
+	): ExtensionToolContext<TDetails> {
 		const runner = this;
 		// createContext() returns a fresh object, so adding properties does not affect other contexts.
 		return Object.defineProperties(this.createContext(execution) as ExtensionToolContext<TDetails>, {
+			tasks: {
+				get() {
+					runner.assertActive();
+					if (!runner.getToolTasksFn || !definition) throw new Error("Tasks require a session tool binding");
+					return runner.getToolTasksFn(execution, definition);
+				},
+			},
 			tools: {
 				get() {
 					runner.assertActive();

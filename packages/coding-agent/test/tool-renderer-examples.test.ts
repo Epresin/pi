@@ -9,6 +9,7 @@ import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
+import { createAllToolDefinitions } from "../src/core/tools/index.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
@@ -57,6 +58,7 @@ describe("tool renderer examples", () => {
 			sessionManager: SessionManager.inMemory(tempDir),
 			resourceLoader,
 			tools,
+			customTools: extensionPath ? [] : Object.values(createAllToolDefinitions(tempDir)),
 		});
 		try {
 			return {

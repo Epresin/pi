@@ -438,7 +438,7 @@ describe("MCP tools", () => {
 			),
 		);
 		expect(text).toMatch(/…\d+ chars truncated…/);
-		expect(text.endsWith("line 3000\n\n[Full output: /tmp/full.txt (read it with offset/limit)]")).toBe(true);
+		expect(text.endsWith("line 3000\n\n[Full output: /tmp/full.txt]")).toBe(true);
 		expect(Buffer.byteLength(text)).toBeLessThan(21 * 1024);
 		expect(converted.content[1]).toEqual(image);
 		expect(converted.details).toEqual({ server: "docs", tool: "snapshot", fullOutputPath: "/tmp/full.txt" });

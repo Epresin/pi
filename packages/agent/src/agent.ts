@@ -108,6 +108,8 @@ export interface AgentHost {
 	commitMessage: CommitMessage;
 	/** Awaited before public subscribers. Errors here are not observer failures. */
 	onEvent?: AgentEventSink;
+	/** Wake an idle host wait without aborting the turn or consuming the steering message. */
+	onSteer?: () => void;
 }
 
 /** Options for constructing an {@link Agent}. */
@@ -335,6 +337,7 @@ export class Agent {
 	/** Queue a message to be injected after the current assistant turn finishes. */
 	steer(message: AgentMessage): void {
 		this.steeringQueue.enqueue(message);
+		this.host?.onSteer?.();
 	}
 
 	/** Queue a message to run only after the agent would otherwise stop. */
@@ -358,15 +361,19 @@ export class Agent {
 		this.clearFollowUpQueue();
 	}
 
-	/** Returns true when either queue still contains pending messages. */
-	hasQueuedMessages(): boolean {
-		return this.steeringQueue.hasItems() || this.followUpQueue.hasItems();
+	/** After a tool batch only steering is eligible; follow-ups wait for a natural stop. */
+	hasQueuedMessages(scope: "steering" | "any" = "any"): boolean {
+		return this.selectQueue(scope) !== undefined;
+	}
+
+	private selectQueue(scope: "steering" | "any"): PendingMessageQueue | undefined {
+		if (this.steeringQueue.hasItems()) return this.steeringQueue;
+		if (scope === "any" && this.followUpQueue.hasItems()) return this.followUpQueue;
 	}
 
 	/** Preview the messages selected for the next turn without consuming them. */
 	peekQueuedMessages(): AgentMessage[] {
-		const steering = this.steeringQueue.peek();
-		return steering.length > 0 ? steering : this.followUpQueue.peek();
+		return this.selectQueue("any")?.peek() ?? [];
 	}
 
 	/** True for a locally synthesized error, not a failed provider response eligible for retry. */
@@ -524,11 +531,7 @@ export class Agent {
 			convertToLlm: this.convertToLlm,
 			transformContext: this.transformContext,
 			getApiKey: this.getApiKey,
-			selectQueue: (scope) => {
-				if (this.steeringQueue.hasItems()) return this.steeringQueue;
-				if (scope === "any" && this.followUpQueue.hasItems()) return this.followUpQueue;
-				return undefined;
-			},
+			selectQueue: (scope) => this.selectQueue(scope),
 		};
 	}
 

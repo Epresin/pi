@@ -221,7 +221,7 @@ describe("Coding Agent Tools", () => {
 			const result = await executeToolDirect(readTool, { path: testFile });
 
 			expect(result.content[0]?.type).toBe("text");
-			expect(getTextOutput(result)).toContain("Read image file [image/png]");
+			expect(getTextOutput(result)).toContain(`Image ${testFile} [image/png]`);
 
 			const imageBlock = result.content.find(
 				(c): c is { type: "image"; mimeType: string; data: string } => c.type === "image",
@@ -252,7 +252,7 @@ describe("Coding Agent Tools", () => {
 
 			// The result is replayed after a switch to a vision model, so it keeps the image and no
 			// note saying the model cannot see it; pi-ai replaces the image per request instead.
-			expect(getTextOutput(result)).toBe("Read image file [image/png]");
+			expect(getTextOutput(result)).toBe(`Image ${testFile} [image/png]`);
 			expect(result.content.some((c) => c.type === "image")).toBe(true);
 
 			// The user still sees the warning, collapsed and expanded.
@@ -281,7 +281,7 @@ describe("Coding Agent Tools", () => {
 			const result = await executeToolDirect(readTool, { path: testFile });
 
 			expect(result.content[0]?.type).toBe("text");
-			expect(getTextOutput(result)).toContain("Read image file [image/png]");
+			expect(getTextOutput(result)).toContain(`Image ${testFile} [image/png]`);
 			expect(getTextOutput(result)).toContain("[Image converted from image/bmp to image/png.]");
 
 			const imageBlock = result.content.find(
@@ -311,7 +311,7 @@ describe("Coding Agent Tools", () => {
 
 			const result = await executeToolDirect(writeTool, { path: testFile, content });
 
-			expect(getTextOutput(result)).toBe(`Successfully wrote to ${testFile}`);
+			expect(getTextOutput(result)).toBe(`Wrote ${testFile} (1 line, 12 bytes).`);
 			expect(result.details).toBeUndefined();
 		});
 
@@ -321,7 +321,20 @@ describe("Coding Agent Tools", () => {
 
 			const result = await executeToolDirect(writeTool, { path: testFile, content });
 
-			expect(getTextOutput(result)).toContain("Successfully wrote");
+			expect(getTextOutput(result)).toBe(`Wrote ${testFile} (1 line, 14 bytes).`);
+		});
+
+		it.each([
+			["", "0 lines, 0 bytes"],
+			["a", "1 line, 1 byte"],
+			["\n", "1 line, 1 byte"],
+			["中\r\nü\r\n", "2 lines, 9 bytes"],
+			["a\n\nb", "3 lines, 4 bytes"],
+		])("counts UTF-8 bytes and logical lines for %j", async (content, counts) => {
+			const path = join(testDir, "count.txt");
+			const result = await executeToolDirect(writeTool, { path, content });
+			expect(getTextOutput(result)).toBe(`Wrote ${path} (${counts}).`);
+			expect(readFileSync(path, "utf8")).toBe(content);
 		});
 	});
 
@@ -336,7 +349,7 @@ describe("Coding Agent Tools", () => {
 				edits: [{ oldText: "world", newText: "testing" }],
 			});
 
-			expect(getTextOutput(result)).toContain("Successfully replaced");
+			expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 			expect(result.details).toBeDefined();
 			expect(result.details.diff).toBeDefined();
 			expect(typeof result.details.diff).toBe("string");
@@ -398,7 +411,7 @@ describe("Coding Agent Tools", () => {
 				],
 			});
 
-			expect(getTextOutput(result)).toContain("Successfully replaced 2 block(s)");
+			expect(getTextOutput(result)).toBe(`Edited ${testFile} (+2 -2 lines, changes at lines 1, 3).`);
 			expect(readFileSync(testFile, "utf-8")).toBe("ALPHA\nbeta\nGAMMA\ndelta\n");
 			expect(result.details?.diff).toContain("ALPHA");
 			expect(result.details?.diff).toContain("GAMMA");
@@ -418,6 +431,7 @@ describe("Coding Agent Tools", () => {
 				],
 			});
 
+			expect(getTextOutput(result)).toBe(`Edited ${testFile} (+3 -3 lines, changes at lines 100, 300, 500).`);
 			const diff = result.details?.diff ?? "";
 			expect(diff).toContain("LINE 100");
 			expect(diff).toContain("LINE 300");
@@ -1537,7 +1551,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "line one\nline two\n", newText: "replaced\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("replaced\nline three\n");
 	});
@@ -1551,7 +1565,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "你好,世界\n你好(世界)\n", newText: "你好，pi\n你好(pi)\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("你好，pi\n你好(pi)\n");
 	});
@@ -1565,7 +1579,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "ABC123\ncafé\n", newText: "XYZ789\ncoffee\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("XYZ789\ncoffee\n");
 	});
@@ -1581,7 +1595,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "console.log('hello');", newText: "console.log('world');" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("world");
 	});
@@ -1597,7 +1611,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: 'const msg = "Hello World";', newText: 'const msg = "Goodbye";' }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("Goodbye");
 	});
@@ -1613,7 +1627,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "range: 1-5\nbreak-here", newText: "range: 10-50\nbreak--here" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("10-50");
 	});
@@ -1629,7 +1643,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "hello world", newText: "hello universe" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("universe");
 	});
@@ -1644,7 +1658,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "const x = 'exact';", newText: "const x = 'changed';" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("const x = 'changed';\nconst y = 'other';\n");
 	});
@@ -1763,7 +1777,7 @@ describe("edit tool CRLF handling", () => {
 			edits: [{ oldText: "line two\n", newText: "replaced line\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toContain(`Edited ${testFile} (`);
 	});
 
 	it("should preserve CRLF line endings after edit", async () => {

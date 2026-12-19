@@ -10,7 +10,7 @@ import { createAgentSession } from "@earendil-works/pi-coding-agent";
 const { session } = await createAgentSession();
 
 try {
-  await session.prompt("What files are in the current directory?");
+  await session.prompt("What tools can you use?");
   console.log(session.getLastAssistantText());
 } finally {
   session.dispose();
@@ -123,13 +123,28 @@ Each boundary can be supplied explicitly:
 - `settingsManager` supplies merged settings or an in-memory configuration.
 - `sessionManager` supplies persistent or in-memory conversation history.
 - `resourceLoader` supplies extensions, skills, prompt templates, themes, and context files.
-- `tools`, `noTools`, `excludeTools`, and `customTools` control the active tool set.
+- `customTools` registers definitions. `tools`, `noTools`, and `excludeTools` select among registered tools.
+
+The default session tools on EPI-test are `task__wait` and `task__cancel`. They are model-only: `session.getCallableToolNames()` does not include them. To add a file reader, for example, register its definition explicitly:
+
+```typescript
+import { createAgentSession, createReadToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
+
+const { session } = await createAgentSession({
+  customTools: [defineTool(createReadToolDefinition(process.cwd()))],
+  tools: ["task__*", "read"],
+});
+```
+
+Names in settings, an allowlist, or a resumed transcript do not bring back a missing implementation. An extension can also register a definition with `pi.registerTool()`. See [the Task walkthrough](../design/validate-tasks.md) for a tool that starts work and accepts input.
 
 Use `DefaultResourceLoader` when you want standard discovery with selected overrides. Supply a custom `ResourceLoader` when the host owns resource storage and discovery completely.
 
 <a id="inlineextension"></a>
 
-Inline extension factories can be supplied through `DefaultResourceLoader`. Give one an `InlineExtension` name only when it needs a stable name in diagnostics and startup output. A named inline extension with `replaceable: true` is left out when another extension registers a tool, command, or flag with a name it registers during loading, instead of both loading with a conflict. The CLI's built-in codemode, tool search, and MCP extensions are replaceable. A named entry with `builtin: true` is not an inline extension: it supplies the code of the `builtin:<name>` extension, which loads like a configured extension file. It loads by default, is listed in `pi config`, and is disabled by `-builtin:<name>` in the `extensions` setting or by `noExtensions`; `additionalExtensionPaths: ["builtin:<name>"]` loads it explicitly. It loads after project trust is resolved, so it cannot handle `project_trust`. The CLI's built-in extensions use it.
+Inline extension factories can be supplied through `DefaultResourceLoader`. Give one an `InlineExtension` name only when it needs a stable name in diagnostics and startup output. A named inline extension with `replaceable: true` is left out when another extension registers a tool, command, or flag with a name it registers during loading, instead of both loading with a conflict. The CLI's built-in Bash, codemode, tool search, and MCP extensions are replaceable. A named entry with `builtin: true` is not an inline extension: it supplies the code of the `builtin:<name>` extension, which loads like a configured extension file. It loads by default, is listed in `pi config`, and is disabled by `-builtin:<name>` in the `extensions` setting or by `noExtensions`; `additionalExtensionPaths: ["builtin:<name>"]` loads it explicitly. It loads after project trust is resolved, so it cannot handle `project_trust`. The CLI's built-in extensions use it.
+
+For non-interactive Bash, add `createTaskBashExtension()` to the loader's `extensionFactories` and enable it with `tools: ["task__*", "bash"]`. The default has no execution deadline. A host can set one with `createTaskBashExtension({ timeoutSeconds: 600 })`; it is independent of the fixed 30-second foreground window for model calls. `prompt()` can finish before a background task does. Keep the session open to receive its `task-result` message; use `await session.beginShutdown()` before disposal to cancel and join outstanding work.
 
 <a id="codemode-mcp"></a>
 
@@ -145,7 +160,7 @@ See the focused examples for [models](../examples/sdk/02-custom-model.ts), [tool
 | [Custom model](../examples/sdk/02-custom-model.ts) | Select a model and thinking level |
 | [System prompt](../examples/sdk/03-custom-prompt.ts) | Replace or append to the system prompt |
 | [Skills](../examples/sdk/04-skills.ts) | Discover, filter, and add skills |
-| [Tools](../examples/sdk/05-tools.ts) | Select built-in tools and their working directory |
+| [Tools](../examples/sdk/05-tools.ts) | Register optional tools and compare the model and script selections |
 | [Extensions](../examples/sdk/06-extensions.ts) | Load file-based and inline extensions |
 | [Context files](../examples/sdk/07-context-files.ts) | Add or replace project instructions |
 | [Prompt templates](../examples/sdk/08-prompt-templates.ts) | Add file-style prompt templates |

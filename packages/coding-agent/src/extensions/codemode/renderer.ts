@@ -68,10 +68,7 @@ function formatCall(call: CodemodeNestedCall, theme: Theme, expanded: boolean): 
 	return line;
 }
 
-export const codemodeRenderers: Pick<
-	ToolDefinition<any, CodemodeToolDetails | undefined>,
-	"renderCall" | "renderResult"
-> = {
+export const codemodeRenderers: Pick<ToolDefinition<any, unknown>, "renderCall" | "renderResult"> = {
 	renderCall(args, theme, context) {
 		startToolTimer(context);
 		// The code includes the `// @options:` line, so options show as part of the script.
@@ -107,7 +104,9 @@ export const codemodeRenderers: Pick<
 		const timerText = toolTimerText(context, options.isPartial);
 		const component = (context.lastComponent as Container | undefined) ?? new Container();
 		component.clear();
-		const calls = result.details?.calls ?? [];
+		// Persisted receipts and errors have no script summary.
+		const details = result.details as Partial<CodemodeToolDetails> | undefined;
+		const calls = details?.calls ?? [];
 		if (calls.length > 0) {
 			const shown = options.expanded ? calls : calls.slice(-CALL_PREVIEW_COUNT);
 			const lines = shown.map((call) => formatCall(call, theme, options.expanded));
@@ -153,7 +152,7 @@ export const codemodeRenderers: Pick<
 					}),
 				);
 				// The collapsed preview hides the truncation notice at the end, so name the file here.
-				const fullOutputPath = result.details?.fullOutputPath;
+				const fullOutputPath = details?.fullOutputPath;
 				if (fullOutputPath) component.addChild(new Text(theme.fg("muted", `Full output: ${fullOutputPath}`), 0, 0));
 			}
 		}

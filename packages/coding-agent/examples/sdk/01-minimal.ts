@@ -16,7 +16,7 @@ try {
 		}
 	});
 
-	await session.prompt("What files are in the current directory?");
+	await session.prompt("What tools can you use?");
 	session.state.messages.forEach((msg) => {
 		console.log(msg);
 	});

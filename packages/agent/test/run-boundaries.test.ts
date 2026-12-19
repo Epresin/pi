@@ -21,6 +21,26 @@ function respond(message = fauxAssistantMessage("ok")) {
 }
 
 describe("Agent run boundaries", () => {
+	it("wakes the host for steering only, without changing either queue", () => {
+		const wakeups: boolean[] = [];
+		const agent = new Agent({
+			streamFn: () => respond(),
+			host: {
+				commitMessage: async (draft) => draft,
+				onSteer: () => wakeups.push(agent.hasQueuedMessages("steering")),
+			},
+		});
+		agent.followUp(prompt);
+		expect(agent.hasQueuedMessages()).toBe(true);
+		expect(agent.hasQueuedMessages("steering")).toBe(false);
+		agent.steer(queued);
+		expect(wakeups).toEqual([true]);
+		expect(agent.peekQueuedMessages()).toEqual([queued]);
+		agent.clearSteeringQueue();
+		expect(agent.hasQueuedMessages("steering")).toBe(false);
+		expect(agent.peekQueuedMessages()).toEqual([prompt]);
+	});
+
 	it.each(["turn_end", "prepareNextTurn", "prepareRequest", "transformContext", "convertToLlm", "getApiKey"] as const)(
 		"does not enter a provider with an aborted signal from %s",
 		async (point) => {

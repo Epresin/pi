@@ -153,6 +153,8 @@ export interface CodemodeSandboxOptions extends CodemodeSandboxBaseOptions {
 	 * The release callback must not throw. Reservations can be shared across sandbox instances.
 	 */
 	acquireWorker?(): () => void;
+	/** Keep the host event loop alive during termination when it also awaits `exited`. Default: false. */
+	keepAliveUntilExit?: boolean;
 	/**
 	 * Called once for each worker started by execute() or start(). `exited` resolves when that worker
 	 * actually exits, which may be after the result and close() settle: on Bun a non-interruptible
@@ -244,6 +246,8 @@ export interface CodemodeRun {
 
 export interface CodemodeExecuteOptions {
 	signal?: AbortSignal;
+	/** Observe each emitted item in order. The final result still contains the complete output. */
+	onOutput?(item: CodemodeOutputItem): void;
 	/** Overrides the sandbox default for this execution. */
 	timeoutMs?: number;
 	/**

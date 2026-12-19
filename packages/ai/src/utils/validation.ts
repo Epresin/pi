@@ -27,6 +27,59 @@ function formatValidationPath(pointer: string): string {
 		.join(".");
 }
 
+function brief(text: string, limit: number): string {
+	// A cut in the middle of a UTF-16 pair must not leave a lone high surrogate in a tool result.
+	return text.length <= limit ? text : `${text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+// Tool schemas can come from MCP. Describe only the immediate shape, never expand references.
+function isSchemaObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function argumentType(schema: unknown, depth: number): string {
+	if (!isSchemaObject(schema)) return "unknown";
+	if (depth < 3) {
+		if (schema.type === "array" && schema.items) return `${argumentType(schema.items, depth + 1)}[]`;
+		if (isSchemaObject(schema.properties)) return `{ ${parameterList(schema, schema.properties, depth + 1)} }`;
+	}
+	if (Array.isArray(schema.type))
+		return brief(
+			schema.type
+				.slice(0, 7)
+				.filter((t) => typeof t === "string")
+				.join(" | "),
+			80,
+		);
+	return typeof schema.type === "string" ? brief(schema.type, 80) : "unknown";
+}
+
+function argumentName(key: string): string {
+	return /^[\w$]+$/.test(key) ? key : JSON.stringify(key);
+}
+
+function parameterList(schema: Record<string, unknown>, properties: Record<string, unknown>, depth: number): string {
+	const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+	const params: string[] = [];
+	for (const key of Object.keys(properties)) {
+		if (params.length === 10) {
+			params.push("…");
+			break;
+		}
+		params.push(`${argumentName(key)}${required.has(key) ? "" : "?"}: ${argumentType(properties[key], depth)}`);
+	}
+	return brief(params.join(", "), 320);
+}
+
+function expectedArguments(tool: Tool): string {
+	const schema = tool.parameters;
+	const args =
+		isSchemaObject(schema) && isSchemaObject(schema.properties)
+			? parameterList(schema, schema.properties, 0)
+			: argumentType(schema, 0);
+	return `Expected: ${tool.name}(${args})`;
+}
+
 /**
  * Finds a tool by name and validates the tool call arguments against its JSON Schema
  * @param tools Array of tool definitions
@@ -53,7 +106,11 @@ export function validateToolCall(tools: Tool[], toolCall: ToolCall): any {
  */
 export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 	if (toolCall.argumentsError) {
-		throw new Error(`Invalid arguments for tool "${toolCall.name}": ${toolCall.argumentsError}`);
+		// The parse diagnostic also carries the original JSON for the transcript. Don't replay it.
+		const reason = toolCall.argumentsError.split("\n", 1)[0];
+		throw new Error(
+			`Invalid arguments for tool "${toolCall.name}": ${brief(reason, 200)}\n${expectedArguments(tool)}`,
+		);
 	}
 	// A copy, so tools that modify their arguments never modify the tool call in the transcript.
 	const result = getValidator(tool.parameters).parse(structuredClone(toolCall.arguments));
@@ -61,9 +118,21 @@ export function validateToolArguments(tool: Tool, toolCall: ToolCall): any {
 		return result.value;
 	}
 
-	const errors = result.errors.map((error) => `  - ${formatValidationPath(error.path)}: ${error.message}`).join("\n");
-
-	const errorMessage = `Validation failed for tool "${toolCall.name}":\n${errors}\n\nReceived arguments:\n${JSON.stringify(toolCall.arguments, null, 2)}`;
-
-	throw new Error(errorMessage);
+	const errors = result.errors
+		.slice(0, 4)
+		.map((error) => `  - ${brief(formatValidationPath(error.path), 80)}: ${brief(error.message, 320)}`);
+	if (result.errors.length > errors.length) errors.push(`  - ${result.errors.length - errors.length} more errors`);
+	// A permissive schema reports a missing path but not the misspelled key that caused it.
+	const schema = tool.parameters;
+	if (
+		isSchemaObject(schema) &&
+		isSchemaObject(schema.properties) &&
+		schema.additionalProperties !== false &&
+		result.errors.some((e) => e.keyword === "required")
+	) {
+		const properties = schema.properties;
+		const extra = Object.keys(toolCall.arguments).filter((key) => !Object.hasOwn(properties, key));
+		if (extra.length) errors.push(`  - Unlisted arguments: ${brief(extra.map(argumentName).join(", "), 100)}`);
+	}
+	throw new Error(`Validation failed for tool "${toolCall.name}":\n${errors.join("\n")}\n${expectedArguments(tool)}`);
 }

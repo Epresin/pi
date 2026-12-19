@@ -1,6 +1,8 @@
 // Session tool registrations and the model-facing and callable views of a loadout.
 
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { IsProperties, IsSchemaObject } from "typebox/schema";
 import type { ExtensionRunner } from "./extensions/runner.ts";
 import type { RegisteredTool, ToolDefinition, ToolInfo, ToolLoadout } from "./extensions/types.ts";
 import { wrapRegisteredTool } from "./extensions/wrapper.ts";
@@ -10,8 +12,11 @@ import type { NormalizedBuildSystemPromptOptions } from "./system-prompt.ts";
 
 interface SessionTool extends RegisteredTool {
 	tool: AgentTool;
+	callable: AgentTool;
 	snippet?: string;
 	guidelines?: string[];
+	/** Reuse the model schema across turns so argument validation keeps its compiled validator. */
+	parameterView?: { descriptions: Record<string, string>; parameters: object };
 }
 
 export class SessionToolRegistry {
@@ -32,12 +37,13 @@ export class SessionToolRegistry {
 		return !this.allowed || this.allowed(name) || (!this.allowlistFiltersMcp && isMcpToolName(name));
 	}
 
-	/** Rebuild registrations and return the names to activate in addition to the session's selection. */
+	/** Rebuild registrations. Track new bindings when a running prompt needs to refresh its metadata. */
 	refresh(
 		runner: ExtensionRunner,
 		base: ReadonlyMap<string, ToolDefinition>,
 		custom: readonly ToolDefinition[],
 		mode: "initial" | "dynamic",
+		changed?: Set<string>,
 	): string[] {
 		const overrides = runner.getAllRegisteredTools();
 		for (const definition of custom) {
@@ -62,9 +68,14 @@ export class SessionToolRegistry {
 		for (const [name, registration] of registrations) {
 			if (!this.isAllowed(name)) continue;
 			const { definition } = registration;
+			if (changed && this.getDefinition(name) !== definition) changed.add(name);
+			const tool = wrapRegisteredTool(registration, runner);
 			entries.set(name, {
 				...registration,
-				tool: wrapRegisteredTool(registration, runner),
+				tool,
+				callable: definition.nested
+					? { ...tool, description: definition.nested.description, parameters: definition.nested.parameters }
+					: tool,
 				snippet: definition.promptSnippet?.replace(/\s+/g, " ").trim(),
 				guidelines: normalizeGuidelines(definition.promptGuidelines),
 			});
@@ -103,6 +114,7 @@ export class SessionToolRegistry {
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,
+			...(definition.nested ? { nested: definition.nested } : {}),
 			outputSchema: definition.outputSchema,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: definition.exposure ?? "direct",
@@ -117,7 +129,7 @@ export class SessionToolRegistry {
 	getCallableTools(active: readonly AgentTool[]): AgentTool[] {
 		const names = new Set(active.map((tool) => tool.name));
 		const callable: AgentTool[] = [];
-		for (const { tool, definition } of this.entries.values()) {
+		for (const { callable: tool, definition } of this.entries.values()) {
 			const exposure = definition.exposure ?? "direct";
 			if (exposure === "codemode" || exposure === "deferred" || (exposure === "direct" && names.has(tool.name))) {
 				callable.push(tool);
@@ -162,11 +174,15 @@ export class SessionToolRegistry {
 			getPromptGuidelines: (name) => this.entries.get(name)?.guidelines ?? [],
 		};
 		const descriptions = new Map<string, string>();
+		const parameterDescriptions = new Map<string, Record<string, string>>();
 		for (const { definition, sourceInfo } of hooks) {
 			try {
 				const changes = definition.prepareLoadout?.(loadout);
 				for (const [name, description] of Object.entries(changes?.descriptions ?? {})) {
 					descriptions.set(name, description);
+				}
+				for (const [name, fields] of Object.entries(changes?.parameterDescriptions ?? {})) {
+					parameterDescriptions.set(name, { ...parameterDescriptions.get(name), ...fields });
 				}
 				for (const name of changes?.hiddenDeclarations ?? []) hidden.add(name);
 			} catch (error) {
@@ -180,22 +196,50 @@ export class SessionToolRegistry {
 		}
 		const declared = tools.map((tool) => {
 			const description = descriptions.get(tool.name);
-			return description === undefined ? tool : { ...tool, description };
+			const fields = parameterDescriptions.get(tool.name);
+			if (description === undefined && !fields) return tool;
+			const parameters = fields ? describeParameters(this.entries.get(tool.name)!, fields) : tool.parameters;
+			return { ...tool, description: description ?? tool.description, parameters };
 		});
 		return { declared, hidden };
 	}
 
 	getPromptOptions(
 		toolNames: string[],
-	): Pick<NormalizedBuildSystemPromptOptions, "selectedTools" | "toolSnippets" | "toolGuidelines"> {
+	): Pick<NormalizedBuildSystemPromptOptions, "selectedTools" | "toolSnippets" | "toolGuidelines" | "skillReaders"> {
 		const toolSnippets: Record<string, string> = Object.create(null);
 		const toolGuidelines: Record<string, string[]> = Object.create(null);
-		for (const [name, { snippet, guidelines }] of this.entries) {
+		const skillReaders: string[] = [];
+		for (const [name, { snippet, guidelines, definition }] of this.entries) {
 			if (snippet) toolSnippets[name] = snippet;
 			if (guidelines) toolGuidelines[name] = guidelines;
+			if (definition.readsSkillFiles) skillReaders.push(name);
 		}
-		return { selectedTools: toolNames.filter((name) => this.entries.has(name)), toolSnippets, toolGuidelines };
+		return {
+			selectedTools: toolNames.filter((name) => this.entries.has(name)),
+			toolSnippets,
+			toolGuidelines,
+			skillReaders,
+		};
 	}
+}
+
+/** Copy only annotated properties. The registered and callable tools keep their original schemas. */
+function describeParameters(entry: SessionTool, descriptions: Record<string, string>): object {
+	const { parameterView, tool } = entry;
+	if (parameterView && isDeepStrictEqual(parameterView.descriptions, descriptions)) return parameterView.parameters;
+	const schema = tool.parameters;
+	if (!IsProperties(schema)) return schema;
+	const properties = { ...schema.properties };
+	for (const [key, description] of Object.entries(descriptions)) {
+		const field = properties[key];
+		if (Object.hasOwn(properties, key) && IsSchemaObject(field)) {
+			properties[key] = { ...field, description };
+		}
+	}
+	const parameters = { ...schema, properties };
+	entry.parameterView = { descriptions, parameters };
+	return parameters;
 }
 
 function isDeclarable(definition: ToolDefinition): boolean {

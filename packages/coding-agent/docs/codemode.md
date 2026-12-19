@@ -9,11 +9,24 @@ The tool input is raw JavaScript source, not JSON and not a markdown code fence.
 A script may start with an options line. It must be the first line; an options line anywhere else fails the call before the script runs:
 
 ```js
-// @options: {"max_output_tokens": 2000, "timeout_ms": 60000}
+// @options: {"max_output_tokens": 2000}
 ```
 
-- `max_output_tokens` (default 10000) limits the output. Longer output keeps its start and end, and the full text is written to a temp file whose path is included in the result. A script fails when its output passes 16777216 characters of text and base64 image data or 100000 `text()`, `image()`, and `console` calls; write large data to a file with a tool instead.
-- `timeout_ms` is a hard deadline for the whole script, including any wait for a free worker. It is unset by default. Image generation can take minutes, so do not set a short deadline for scripts that generate images.
+The only option, `max_output_tokens` (default 10000), limits the output. Longer output keeps its start and end, and the full text is written to a temp file whose path is included in the result. A script fails when its output passes 16777216 characters of text and base64 image data or 100000 `text()`, `image()`, and `console` calls; write large data to a file with a tool instead.
+
+A model call waits up to 30 seconds and returns immediately if the script finishes sooner. If the script is still running, the model receives a task ID and progress so far. The same script continues in the background. The session delivers its result automatically. Direct SDK calls without a session delivery point always wait for completion.
+
+### Progress from a running script
+
+Enable Bash, Codemode and the task controls with `pi --tools 'task__*,bash,codemode'`. The running receipt and each `task__wait` timeout show new `text()`, `console.*` and `image()` items. They also list active calls with elapsed times and, for managed calls, their own task IDs. These snapshots do not include call arguments, tool results or stored values. Each progress update uses at most 10,000 estimated tokens of script text (less if `max_output_tokens` is smaller) and four images. Further images and following items remain pending.
+
+```js
+text("Starting build");
+const build = await tools.bash({ command: "npm run build" });
+return build.exit_code;
+```
+
+If the build is still running, the receipt shows `Starting build` and the Bash task ID. A subsequent wait timeout updates the elapsed time without repeating `Starting build`. The script receives the complete `build` value; only the exit code is returned to the model in this example. A completion notification wakes `task__wait` and arrives separately with any remaining items and the return value or error. Cancelling the script also stops its children and discards undelivered output.
 
 The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and image items appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:` and the error. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
 
@@ -28,7 +41,7 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
 | `return value` | A top-level `return` adds the value like `text()`. |
 | `exit()` | End the script successfully. |
 | `store(key, value)` / `load(key)` | Keep small JSON values across `codemode` calls. See [Store values](#store-values). |
-| `api(...args)` | Look up tool APIs. See [Find tools](#find-tools). |
+| `api(...args)` | List callable tools with no arguments, or look up specific APIs. See [Find tools](#find-tools). |
 | `ALL_TOOLS` | Every callable tool as `{ name, description }`, including tools the prompt does not list. |
 | `searchTools(query, { limit?, namespace? })` | Rank callable tools by relevance (BM25, default limit 8). Resolves to `{ name, description }[]`. |
 | `describeTool(name)` | Resolves to a tool's description and TypeScript declaration, or `undefined`. |
@@ -37,11 +50,24 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
 
 ## Call tools
 
+Scripts see callable registrations, not every model tool. `codemode`, `task__wait`, and `task__cancel` are model-only, even in `only` mode. A nested call waits for its result. It cannot independently go into the background or return a running receipt.
+
+With `pi --tools 'task__*,bash,codemode'`, a script can run a non-interactive command:
+
+```js
+const result = await tools.bash({ command: "echo ok; exit 7" });
+return [result.output, result.exit_code, result.timed_out]; // ["ok\n", 7, false]
+```
+
+`bash` and `tools.bash` both take only `command`. For the script's return type use `await api("bash")`. In the [counter example](../design/validate-tasks.md), only a direct model call to `counter__run` accepts `wait_ms`, and `counter__send` is model-only.
+
+With `pi --tools 'task__*,read,edit,write,codemode'`, scripts can call `tools.read({path, offset, limit})`, `tools.edit({path, edits: [{oldText, newText}]})` and `tools.write({path, content})`. They take the same arguments as direct calls (`offset` and `limit` are optional) and do not create child tasks.
+
 Every tool the session can call is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. A name that differs from exactly one tool's only in case and punctuation calls that tool (`tools.Bash` is `tools.bash`), since models trained on other harnesses write such names. Each method takes one object with the tool's arguments.
 
 What a call resolves to depends on the tool:
 
-- Tools with an output schema resolve to a structured value. `bash` resolves to `{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds }`, also for non-zero exit codes. Its `output` is not limited to the 2000 lines or 50KB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`. When the full output could not be saved (for example a full temp directory), `full_output_error` says why and `output` holds only the retained tail.
+- Tools with an output schema resolve to a structured value. `tools.bash()` resolves to `{ output, truncated, full_output_path?, full_output_error?, exit_code, timed_out, wall_time_seconds }`, also for non-zero exit codes. `exit_code` can be `null` if a host deadline stopped the command. Its `output` is not limited to the 2000 lines or 50 KiB the model sees: it holds up to 1 MiB, and longer output keeps its first and last 512 KiB around an omission marker, with `truncated` set and the full output in `full_output_path`. When the full output could not be saved (for example a full temp directory), `full_output_error` says why and `output` holds only the retained tail.
 - MCP tools resolve to their `CallToolResult`, including `isError` and `structuredContent`.
 - `read` resolves to the file's text, or for an image to an image block `{ type: "image", data, mimeType, note }` that `image()` shows. `data` is the base64 image the model would see and `note` the text that goes with it, such as resize hints.
 - Other tools, such as `edit` and `write`, resolve to their text output.
@@ -49,6 +75,14 @@ What a call resolves to depends on the tool:
 A call that fails, is blocked, or gets invalid arguments rejects with an `Error` that carries the tool's error text. Use `Promise.allSettled()` to keep the results of the calls that succeed.
 
 ## Find tools
+
+Use `return await api()` to list the tools available to this script, grouped by namespace. This includes deferred tools but not model-only controls. For example, with `--tools 'task__*,bash,codemode'` and no other tools:
+
+```text
+tools.bash
+```
+
+Use `return await api("bash")` for the function signature. Large groups list the shared prefix once: under `tools.notes.<name>:`, `list` means `tools.notes.list`. If nothing is callable, the result is `// No callable tools.`
 
 The `codemode` tool's description stays the same. While the tool is active, the `codemode` section of the system prompt names the tools scripts can call and lists their namespaces (for example one MCP server) one line each. Tools with `deferred` exposure, which includes MCP tools with the default `codemode` exposure, are not named, but their namespaces are listed; MCP servers that have not connected yet are listed in the `mcp_servers` section. Pi updates the section when a prompt starts and appends it to the conversation when it changed. Declarations are listed only within `codemode.inlineBudget` in [settings](settings.md#tools) (estimated tokens, default 0), except for the tools `only` mode hides from the model.
 
@@ -62,11 +96,13 @@ Scripts look up APIs with `await api(...)`, which answers in compact TypeScript.
 
 Signatures show the first sentence of a description, marked `…` when there is more (search hits show up to 600 characters whole), and parameter notes up to 120 characters; outputs in lists are shown two levels deep. Ask for everything at once: `return await api("github", { query: "latest release" })`. `searchTools()`, `describeTool()`, `describeNamespace()`, and `ALL_TOOLS` answer as before.
 
-While `codemode` is active, `codemode.mode` in [settings](settings.md#tools) decides how the other tools are presented. With `on` (default) declared tools stay declared, and the descriptions of those that resolve to a value say how scripts call them and what the call resolves to; tools that resolve to their text say nothing, as text is the default. With `only` they are hidden from the model and listed in the `codemode` section instead, so the model calls them through scripts. Tool declarations in the `codemode` section, `api()`, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
+While `codemode` is active, each model-facing tool description says whether scripts can call it. For callable tools the `Codemode:` line shows the call and return value. Parameters omitted from the script signature are marked in their own descriptions. If the script takes different types or requires different arguments, the line also shows the script argument type or points to `api()`.
+
+With `codemode.mode` set to `on` (default), direct tools stay declared. With `only`, direct tools move into the `codemode` section with their script signatures; model-only tools stay declared. Tool declarations in the `codemode` section, `api("tool_name")`, `describeTool()`, and `ALL_TOOLS` carry the tools' prompt guidelines, since the system prompt rules only cover declared tools.
 
 ## Store values
 
-`store(key, value)` keeps a JSON value under a string key for later `codemode` calls; storing `undefined` deletes the key. `load(key)` returns the value, or `undefined`. Writes are kept only when the script succeeds: each successful script that stores values appends a `codemode-store` custom entry to the session, so resumed sessions keep the values and each branch sees only the values written on its path.
+`store(key, value)` keeps a JSON value under a string key for later `codemode` calls; storing `undefined` deletes the key. `load(key)` reads the branch snapshot taken at launch plus this script's own changes. Only a committed successful result makes the changed keys visible to later scripts, as a `codemode-store` entry on the result's branch. For concurrent writes to one key, the last commit wins. Receipts, wait replies, failures and cancellations never publish writes.
 
 The store is for small state such as IDs, cursors, or summaries. One value may have at most 262144 characters of JSON and all values together at most 1048576. Do not store image data; show images with `image()`, which also saves them to a temp file.
 
@@ -233,7 +269,6 @@ Options go to the provider unchanged. Which values work depends on the model; th
 Show generated images with `image(block)`. Do not print `data` with `text()`, `console`, or `return`: it is large and the model cannot read it as text. `image()` also saves each image to a temp file and puts its path in the result, so a later turn can copy or move the file.
 
 ```js
-// @options: {"timeout_ms": 300000}
 const painter = await models.getModelOfType("image", "openrouter", "google/gemini-2.5-flash-image");
 const result = await models.generateImages(painter, {
   input: [{ type: "text", text: "A red fox in the snow, watercolor" }],
@@ -248,7 +283,7 @@ for (const block of result.output) {
 ## Limits
 
 - A script's VM has 256 MB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
-- On Bun, stopping a script or reaching its deadline ends the call promptly, but a built-in that does not poll QuickJS's interrupt handler can keep computing in its worker until it returns.
-- At most two codemode workers may be alive across all sessions in one pi process; `PI_CODEMODE_MAX_WORKERS` changes the limit. A cancelled worker occupies its slot until it exits. At capacity, new scripts wait for a free worker in arrival order. A script that gets no worker within 60 seconds, or before its `timeout_ms`, fails without running.
+- At most 16 Codemode workers may be alive across all sessions in one Pi process. `PI_CODEMODE_MAX_WORKERS` can lower this limit. At capacity the call fails immediately, without creating a task or queuing a retry. Going into the background does not release a slot.
+- Workers keep their slots until they actually exit. On Bun a non-interruptible built-in can delay cancellation. `task__cancel` waits up to 60 seconds to confirm cleanup.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.

@@ -12,6 +12,8 @@
 
 # Pi
 
+> **EPI-test source checkout:** A clean session enables only `task__wait` and `task__cancel`. Run `./pi-test.sh --tools 'task__*,read,edit,write,bash,codemode'` from the repository root to add file tools, non-interactive Bash and Codemode. See the [Task walkthrough](design/validate-tasks.md) for examples. The published installers below install upstream Pi.
+
 Pi is a minimal, extensible agent harness that you can make your own.
 
 Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](docs/extensions.md), [skills](docs/skills.md), [prompt templates](docs/prompt-templates.md), and [themes](docs/themes.md). Bundle them as [Pi packages](docs/packages.md) and share via npm or git.

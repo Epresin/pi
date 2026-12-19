@@ -9,12 +9,7 @@ import type { AgentMessage, StreamFn, ThinkingLevel } from "@earendil-works/pi-a
 import type { RetryCallbacks, RetryPolicy } from "@earendil-works/pi-ai";
 import { contentText, normalizeContext } from "@earendil-works/pi-ai";
 import type { Model, SimpleStreamOptions, Usage } from "@earendil-works/pi-ai/compat";
-import {
-	convertToLlm,
-	createBranchSummaryMessage,
-	createCompactionSummaryMessage,
-	createCustomMessage,
-} from "../messages.ts";
+import { createBranchSummaryMessage, createCompactionSummaryMessage, createCustomMessage } from "../messages.ts";
 import {
 	type ContextEditEntry,
 	projectContextEntry,
@@ -26,6 +21,7 @@ import {
 	computeFileLists,
 	createFileOps,
 	extractFileOpsFromMessage,
+	type FileOperationLookup,
 	type FileOperations,
 	formatFileOperations,
 	SUMMARIZATION_SYSTEM_PROMPT,
@@ -70,6 +66,8 @@ export interface CollectEntriesResult {
 }
 
 export interface GenerateBranchSummaryOptions {
+	/** Resolve explicit file tracking declarations for recorded calls. */
+	fileOperationFor?: FileOperationLookup;
 	/** Model to use for summarization */
 	model: Model<any>;
 	/** API key for the model */
@@ -164,8 +162,6 @@ export function collectEntriesForBranchSummary(
 function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): AgentMessage | undefined {
 	switch (entry.type) {
 		case "message":
-			// Skip tool results - context is in assistant's tool call
-			if (entry.message.role === "toolResult") return undefined;
 			return edit ? projectContextEntry(entry, edit)[0] : entry.message;
 
 		case "custom_message":
@@ -201,7 +197,11 @@ function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): Agen
  * @param entries - Entries in chronological order
  * @param tokenBudget - Maximum tokens to include (0 = no limit)
  */
-export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: number = 0): BranchPreparation {
+export function prepareBranchEntries(
+	entries: SessionEntry[],
+	tokenBudget: number = 0,
+	fileOperationFor?: FileOperationLookup,
+): BranchPreparation {
 	const messages: AgentMessage[] = [];
 	const fileOps = createFileOps();
 	let totalTokens = 0;
@@ -236,8 +236,9 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		const message = getMessageFromEntry(entry, edits.get(entry.id));
 		if (!message) continue;
 
-		// Extract file ops from assistant messages (tool calls)
-		extractFileOpsFromMessage(message, fileOps);
+		// Nested calls are recorded on results, even though the summary omits result bodies.
+		extractFileOpsFromMessage(message, fileOps, fileOperationFor);
+		if (message.role === "toolResult") continue;
 
 		const tokens = estimateTokens(message);
 
@@ -328,16 +329,13 @@ export async function generateBranchSummary(
 	const contextWindow = model.contextWindow || 128000;
 	const tokenBudget = contextWindow - reserveTokens;
 
-	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
+	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget, options.fileOperationFor);
 
 	if (messages.length === 0) {
 		return { summary: "No content to summarize" };
 	}
 
-	// Transform to LLM-compatible messages, then serialize to text
-	// Serialization prevents the model from treating it as a conversation to continue
-	const llmMessages = convertToLlm(messages);
-	const conversationText = serializeConversation(llmMessages);
+	const conversationText = serializeConversation(messages);
 
 	// Build prompt
 	let instructions: string;

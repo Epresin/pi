@@ -7,7 +7,10 @@
 import { getModel } from "@earendil-works/pi-ai/compat";
 import {
 	createAgentSession,
+	createBashToolDefinition,
 	createExtensionRuntime,
+	createReadToolDefinition,
+	defineTool,
 	ModelRuntime,
 	type ResourceLoader,
 	SessionManager,
@@ -55,6 +58,7 @@ const { session } = await createAgentSession({
 	thinkingLevel: "off",
 	modelRuntime,
 	resourceLoader,
+	customTools: [defineTool(createReadToolDefinition(cwd)), defineTool(createBashToolDefinition(cwd))],
 	tools: ["read", "bash"],
 	sessionManager: SessionManager.inMemory(cwd),
 	settingsManager,

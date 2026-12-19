@@ -4,9 +4,9 @@
  * catalog of tools and namespaces. `api(...)` is the one scripts are told about; `searchTools()`, `describeTool()`
  * and `describeNamespace()` keep answering for scripts written against them.
  *
- * `api()` answers in compact TypeScript: one line per type, parameter notes as `/* ... *\/` comments, the first
- * sentence of a description in lists and the whole description when a tool is asked for by name. A namespace too
- * large to show whole is shown as an index of its tool names.
+ * `api()` lists the callable tools by namespace. Queries return compact TypeScript: one line per type, parameter
+ * notes as `/* ... *\/` comments, the first sentence of a description in lists and the whole description when a
+ * tool is asked for by name. A namespace too large to show whole is shown as an index of its tool names.
  */
 
 import { describeToolOutput, renderToolSample, resolveSchemaRef } from "./declarations.ts";
@@ -46,7 +46,7 @@ const DEFAULT_SEARCH_LIMIT = 8;
 export function discover(catalog: DiscoveryCatalog, global: DiscoveryGlobal, args: readonly unknown[]): unknown {
 	switch (global) {
 		case "api":
-			return answerApi(catalog, args.flat());
+			return args.length === 0 ? apiOverview(catalog) : answerApi(catalog, args.flat());
 		case "searchTools":
 			return searchTools(catalog, args);
 		case "describeTool":
@@ -61,9 +61,9 @@ export function discover(catalog: DiscoveryCatalog, global: DiscoveryGlobal, arg
  * append their extras (the `models` API, a docs path) and list the tools in the `codemode` prompt section
  * ({@link codemodeSection}).
  */
-export const CODEMODE_DESCRIPTION = `Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are \`await tools.<name>(args)\`: the tools you are offered, and the tools and namespaces in the \`codemode\` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Only what you \`return\` or \`text()\` comes back, so filter, join and count inside the script.
-Before first use, \`return await api(...)\` shows APIs: a namespace (signatures, or its tool names when it is large), tools by name (with their whole documentation), or \`{ query: "what you want to do", namespace? }\` to search. Ask for everything you need in one call; "…" marks text cut short.
-Also: \`console.log()\`, \`image(dataUrlOrImageBlock)\`, \`exit()\`, \`store(key, value)\`/\`load(key)\` across calls, an optional first line \`// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}\`.`;
+export const CODEMODE_DESCRIPTION = `Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Call available tools with \`await tools.<name>(args)\`. The \`codemode\` section may list additional tools and namespaces. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type resolves with a value reporting it (check its fields). Use \`return\` or \`text()\` to show results; filter, join and count inside the script.
+\`return await api(...)\` takes namespace names (signatures or a tool index), tool names (full documentation), or \`{ query: "what you want to do", namespace? }\` to search. Ask for everything you need in one call; "…" marks text cut short.
+Also: \`console.log()\`, \`image(dataUrlOrImageBlock)\`, \`exit()\`, \`store(key, value)\`/\`load(key)\` across calls.`;
 
 /** Characters per token when estimating the cost of a declaration in the `codemode` section. */
 const CHARS_PER_TOKEN = 4;
@@ -117,11 +117,15 @@ export function codemodeSection(
 	const names = namespaces.reduce((chars, namespace) => chars + namespace.name.length + 3, 0);
 	const perLine = Math.floor((NAMESPACE_LINES_CHARS - names) / Math.max(namespaces.length, 1)) - 2;
 	for (const namespace of namespaces) {
-		const whole = namespace.description?.trim().replace(/\s+/g, " ") ?? "";
-		const summary = whole.length <= perLine ? whole : perLine > 1 ? `${whole.slice(0, perLine - 1).trimEnd()}…` : "";
+		const summary = namespaceSummary(namespace, perLine);
 		lines.push(`- ${namespace.name}${summary ? `: ${summary}` : ""}`, ...declarations(groups.get(namespace.name)!));
 	}
 	return lines.join("\n");
+}
+
+function namespaceSummary(namespace: DiscoveryNamespace, limit: number): string {
+	const whole = namespace.description?.trim().replace(/\s+/g, " ") ?? "";
+	return whole.length <= limit ? whole : limit > 1 ? `${whole.slice(0, limit - 1).trimEnd()}…` : "";
 }
 
 /**
@@ -254,6 +258,53 @@ export function searchCatalog(
 
 function toolsOf(catalog: DiscoveryCatalog, namespace: DiscoveryNamespace): DiscoveryTool[] {
 	return catalog.tools.filter((tool) => tool.namespace === namespace.name);
+}
+
+/** `api()` lists names without rendering schemas or including namespace instructions. */
+function apiOverview(catalog: DiscoveryCatalog): string {
+	const groups = new Map(catalog.namespaces.map((ns) => [ns.name, { ns, names: [] as string[] }]));
+	const ungrouped: string[] = [];
+	const ids = new Set<string>();
+	for (const { name, namespace } of catalog.tools) {
+		const id = toCodemodeIdentifier(name);
+		// Like ALL_TOOLS, list the first binding of a script identifier only.
+		if (ids.has(id)) continue;
+		ids.add(id);
+		const group = namespace === undefined ? undefined : groups.get(namespace);
+		(group?.names ?? ungrouped).push(id);
+	}
+
+	const blocks: string[] = [];
+	if (ungrouped.length) blocks.push(ungrouped.map((id) => `tools.${id}`).join("\n"));
+	for (const { ns, names } of [...groups.values()].sort((a, b) => a.ns.name.localeCompare(b.ns.name))) {
+		const summary = namespaceSummary(ns, 120);
+		const header = `// ${ns.name}${summary ? ` — ${summary}` : ""}`;
+		blocks.push(
+			names.length ? `${header}\n  ${overviewNames(ns.name, names, ids)}` : `${header} (no callable tools)`,
+		);
+	}
+	return blocks.join("\n\n") || "// No callable tools.";
+}
+
+/** Match the sandbox's dotted aliases. A namespace alone doesn't turn `list` into `tools.billing.list`. */
+function overviewNames(namespace: string, names: readonly string[], ids: ReadonlySet<string>): string {
+	const prefix = toCodemodeIdentifier(namespace);
+	const members = names.map((name) => codemodeMember(prefix, name, ids));
+	if (members.every((member) => member !== undefined)) {
+		// In large catalogs repeated prefixes alone can exceed the script output budget.
+		if (members.length > 8) return `tools.${prefix}.<name>: ${members.join(", ")}`;
+		return members.map((member) => `tools.${prefix}.${member}`).join("\n  ");
+	}
+	return names.map((name) => `tools.${name}`).join("\n  ");
+}
+
+/** The member in `tools.prefix.member` for a script identifier, if the sandbox can resolve that alias. */
+export function codemodeMember(prefix: string, id: string, ids: ReadonlySet<string>): string | undefined {
+	// The prelude resolves existing properties and promise/JSON probes before trying a namespace.
+	if (ids.has(prefix) || Object.hasOwn(Object.prototype, prefix) || prefix === "then" || prefix === "toJSON") return;
+	if (!id.startsWith(`${prefix}__`)) return;
+	const member = id.slice(prefix.length + 2);
+	return IDENTIFIER.test(member) ? member : undefined;
 }
 
 /**

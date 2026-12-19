@@ -5,7 +5,7 @@
  * them to the resource loader's extension factories.
  *
  * `codemode` and `tool_search` are registered inactive. Enable them through the `defaultTools` setting
- * (`tools` would also restrict the session to the named tools, which hides MCP tools), or let the
+ * (`tools` would also restrict the tools declared to the model), or let the
  * MCP extension activate them: `codemode` for servers with `codemode` exposure, `tool_search` for
  * servers with `deferred` exposure.
  */
@@ -54,7 +54,7 @@ try {
 			process.stdout.write(event.assistantMessageEvent.delta);
 		}
 	});
-	await session.prompt("Use codemode to count the TypeScript files in src/ and list the three largest.");
+	await session.prompt("Use codemode to list the names of tools available to scripts via ALL_TOOLS.");
 	console.log();
 } finally {
 	session.dispose();

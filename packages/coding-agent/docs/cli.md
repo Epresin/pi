@@ -115,7 +115,7 @@ Constraints:
 ## Tools
 
 ```sh
-pi --tools read,grep,find,ls --print "Review this project"
+pi --tools 'task__*,bash,codemode'
 ```
 
 See [Settings](settings.md#tools) for configuring the default tool selection.
@@ -129,30 +129,33 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-Default enabled tools are `read`, `bash`, `edit`, and `write`, unless `defaultTools` changes them. `--tools` with plain names replaces the whole selection, so name every tool you want. Like `defaultTools`, it also accepts a list of only `+name` and `-name` entries, which adds tools to or removes them from the default selection: `pi --tools +codemode,-write` keeps the other default tools, enables `codemode`, and disables `write`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+On EPI-test the default tools are `task__wait` and `task__cancel`. Select them together with `--tools 'task__*'` or individually by name. To add the CLI's file tools to the defaults, use `--tools +read,+edit,+write`. Use `--tools read` to select just the file reader without enabling edits or writes.
+
+`--tools` with plain names replaces the selection, so name every tool you want. A list of only `+name` and `-name` entries modifies the default selection: `pi --tools +codemode,-task__cancel` enables `codemode` and disables cancellation while keeping `task__wait`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
 <a id="mcp-tools"></a>
 
-`--tools` selects the tools declared to the model. It does not remove MCP tools, whose reach is set by their [exposure](mcp.md#control-tool-exposure): `pi --tools read,codemode` keeps every MCP tool callable from codemode scripts. An MCP tool that no entry names or matches is never declared directly, whatever its exposure; only `tool_search`, if listed, can load it. Once an entry starts with `mcp__`, `--tools` filters MCP tools too, so this keeps only the tools of the `radius` server:
+`--tools` selects the tools declared to the model. It does not remove MCP tools, whose reach is set by their [exposure](mcp.md#control-tool-exposure): `pi --tools 'task__*,codemode'` keeps MCP tools available according to their exposure. An MCP tool that no entry names or matches is never declared directly, whatever its exposure; only `tool_search`, if listed, can load it. Once an entry starts with `mcp__`, `--tools` filters MCP tools too, so this keeps only the tools of the `radius` server alongside the task controls and `codemode`:
 
 ```sh
-pi --tools read,bash,codemode,'mcp__radius__*'
+pi --tools 'task__*,codemode,mcp__radius__*'
 ```
 
 The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`) count as MCP tools. To remove MCP tools, use `--exclude-tools 'mcp__*'` or [`--no-mcp`](#resource-options).
 
-| Built-in | Purpose |
-|---|---|
-| `read` | Read text files and supported images |
-| `bash` | Run shell commands |
-| `powershell` | Run PowerShell commands on Windows |
-| `edit` | Apply exact text replacements to an existing file |
-| `write` | Create or overwrite a file |
-| `grep` | Search file contents |
-| `find` | Find paths using glob patterns |
-| `ls` | List directory contents |
+Only the model can call the task controls. Call `task__wait({})` alone to wait for any visible notification, not for a specific ID. Its optional `wait_ms` defaults to 30,000 and is clamped to 5,000–300,000. A notification wakes the wait and arrives separately. Steering interrupts the wait. On timeout the reply lists task IDs, status, elapsed time and new output for running root tasks. A timeout never stops the work.
 
-Built-in extensions add two more tools. They are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
+`task__cancel({task_id})` cancels a task and its children and waits up to 60 seconds for cleanup. Confirmed cancellation discards undelivered output and replaces the automatic cancellation notice. On timeout the call reports an error and the original task still reports its eventual outcome. See the [Task walkthrough](../design/validate-tasks.md).
+
+Enable the CLI's `builtin:bash` extension tool with `pi --tools +bash`. `bash({command})` starts a non-interactive command. If the command is still running after 30 seconds, the call returns a task ID and available output. The session delivers the remaining output and exit status automatically, once.
+
+The initial foreground window is fixed. The call returns immediately if the command finishes sooner; another task finishing does not interrupt it. A command can run until it exits, is cancelled or the session closes.
+
+The CLI registers `read` (text and images), `edit` (targeted replacements) and `write` (create or overwrite) as separate, initially inactive extensions. They return results directly without creating tasks. Use `pi --tools 'task__*,read,edit,write,bash,codemode'` to use them both directly and in scripts.
+
+The CLI's `bash` uses session tasks. The original `createBashTool()` and the `powershell`, `grep`, `find`, and `ls` implementations remain available as [SDK factories](sdk.md#configuring-a-session). The editor's `!` and `!!` commands and RPC `bash` command are separate from model tools.
+
+Two other built-in extensions provide tools that are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
 
 | Built-in extension | Purpose |
 |---|---|
@@ -169,11 +172,13 @@ To turn on `codemode` for every session, add it to the default tools in `~/.pi/a
 }
 ```
 
-This keeps `read`, `bash`, `edit`, and `write` and adds `codemode`. For one invocation, add it with `--tools`:
+This keeps the configured selection and adds `codemode`. For one invocation, add it with `--tools`:
 
 ```sh
 pi --tools +codemode
 ```
+
+To include Bash, use `pi --tools 'task__*,bash,codemode'`. A script still running after 30 seconds returns a receipt with its progress and active calls. Commands inside it wait for completion and do not issue separate receipts. Further progress is available when `task__wait` times out. The session delivers the remaining output and result automatically.
 
 Codemode is useful without MCP: scripts can run several tool calls in parallel, filter large output before it reaches the model, call decision models such as TypeSafe's Jev through `models.classify()` (see [Use decision models](models.md#use-decision-models)), and generate images through `models.generateImages()` (see [Use image models](models.md#use-image-models)).
 
@@ -342,7 +347,7 @@ Credential-printing commands write secrets to stdout.
 
 ## MCP commands
 
-These commands work outside a session, so agents can run them through `bash`. See [MCP Servers](mcp.md).
+These commands work outside a session, so agents with `bash` enabled can run them. See [MCP Servers](mcp.md).
 
 | Command | Description |
 |---|---|
