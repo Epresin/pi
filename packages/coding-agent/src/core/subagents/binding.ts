@@ -1,24 +1,6 @@
-// Only the built-in subagent definitions opt into a session-owned manager and separate direct execution.
-import type { AgentSession, AgentSessionConfig } from "../agent-session.ts";
-import type { BackgroundTasks } from "../background-tasks.ts";
+// Only the exact built-in definition may receive a parent session, never a replacement with the same name.
+import type { AgentSession } from "../agent-session.ts";
 import type { ToolDefinition } from "../extensions/types.ts";
-import type { SessionEntry } from "../session-manager.ts";
-import type { SubagentManager } from "./manager.ts";
 
-export type SubagentHost = Pick<
-	AgentSessionConfig,
-	"agentDir" | "cwd" | "customTools" | "allowedToolNames" | "excludedToolNames"
-> & {
-	session: AgentSession;
-	background: BackgroundTasks;
-	emitEntry: (entry: SessionEntry) => void;
-};
-
-// The loader can replace a built-in by name. Never give the replacement access to the parent session.
-export const subagentBindings = new WeakMap<
-	ToolDefinition,
-	{
-		connect: (host: SubagentHost) => SubagentManager;
-		model: ToolDefinition;
-	}
->();
+export const SUBAGENT_TOOL_NAME = "subagent";
+export const subagentBindings = new WeakMap<ToolDefinition, (parent: AgentSession) => void>();

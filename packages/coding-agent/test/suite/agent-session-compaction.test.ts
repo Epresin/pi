@@ -13,6 +13,7 @@ import {
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateTokens } from "../../src/core/compaction/index.ts";
+import { createCodingTools } from "../../src/core/tools/index.ts";
 import { createHarness, getUserTexts, type Harness } from "./harness.ts";
 
 type SessionWithCompactionInternals = {
@@ -186,8 +187,45 @@ describe("AgentSession compaction characterization", () => {
 		expect(harness.session.messages[1]?.role).toBe("compactionSummary");
 	});
 
+	it.each(["manual", "threshold", "overflow"] as const)(
+		"reports the newly saved %s compaction entry when the summary repeats",
+		async (reason) => {
+			const reportedIds: string[] = [];
+			const harness = await createHarness({
+				extensionFactories: [
+					(pi) => {
+						pi.on("session_before_compact", ({ preparation }) => ({
+							compaction: {
+								summary: "unchanged summary",
+								firstKeptEntryId: preparation.firstKeptEntryId,
+								tokensBefore: preparation.tokensBefore,
+							},
+						}));
+						pi.on("session_compact", ({ compactionEntry }) => {
+							reportedIds.push(compactionEntry.id);
+						});
+					},
+				],
+			});
+			harnesses.push(harness);
+			seedCompactableSession(harness);
+			await harness.session.compact();
+			seedCompactableSession(harness);
+			if (reason === "manual") {
+				await harness.session.compact();
+			} else {
+				const session = harness.session as unknown as SessionWithCompactionInternals;
+				await session._runAutoCompaction(reason, reason === "overflow");
+			}
+
+			const entries = harness.sessionManager.getEntries().filter((entry) => entry.type === "compaction");
+			expect(entries).toHaveLength(2);
+			expect(reportedIds).toEqual(entries.map((entry) => entry.id));
+		},
+	);
+
 	it("checkpoints the replayed system state and folds summarized and retained system patches into it", async () => {
-		const harness = await createHarness();
+		const harness = await createHarness({ tools: createCodingTools(process.cwd()) });
 		harnesses.push(harness);
 		harness.setResponses([fauxAssistantMessage("declared")]);
 		await harness.session.prompt("declare the prompt");
@@ -230,9 +268,46 @@ describe("AgentSession compaction characterization", () => {
 			early: "<early>1</early>",
 			extra: "<extra>late</extra>",
 		});
-		expect(checkpoint.toolsAdded?.map((tool) => tool.name)).toEqual(
-			harness.session.getActiveToolNames().filter((name) => name !== "read" && name !== "bash"),
-		);
+		expect(checkpoint.toolsAdded?.map((tool) => tool.name)).toEqual(["edit", "write"]);
+	});
+
+	it("tracks files by the registered operation and path argument, not by tool name", async () => {
+		const harness = await createHarness({
+			settings: { compaction: { keepRecentTokens: 1 } },
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "inspect",
+						label: "Inspect",
+						description: "Inspect a file",
+						parameters: Type.Object({ source: Type.String() }),
+						fileOperation: { kind: "read", pathArgument: "source" },
+						execute: async () => ({ content: [], details: {} }),
+					});
+					pi.registerTool({
+						name: "write",
+						label: "Write",
+						description: "Write to a channel",
+						parameters: Type.Object({ path: Type.String() }),
+						execute: async () => ({ content: [], details: {} }),
+					});
+				},
+			],
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(
+				[fauxToolCall("inspect", { source: "seen.txt" }), fauxToolCall("write", { path: "not-a-file" })],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("recent"),
+		]);
+		await harness.session.prompt("inspect and report");
+		await harness.session.prompt("keep");
+		useSummaryStreamFn(harness, "summary");
+		const result = await harness.session.compact();
+		expect(result.details).toEqual({ readFiles: ["seen.txt"], modifiedFiles: [] });
 	});
 
 	it("allows a queued prompt to start when manual compaction ends", async () => {

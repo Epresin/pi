@@ -9,7 +9,13 @@ import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
 import { CacheWarmer } from "./cache-warmer.ts";
 import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
-import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
+import type {
+	ExtensionRunner,
+	LoadExtensionsResult,
+	SessionStartEvent,
+	ToolDefinition,
+	ToolInfo,
+} from "./extensions/index.ts";
 import { createToolNameMatcher } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
 import { findInitialModel } from "./model-resolver.ts";
@@ -24,6 +30,7 @@ import {
 	isToolModifier,
 	SettingsManager,
 } from "./settings-manager.ts";
+import { SUBAGENT_TOOL_NAME } from "./subagents/binding.ts";
 import { time } from "./timings.ts";
 import {
 	createBashTool,
@@ -65,7 +72,7 @@ export interface CreateAgentSessionOptions {
 	 * Optional default tool suppression mode when no explicit allowlist is provided.
 	 *
 	 * - "all": start with no tools enabled
-	 * - "builtin": disable the default built-in tools (read, bash, edit, write)
+	 * - "builtin": disable the default session controls (`wait`, `cancel`)
 	 *   but keep extension/custom tools enabled
 	 */
 	noTools?: "all" | "builtin";
@@ -73,8 +80,8 @@ export interface CreateAgentSessionOptions {
 	 * Optional allowlist of tool names or patterns, where `*` matches any characters.
 	 *
 	 * When omitted, pi uses the resolved `defaultTools` setting for the initial
-	 * selection when configured. Otherwise it enables the default built-in tools
-	 * (read, bash, edit, write). Extension/custom tools remain enabled unless
+	 * selection when configured. Otherwise it enables the task controls. Tool names select
+	 * registered definitions; they never install tools. Extension/custom tools remain enabled unless
 	 * `noTools` changes that default. When provided, only matching tools are
 	 * enabled. MCP tools stay registered for codemode and tool search unless an
 	 * entry starts with `mcp__`; then only matching MCP tools are kept. An empty
@@ -182,24 +189,39 @@ function getDefaultAgentDir(): string {
  * await loader.reload();
  * const { session } = await createAgentSession({
  *   model: myModel,
- *   tools: ["read", "bash"],
+ *   tools: ["wait", "cancel"],
  *   resourceLoader: loader,
  *   sessionManager: SessionManager.inMemory(),
  * });
  * ```
  */
 export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
-	return createSession(options, "main");
+	return createSession(options);
 }
 
-/** A child owns its tools and context, not the shared provider catalog or an idle warming schedule. */
-export function createSubagentSession(options: CreateAgentSessionOptions): Promise<CreateAgentSessionResult> {
-	return createSession(options, "child");
+/** A delegated session borrows the parent's current loadout and model runtime, not its cache warmer. */
+export function createSubagentSession(
+	parent: AgentSession,
+	options: Required<
+		Pick<
+			CreateAgentSessionOptions,
+			"cwd" | "model" | "thinkingLevel" | "resourceLoader" | "sessionManager" | "settingsManager"
+		>
+	>,
+): Promise<CreateAgentSessionResult> {
+	const tools = parent.getActiveToolNames();
+	const allowed = new Set([...tools, ...parent.getCallableToolNames()]);
+	const inherited = new Map<string, ToolInfo>();
+	for (const tool of parent.getAllTools()) {
+		if (tool.name === SUBAGENT_TOOL_NAME || tool.name.startsWith("subagent__")) continue;
+		if (allowed.has(tool.name)) inherited.set(tool.name, tool);
+	}
+	return createSession({ ...options, modelRuntime: parent.modelRuntime, tools }, inherited);
 }
 
 async function createSession(
 	options: CreateAgentSessionOptions,
-	owner: "main" | "child",
+	subagentTools?: ReadonlyMap<string, ToolInfo>,
 ): Promise<CreateAgentSessionResult> {
 	const cwd = resolvePath(options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());
 	const agentDir = options.agentDir ? resolvePath(options.agentDir) : getDefaultAgentDir();
@@ -343,15 +365,14 @@ async function createSession(
 	};
 
 	const extensionRunnerRef: { current?: ExtensionRunner } = {};
-	const cacheWarmer =
-		owner === "child"
-			? undefined
-			: new CacheWarmer(
-					modelRuntime,
-					sessionManager,
-					() => settingsManager.getCacheWarmingMode(),
-					async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
-				);
+	const cacheWarmer = subagentTools
+		? undefined
+		: new CacheWarmer(
+				modelRuntime,
+				sessionManager,
+				() => settingsManager.getCacheWarmingMode(),
+				async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
+			);
 	const buildRequestOptions = (options: ModelsSimpleStreamOptions = {}): ModelsSimpleStreamOptions => {
 		const providerRetrySettings = settingsManager.getProviderRetrySettings();
 		const httpIdleTimeoutMs = settingsManager.getHttpIdleTimeoutMs();
@@ -468,9 +489,8 @@ async function createSession(
 	}
 
 	const session = new AgentSession({
-		isSubagent: owner === "child",
 		agent,
-		agentDir,
+		subagentTools,
 		sessionManager,
 		settingsManager,
 		cwd,

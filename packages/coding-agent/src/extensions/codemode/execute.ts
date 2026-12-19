@@ -26,9 +26,12 @@ import {
 } from "@earendil-works/pi-codemode";
 import { DISCOVERY_GLOBALS, type DiscoveryCatalog, discover } from "@earendil-works/pi-codemode/discovery";
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
-import { reportBackgroundText } from "../../core/background-progress.ts";
-import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
+import type { ToolInfo, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
+import { MAX_PROGRESS_IMAGES } from "../../core/tasks/progress.ts";
+import { TASK_INITIAL_WAIT_MS, type TaskProgress, type TaskWork } from "../../core/tasks/runtime.ts";
+import { formatToolDuration } from "../../core/tools/render-utils.ts";
+import type { BuiltinToolContext } from "../../core/tools/tool-definition-wrapper.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -41,6 +44,7 @@ import {
 	type CodemodeToolDetails,
 	type CodemodeToolInput,
 	type CodemodeToolOptions,
+	DEFAULT_MAX_OUTPUT_TOKENS,
 	getCodemodeCallableTools,
 	toCodemodeDeclaration,
 } from "./tool.ts";
@@ -55,6 +59,20 @@ const MAX_CONCURRENT_MODEL_CALLS = 4;
  * `InternalError: out of memory` inside the script.
  */
 const CODEMODE_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
+// Reserve synchronously before creating a task. All sessions in this process share the limit.
+const MAX_CODEMODE_WORKERS = 16;
+let activeCodemodeWorkers = 0;
+
+/** SDK hosts can lower the limit without allowing a seventeenth worker. */
+function maxCodemodeWorkers(): number {
+	const value = Number(process.env.PI_CODEMODE_MAX_WORKERS);
+	return Number.isInteger(value) && value > 0 ? Math.min(value, MAX_CODEMODE_WORKERS) : MAX_CODEMODE_WORKERS;
+}
+
+function releaseCodemodeWorker(): void {
+	activeCodemodeWorkers--;
+}
+
 const MODEL_TYPES: ReadonlySet<string> = new Set<ModelType>(["chat", "image", "classifier"]);
 
 function truncateText(text: string, maxChars: number): string {
@@ -281,8 +299,6 @@ export function readCodemodeStore(branch: readonly SessionEntry[]): Record<strin
 	return Object.fromEntries(store);
 }
 
-/** Default token budget for script output. */
-const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 /** Characters per token when estimating. */
 const CHARS_PER_TOKEN = 4;
 
@@ -368,12 +384,12 @@ function formatError(result: Extract<CodemodeResult, { ok: false }>, calls: read
 	return `${head}\n\n${formatCallSummary(calls)}`;
 }
 
-/** Write the full text output to a temp file, like bash does for truncated output. */
-async function spillOutput(text: string): Promise<{ path: string } | { error: string }> {
+/** Write the full text output to a temp file. */
+async function spillOutput(text: string): Promise<{ kind: "saved"; path: string } | { kind: "error"; error: string }> {
 	try {
-		return { path: await writeOutputFile("pi-codemode", ".txt", text) };
+		return { kind: "saved", path: await writeOutputFile("pi-codemode", ".txt", text) };
 	} catch (error) {
-		return { error: error instanceof Error ? error.message : String(error) };
+		return { kind: "error", error: error instanceof Error ? error.message : String(error) };
 	}
 }
 
@@ -386,12 +402,13 @@ const IMAGE_EXTENSIONS: Record<string, string> = {
 };
 
 /**
- * Save each image to a temp file and put a text item with its path before it. The model sees the
- * image but has no other way to reach its bytes: scripts cannot write files, and `write` only takes
- * text. Images shown more than once are saved once.
+ * Save each image to a temp file and put a text item with its path before it. Scripts do not have
+ * direct filesystem access. Images shown more than once are saved once.
  */
-async function saveImages(items: (TextContent | ImageContent)[]): Promise<(TextContent | ImageContent)[]> {
-	const labels = new Map<string, Promise<string>>();
+async function saveImages(
+	items: (TextContent | ImageContent)[],
+	labels: Map<string, Promise<string>>,
+): Promise<(TextContent | ImageContent)[]> {
 	const label = async ({ data, mimeType }: ImageContent): Promise<string> => {
 		const bytes = Buffer.from(data, "base64");
 		const kind = `${mimeType}, ${formatSize(bytes.length)}`;
@@ -441,12 +458,12 @@ async function truncateOutput(
 	let text = `Warning: truncated output (original token count: ${Math.ceil(combined.length / CHARS_PER_TOKEN)})\nTotal output lines: ${combined.split("\n").length}\n\n${head}…${Math.ceil(removed / CHARS_PER_TOKEN)} tokens truncated…${tail}`;
 	const spilled = await spillOutput(combined);
 	text +=
-		"path" in spilled
-			? `\n\n[Full output: ${spilled.path} (read with offset/limit)]`
+		spilled.kind === "saved"
+			? `\n\n[Full output: ${spilled.path}]`
 			: `\n\n[Could not save the full output: ${spilled.error}]`;
 	return {
 		items: [{ type: "text", text }, ...items.filter((item) => item.type === "image")],
-		...("path" in spilled ? { fullOutputPath: spilled.path } : {}),
+		...(spilled.kind === "saved" ? { fullOutputPath: spilled.path } : {}),
 	};
 }
 
@@ -464,159 +481,278 @@ function toScriptValue(tool: AgentTool<any>, outcome: AgentToolCallOutcome): unk
 	return text;
 }
 
-/**
- * Run one script. Without a session context (a plain Agent or a direct call) scripts cannot call
- * tools, `store()` starts empty, and writes are dropped.
- */
-export async function executeCodemode(
-	toolCallId: string,
-	input: CodemodeToolInput,
-	signal: AbortSignal | undefined,
-	onUpdate: ((result: AgentToolResult<CodemodeToolDetails>) => void) | undefined,
-	ctx: ExtensionToolContext | undefined,
-	options: CodemodeToolOptions = {},
-): Promise<AgentToolResult<CodemodeToolDetails>> {
-	const startedAt = performance.now();
-	const { code, options: sourceOptions } = parseCodemodeSource(input.code);
-	const maxOutputTokens = sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
-	const calls: CodemodeNestedCall[] = [];
-	// Usage of the script's `models.*` calls. Nested tool calls report theirs through the session.
-	let modelUsage: Usage | undefined;
-	// Images returned by `models.generateImages()`, to notice a script that never shows them.
-	let generatedImages = 0;
-	const addGeneratedImages = (count: number) => {
-		generatedImages += count;
-	};
-	const addModelUsage = (usage: Usage) => {
-		modelUsage = modelUsage ? combineUsage(modelUsage, usage) : usage;
-	};
+interface ActiveCall {
+	name: string;
+	startedAt: number;
+	taskId?: string;
+}
 
-	const snapshot = (): CodemodeToolDetails => ({ calls: calls.map((call) => ({ ...call })) });
-	const publish = () => onUpdate?.({ content: [], details: snapshot() });
-	// Show the script as running before its first nested call, so the row's timer starts.
-	publish();
+/** A script owns its output cursor. The raw results of its calls never enter this stream. */
+class ScriptProgress {
+	readonly calls: CodemodeNestedCall[] = [];
+	readonly output: CodemodeOutputItem[] = [];
+	private seen = 0;
+	private readonly running = new Map<ActiveCall, Promise<unknown>>();
+	private readonly labels = new Map<string, Promise<string>>();
+	private readonly maxTokens: number;
+	private readonly startedAt = performance.now();
+	private elapsed = 0;
+	private usage?: Usage;
+	private generatedImages = 0;
 
-	const callable = ctx ? getCodemodeCallableTools(ctx.tools) : [];
-	// ALL_TOOLS entries carry the declaration.
-	const guidelines = options.getToolGuidelines?.();
-	const samples = new Map(
-		callable.map((tool) => [tool.name, renderToolSample(toCodemodeDeclaration(tool, guidelines?.get(tool.name)))]),
-	);
-	const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
-		name: tool.name,
-		description: samples.get(tool.name),
-		execute: async (args, { signal: callSignal }) => {
-			const record: CodemodeNestedCall = {
-				id: `${toolCallId}/?`,
-				name: tool.name,
-				args: previewArgs(args),
-				status: "running",
-			};
-			calls.push(record);
-			publish();
-			const callStartedAt = performance.now();
-			// Only tools from ctx.tools are callable, so ctx is set here.
-			if (!ctx) throw new Error("Tool calls need a session");
-			const outcome = await ctx.executeTool(tool.name, args, { signal: callSignal });
-			record.id = outcome.toolCall.id;
-			record.durationMs = performance.now() - callStartedAt;
-			if (outcome.isError) {
-				record.status = callSignal.aborted ? "cancelled" : "error";
-				record.error = truncateText(textOf(outcome.result) || `Tool "${tool.name}" failed`, ERROR_PREVIEW_CHARS);
-			} else {
-				record.status = "ok";
-			}
-			publish();
-			return toScriptValue(tool, outcome);
-		},
-	}));
+	constructor(maxTokens: number) {
+		this.maxTokens = maxTokens;
+	}
 
-	let settled = false;
-	const sandbox = new CodemodeSandbox({
-		tools: sandboxTools,
-		globals: [
-			...createDiscoveryGlobals(callable, options),
-			...(options.models && ctx
-				? createModelGlobals(
-						ctx.modelRegistry,
-						toolCallId,
-						ctx.sessionManager.getSessionId(),
-						calls,
-						publish,
-						addModelUsage,
-						addGeneratedImages,
-					)
-				: []),
-		],
-		timeoutMs: sourceOptions.timeoutMs ?? Number.POSITIVE_INFINITY,
-		memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
-		get wasm() {
-			return loadQuickJSWasm(getQuickJSWasmPath());
-		},
-		workerUrl: getCodemodeWorkerSpecifier(),
-		// WASM loading can finish after a timeout or abort. Do not launch a worker for a finished script.
-		acquireWorker() {
-			if (settled || signal?.aborted) throw new Error("The script already settled");
-			return () => {};
-		},
-	});
-	let result: CodemodeResult;
-	try {
-		const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
-		// Progress follows emission order, not the final layout. Share one budget across all updates.
-		let remaining = maxOutputTokens * CHARS_PER_TOKEN;
-		result = await sandbox.execute(code, {
-			signal,
-			store,
-			onOutput(item) {
-				if (!onUpdate || remaining <= 0 || item.type !== "text" || !item.text) return;
-				const { text } = item;
-				const newline = text.length < remaining && !text.endsWith("\n");
-				reportBackgroundText(onUpdate, newline ? `${text}\n` : sliceHead(text, remaining));
-				remaining -= text.length + (newline ? 1 : 0);
+	addUsage(usage: Usage): void {
+		this.usage = this.usage ? combineUsage(this.usage, usage) : usage;
+	}
+
+	addImages(count: number): void {
+		this.generatedImages += count;
+	}
+
+	async track<T>(name: string, execute: (call: ActiveCall) => Promise<T>): Promise<T> {
+		const call: ActiveCall = { name, startedAt: performance.now() };
+		const pending = execute(call);
+		this.running.set(call, pending);
+		try {
+			return await pending;
+		} finally {
+			this.running.delete(call);
+		}
+	}
+
+	/** The sandbox has signalled unawaited calls. Wait for their cleanup, including model calls. */
+	async close(): Promise<void> {
+		if (this.running.size) await Promise.allSettled(this.running.values());
+		for (const call of this.calls) {
+			if (call.status === "running") call.status = "cancelled";
+		}
+		this.elapsed = performance.now() - this.startedAt;
+	}
+
+	private async format(items: (TextContent | ImageContent)[], maxTokens = this.maxTokens) {
+		const truncated = await truncateOutput(joinAdjacentText(items), maxTokens);
+		// Image paths must remain next to their images, even when truncation rearranges the text.
+		const content = joinAdjacentText(await saveImages(truncated.items, this.labels));
+		return { content, fullOutputPath: truncated.fullOutputPath };
+	}
+
+	async snapshot(): Promise<TaskProgress | undefined> {
+		// Fix the output range and active calls before file I/O. A fifth image starts the next batch.
+		const from = this.seen;
+		let to = from;
+		let images = 0;
+		while (to < this.output.length) {
+			if (this.output[to].type === "image" && ++images > MAX_PROGRESS_IMAGES) break;
+			to++;
+		}
+		if (to === from && !this.running.size) return;
+		const more = to < this.output.length;
+		const now = performance.now();
+		const running = Array.from(
+			this.running.keys(),
+			({ name, startedAt, taskId }) =>
+				`  ${name} (${taskId ? `${taskId}, ` : ""}${formatToolDuration(now - startedAt)})`,
+		);
+		const { content } = await this.format(
+			formatOutput(this.output.slice(from, to)),
+			Math.min(this.maxTokens, DEFAULT_MAX_OUTPUT_TOKENS),
+		);
+		if (more) content.push({ type: "text", text: "[More output pending.]" });
+		if (running.length) {
+			content.push({ type: "text", text: `Running calls:\n${running.join("\n")}` });
+		}
+		return {
+			content: joinAdjacentText(content),
+			accept: () => {
+				this.seen = to;
 			},
+		};
+	}
+
+	async finish(result: CodemodeResult): Promise<AgentToolResult<CodemodeToolDetails>> {
+		const unread = result.output.slice(this.seen);
+		if (result.ok && result.value !== undefined) unread.push({ type: "text", text: valueText(result.value) });
+		const items = formatOutput(unread);
+		if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, this.calls)}` });
+		if (this.generatedImages && !result.output.some((item) => item.type === "image")) {
+			items.push({
+				type: "text",
+				text: `Note: models.generateImages() returned ${this.generatedImages} image${this.generatedImages === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
+			});
+		}
+		const { content, fullOutputPath } = await this.format(items);
+		const wallTime = (this.elapsed / 1000).toFixed(1);
+		const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds${content.length || !this.seen ? "\nOutput:\n" : ""}`;
+		return {
+			content: [{ type: "text", text: header }, ...content],
+			details: { calls: this.calls, ...(fullOutputPath ? { fullOutputPath } : {}) },
+			...(this.usage ? { usage: this.usage } : {}),
+			...(result.ok ? {} : { isError: true }),
+		};
+	}
+}
+
+/** A delayed delivery retains the write set, not the worker, full output or branch snapshot. */
+function storeCommit(append: CodemodeToolOptions["appendEntry"], result: CodemodeResult) {
+	if (!append || !result.ok) return;
+	const writes = result.storeWrites;
+	if (writes.delete.length || Object.keys(writes.set).length) return () => append(CODEMODE_STORE_ENTRY_TYPE, writes);
+}
+
+/** Run one script, using the same sandbox for session tasks and foreground-only SDK calls. */
+export async function executeCodemode(
+	input: CodemodeToolInput,
+	ctx: BuiltinToolContext,
+	options: CodemodeToolOptions = {},
+): Promise<AgentToolResult<unknown>> {
+	const { code, options: sourceOptions } = parseCodemodeSource(input.code);
+	const limit = maxCodemodeWorkers();
+	if (activeCodemodeWorkers >= limit) {
+		return {
+			content: [{ type: "text", text: `Codemode concurrency limit reached (${activeCodemodeWorkers}/${limit}).` }],
+			details: { calls: [] },
+			isError: true,
+		};
+	}
+	const { tasks, sessionManager } = ctx;
+	const { toolCallId, signal, update, hasUpdateListener } = ctx.execution;
+	const progress = new ScriptProgress(sourceOptions.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS);
+	const callable = getCodemodeCallableTools(ctx.tools ?? []);
+	const metadata = options.getToolMetadata?.();
+	const store = sessionManager ? readCodemodeStore(sessionManager.getBranch()) : {};
+	let preview = hasUpdateListener;
+	const publish = () => {
+		if (preview) update({ content: [], details: { calls: progress.calls.map((call) => ({ ...call })) } });
+	};
+	const globals = createDiscoveryGlobals(callable, metadata);
+	if (options.models && ctx.modelRegistry) {
+		const models = createModelGlobals(
+			ctx.modelRegistry,
+			toolCallId,
+			sessionManager?.getSessionId(),
+			progress,
+			publish,
+		);
+		globals.push(...models);
+	}
+
+	// Until acquireWorker runs, every startup failure (including task admission) must release the slot here.
+	let reserved = true;
+	activeCodemodeWorkers++;
+	try {
+		if (!tasks) {
+			const result = await run(signal, ctx.executeTool);
+			const output = await progress.finish(result);
+			storeCommit(options.appendEntry, result)?.();
+			return output;
+		}
+		return await tasks.run<CodemodeResult>({ yieldMs: TASK_INITIAL_WAIT_MS }, async (work) => {
+			const started = Promise.withResolvers<void>();
+			const done = run(work.signal, work.executeTool, started.resolve);
+			// A failed launch can settle without ever creating a worker. Never issue a receipt for it.
+			void done.then(() => started.resolve(), started.reject);
+			await started.promise;
+			return {
+				done,
+				progress: () => progress.snapshot(),
+				finish: async (result) => ({
+					...(await progress.finish(result)),
+					onCommit: storeCommit(options.appendEntry, result),
+				}),
+			};
 		});
 	} finally {
-		settled = true;
-		await sandbox.close();
-	}
-	// Calls still marked running were cut off by the script ending, a timeout, or an abort.
-	for (const call of calls) {
-		if (call.status === "running") call.status = "cancelled";
-	}
-
-	const scriptOutput = [...result.output];
-	if (result.ok) {
-		const { set, delete: deleted } = result.storeWrites;
-		if (Object.keys(set).length > 0 || deleted.length > 0) {
-			options.appendEntry?.(CODEMODE_STORE_ENTRY_TYPE, { set, delete: deleted });
+		preview = false;
+		if (reserved) {
+			reserved = false;
+			releaseCodemodeWorker();
 		}
-		// pi extension: a returned value is appended like text().
-		if (result.value !== undefined) scriptOutput.push({ type: "text", text: valueText(result.value) });
-	}
-	const items = formatOutput(scriptOutput);
-	if (!result.ok) items.push({ type: "text", text: `Script error:\n${formatError(result, calls)}` });
-	if (generatedImages > 0 && !items.some((item) => item.type === "image")) {
-		items.push({
-			type: "text",
-			text: `Note: models.generateImages() returned ${generatedImages} image${generatedImages === 1 ? "" : "s"} that the script did not show. Show each image block of result.output with image(block).`,
-		});
 	}
 
-	const truncated = await truncateOutput(joinAdjacentText(items), maxOutputTokens);
-	// After truncation, which joins the text items and moves images after them, so each path stays
-	// next to its image and is never cut.
-	const output = joinAdjacentText(await saveImages(truncated.items));
-	const wallTime = ((performance.now() - startedAt) / 1000).toFixed(1);
-	const header = `${result.ok ? "Script completed" : "Script failed"}\nWall time ${wallTime} seconds\nOutput:\n`;
-	const details = snapshot();
-	if (truncated.fullOutputPath) details.fullOutputPath = truncated.fullOutputPath;
-	return {
-		content: [{ type: "text", text: header }, ...output],
-		details,
-		...(modelUsage ? { usage: modelUsage } : {}),
-		...(result.ok ? {} : { isError: true }),
-	};
+	async function run(
+		workSignal: AbortSignal | undefined,
+		executeTool: TaskWork["executeTool"] | undefined,
+		onStarted?: () => void,
+	): Promise<CodemodeResult> {
+		publish();
+		const tools: CodemodeTool[] = callable.map((tool) => ({
+			name: tool.name,
+			description: renderToolSample(toCodemodeDeclaration(tool, metadata?.get(tool.name)?.promptGuidelines)),
+			execute: (args, { signal: callSignal }) =>
+				progress.track(tool.name, async (call) => {
+					if (!executeTool) throw new Error("Tool calls need a session");
+					const record: CodemodeNestedCall = {
+						id: `${toolCallId}/?`,
+						name: tool.name,
+						args: previewArgs(args),
+						status: "running",
+					};
+					progress.calls.push(record);
+					publish();
+					try {
+						const outcome = await executeTool(tool.name, args, {
+							signal: callSignal,
+							onTaskStarted: (id) => {
+								call.taskId = id;
+							},
+						});
+						record.id = outcome.toolCall.id;
+						const value = toScriptValue(tool, outcome);
+						record.status = outcome.isError ? "error" : "ok";
+						if (outcome.isError) record.error = truncateText(textOf(outcome.result), ERROR_PREVIEW_CHARS);
+						return value;
+					} catch (error) {
+						record.status = "error";
+						record.error = truncateText(
+							error instanceof Error ? error.message : String(error),
+							ERROR_PREVIEW_CHARS,
+						);
+						throw error;
+					} finally {
+						if (callSignal.aborted) record.status = "cancelled";
+						record.durationMs = performance.now() - call.startedAt;
+						publish();
+					}
+				}),
+		}));
+		let exited: Promise<void> | undefined;
+		const sandbox = new CodemodeSandbox({
+			tools,
+			globals,
+			timeoutMs: Number.POSITIVE_INFINITY,
+			memoryLimitBytes: CODEMODE_MEMORY_LIMIT_BYTES,
+			wasm: loadQuickJSWasm(getQuickJSWasmPath()),
+			workerUrl: getCodemodeWorkerSpecifier(),
+			// Managed calls join the worker below, even in a headless SDK without a foreground timer.
+			keepAliveUntilExit: onStarted !== undefined,
+			acquireWorker: () => {
+				workSignal?.throwIfAborted();
+				if (!reserved) throw new Error("The script already settled");
+				reserved = false;
+				return releaseCodemodeWorker;
+			},
+			onWorkerStarted: (exit) => {
+				exited = exit;
+				onStarted?.();
+			},
+		});
+		try {
+			const result = await sandbox.execute(code, {
+				signal: workSignal,
+				store,
+				onOutput: onStarted && ((item) => progress.output.push(item)),
+			});
+			if (onStarted && !result.ok && result.error.kind === "aborted") workSignal?.throwIfAborted();
+			return result;
+		} finally {
+			await sandbox.close();
+			await progress.close();
+			if (onStarted) await exited;
+		}
+	}
 }
 
 /**
@@ -624,15 +760,18 @@ export async function executeCodemode(
  * nested tools and their namespaces. The catalog is built on the first call, so scripts that look nothing up do not
  * pay for it.
  */
-function createDiscoveryGlobals(tools: readonly AgentTool<any>[], options: CodemodeToolOptions): CodemodeTool[] {
+function createDiscoveryGlobals(
+	tools: readonly AgentTool[],
+	metadata: ReadonlyMap<string, ToolInfo> | undefined,
+): CodemodeTool[] {
 	let catalog: DiscoveryCatalog | undefined;
 	const buildCatalog = (): DiscoveryCatalog => {
-		const guidelines = options.getToolGuidelines?.();
 		const namespaces = new Map<string, ToolNamespace>();
 		const catalogTools = tools.map((tool) => {
-			const namespace = options.getToolNamespace?.(tool.name);
+			const info = metadata?.get(tool.name);
+			const namespace = info?.namespace;
 			if (namespace && !namespaces.has(namespace.name)) namespaces.set(namespace.name, namespace);
-			return { ...toCodemodeDeclaration(tool, guidelines?.get(tool.name)), namespace: namespace?.name };
+			return { ...toCodemodeDeclaration(tool, info?.promptGuidelines), namespace: namespace?.name };
 		});
 		return { tools: catalogTools, namespaces: [...namespaces.values()] };
 	};
@@ -649,16 +788,14 @@ function createDiscoveryGlobals(tools: readonly AgentTool<any>[], options: Codem
 /**
  * `models.*` for scripts: the model registry methods documented in docs/codemode.md.
  * Classifier and image calls appear as nested call rows so the renderer shows them, and their usage
- * goes to `addUsage`. Rows show only the model, never prompts or image data.
+ * goes to the script. Rows show only the model, never prompts or image data.
  */
 function createModelGlobals(
 	models: CodemodeModelRuntime,
 	toolCallId: string,
 	sessionId: string | undefined,
-	calls: CodemodeNestedCall[],
+	progress: ScriptProgress,
 	publish: () => void,
-	addUsage: (usage: Usage) => void,
-	addGeneratedImages: (count: number) => void,
 ): CodemodeTool[] {
 	const limit = createLimiter(MAX_CONCURRENT_MODEL_CALLS);
 	let callCount = 0;
@@ -671,6 +808,7 @@ function createModelGlobals(
 		name: string,
 		type: TType,
 		[model, context]: unknown[],
+		signal: AbortSignal,
 		checkContext: (context: unknown) => TContext,
 		run: (resolved: ModelTypeMap[TType], context: TContext) => Promise<TResult>,
 	): Promise<TResult> => {
@@ -708,19 +846,28 @@ function createModelGlobals(
 			args: `${resolved.provider}/${resolved.id}`,
 			status: "running",
 		};
-		calls.push(record);
+		progress.calls.push(record);
 		publish();
 		const startedAt = performance.now();
-		const result = await limit(() => run(resolved, checked));
-		record.durationMs = performance.now() - startedAt;
-		record.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
-		if (result.errorMessage) record.error = truncateText(result.errorMessage, ERROR_PREVIEW_CHARS);
-		if (result.usage) {
-			record.cost = result.usage.cost.total;
-			addUsage(result.usage);
+		try {
+			const result = await limit(() => {
+				// A script may have ended while this request was waiting behind four other model calls.
+				signal.throwIfAborted();
+				return run(resolved, checked);
+			});
+			record.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
+			if (result.errorMessage) record.error = truncateText(result.errorMessage, ERROR_PREVIEW_CHARS);
+			if (result.usage) {
+				record.cost = result.usage.cost.total;
+				progress.addUsage(result.usage);
+			}
+			return result;
+		} finally {
+			if (signal.aborted) record.status = "cancelled";
+			else if (record.status === "running") record.status = "error";
+			record.durationMs = performance.now() - startedAt;
+			publish();
 		}
-		publish();
-		return result;
 	};
 	const implementations: Record<string, CodemodeTool["execute"]> = {
 		"models.getModelsOfType": (args) => {
@@ -743,8 +890,13 @@ function createModelGlobals(
 			return model === undefined ? undefined : toModelInfo(model);
 		},
 		"models.classify": (args, { signal }) =>
-			runModelCall("models.classify", "classifier", args as unknown[], checkClassifierContext, (resolved, context) =>
-				models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
+			runModelCall(
+				"models.classify",
+				"classifier",
+				args as unknown[],
+				signal,
+				checkClassifierContext,
+				(resolved, context) => models.classify(resolved, context, { signal, ...(sessionId ? { sessionId } : {}) }),
 			),
 		"models.generateImages": (args, { signal }) => {
 			const [, , rawOptions] = args as unknown[];
@@ -752,6 +904,7 @@ function createModelGlobals(
 				"models.generateImages",
 				"image",
 				args as unknown[],
+				signal,
 				(context) => ({ context: checkImagesContext(context), options: checkImagesOptions(rawOptions) }),
 				async (resolved, { context, options }) => {
 					const result = await models.generateImages(resolved, context, {
@@ -759,11 +912,15 @@ function createModelGlobals(
 						signal,
 						...(sessionId ? { sessionId } : {}),
 					});
-					addGeneratedImages(result.output.filter((block) => block.type === "image").length);
+					progress.addImages(result.output.filter((block) => block.type === "image").length);
 					return result;
 				},
 			);
 		},
 	};
-	return Object.entries(implementations).map(([name, execute]) => ({ name, spread: true, execute }));
+	return Object.entries(implementations).map(([name, execute]) => ({
+		name,
+		spread: true,
+		execute: (args, ctx) => progress.track(name, async () => execute(args, ctx)),
+	}));
 }

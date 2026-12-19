@@ -53,7 +53,7 @@ export default function (pi: ExtensionAPI) {
 		description: `Search file contents using ripgrep. Output is truncated to ${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)} (whichever is hit first). If truncated, full output is saved to a temp file.`,
 		parameters: RgParams,
 
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(params, ctx) {
 			const { pattern, path: searchPath, glob } = params;
 
 			// Build the ripgrep command

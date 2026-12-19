@@ -1,5 +1,7 @@
 import { open } from "node:fs/promises";
+import { splitIncompleteAnsiSuffix } from "../../utils/ansi.ts";
 import { createOutputFileStream, type OutputFileResult, type OutputFileStream } from "../../utils/output-files.ts";
+import { countTextLines, lastLineFrame } from "../../utils/text.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, type TruncationResult, truncateTail } from "./truncate.ts";
 
 export interface OutputAccumulatorOptions {
@@ -21,16 +23,47 @@ export interface FullOutput {
 	truncated: boolean;
 }
 
+export interface OutputDelta {
+	/** Absolute UTF-8 byte offset in the decoded stream, including any omitted middle. */
+	end: number;
+	/** First lines of a truncated delivery. `content` holds the remaining suffix. */
+	head?: string;
+	content: string;
+	omittedBytes: number;
+	fullOutputFile?: OutputFileResult;
+}
+
+interface OutputStart {
+	offset: number;
+	head?: string;
+}
+
 function byteLength(text: string): number {
 	return Buffer.byteLength(text, "utf-8");
+}
+
+function deliveryTail(text: string, maxLines: number, maxBytes: number): string {
+	// truncateTail joins lines without their final newline on truncation. Reserve its byte and restore it.
+	const lf = text.endsWith("\n");
+	const tail = truncateTail(text, { maxLines, maxBytes: maxBytes - (lf ? 1 : 0) });
+	const content = tail.truncated && lf ? `${tail.content}\n` : tail.content;
+	if (tail.truncatedBy !== "bytes" || tail.lastLinePartial || tail.outputLines >= maxLines || !text.includes("\r")) {
+		return content;
+	}
+	// A single progress bar can exceed the byte limit. Keep its final redraw before the remaining log lines.
+	const end = text.length - content.length - 1;
+	const start = text.lastIndexOf("\n", end - 1) + 1;
+	const frame = lastLineFrame(text.slice(start, end));
+	if (!frame.start) return content;
+	const withFrame = text.slice(start + frame.start);
+	return byteLength(withFrame) <= maxBytes ? withFrame : content;
 }
 
 /**
  * Incrementally tracks streaming output with bounded memory.
  *
- * Appends decode chunks with a streaming UTF-8 decoder, keeps only a decoded
- * tail for display snapshots, and opens a temp file when the full output needs
- * to be preserved.
+ * Decode with a streaming UTF-8 decoder. Keep a rolling tail for UI snapshots
+ * and short prefixes for pending model deliveries. Spill the full output to a file.
  */
 export class OutputAccumulator {
 	private readonly maxLines: number;
@@ -43,6 +76,9 @@ export class OutputAccumulator {
 	private tailText = "";
 	private tailBytes = 0;
 	private tailStartsAtLineBoundary = true;
+	// A pending delivery can still be rejected. Keep both possible starts until the next read.
+	private unread: OutputStart = { offset: 0 };
+	private draft?: OutputStart;
 	private totalRawBytes = 0;
 	private totalDecodedBytes = 0;
 	private completedLines = 0;
@@ -52,6 +88,7 @@ export class OutputAccumulator {
 	private finished = false;
 
 	private tempFile: OutputFileStream | undefined;
+	private readFailure?: OutputFileResult;
 
 	constructor(options: OutputAccumulatorOptions = {}) {
 		this.maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
@@ -60,22 +97,19 @@ export class OutputAccumulator {
 		this.tempFilePrefix = options.tempFilePrefix ?? "pi-output";
 	}
 
-	/** Return the newly decoded text, keeping any incomplete UTF-8 character for the next chunk. */
-	append(data: Buffer): string {
+	append(data: Buffer): void {
 		if (this.finished) {
 			throw new Error("Cannot append to a finished output accumulator");
 		}
 
 		this.totalRawBytes += data.length;
-		const text = this.decoder.decode(data, { stream: true });
-		this.appendDecodedText(text);
+		this.appendDecodedText(this.decoder.decode(data, { stream: true }));
 
 		if (this.tempFile || this.shouldUseTempFile()) {
 			this.ensureTempFile().write(data);
 		} else if (data.length > 0) {
 			this.rawChunks.push(data);
 		}
-		return text;
 	}
 
 	finish(): void {
@@ -112,12 +146,37 @@ export class OutputAccumulator {
 			this.ensureTempFile();
 		}
 
-		return { content: truncation.content, truncation, fullOutputFile: this.tempFile?.result };
+		return { content: truncation.content, truncation, fullOutputFile: this.fullOutputFile };
+	}
+
+	/** Slice from the last accepted delivery, not from the UI preview. Offsets precede display formatting. */
+	readSince(seen: number): OutputDelta {
+		if (this.draft?.offset === seen) this.unread = this.draft;
+		const fullOutputFile = this.fullOutputFile;
+		if (seen === this.totalDecodedBytes) return { end: seen, content: "", omittedBytes: 0, fullOutputFile };
+		const offset = seen - (this.totalDecodedBytes - this.tailBytes);
+		const unread = offset <= 0 ? this.tailText : Buffer.from(this.tailText).subarray(offset).toString("utf8");
+		const text = this.finished ? unread : splitIncompleteAnsiSuffix(unread).complete;
+		const end = this.totalDecodedBytes - byteLength(unread.slice(text.length));
+		if (end !== seen) this.draft = { offset: end };
+		if (offset >= 0 && end - seen <= this.maxBytes && countTextLines(text) <= this.maxLines) {
+			return { end, content: text, omittedBytes: 0, fullOutputFile };
+		}
+
+		const cached = this.unread.offset === seen ? this.unread.head : undefined;
+		const head = offset < 0 ? (cached ?? "") : this.prefix(Buffer.from(text));
+		const headBytes = byteLength(head);
+		const content = deliveryTail(text, this.maxLines - countTextLines(head), this.maxBytes - headBytes);
+		return { end, head, content, omittedBytes: end - seen - headBytes - byteLength(content), fullOutputFile };
 	}
 
 	/** Flush and close the temp file. Never rejects: a failed file shows up as `failed` in later snapshots. */
 	async closeTempFile(): Promise<void> {
 		await this.tempFile?.close();
+	}
+
+	get fullOutputFile(): OutputFileResult | undefined {
+		return this.readFailure ?? this.tempFile?.result;
 	}
 
 	/**
@@ -128,16 +187,27 @@ export class OutputAccumulator {
 	 * missing.
 	 */
 	async readFullOutput(maxBytes: number): Promise<FullOutput> {
-		const fullOutputFile = this.tempFile?.result;
+		const fullOutputFile = this.fullOutputFile;
 		if (!fullOutputFile) {
 			return { content: new TextDecoder().decode(Buffer.concat(this.rawChunks)), truncated: false };
 		}
 		if (fullOutputFile.kind === "failed") {
 			return this.readRetainedOutput(maxBytes);
 		}
-		const file = await open(fullOutputFile.path, "r");
+		try {
+			return await this.readSavedOutput(fullOutputFile.path, maxBytes);
+		} catch (error) {
+			// A live log may disappear before the command exits. Preserve its exit status and the in-memory tail.
+			this.readFailure = { kind: "failed", error: error instanceof Error ? error.message : String(error) };
+			return this.readRetainedOutput(maxBytes);
+		}
+	}
+
+	private async readSavedOutput(path: string, maxBytes: number): Promise<FullOutput> {
+		const file = await open(path, "r");
 		try {
 			const size = (await file.stat()).size;
+			if (size !== this.totalRawBytes) throw new Error("Output log size changed while the command was running");
 			if (size <= maxBytes) {
 				return { content: new TextDecoder().decode(await file.readFile()), truncated: false };
 			}
@@ -195,6 +265,22 @@ export class OutputAccumulator {
 		this.totalLines = this.completedLines + (this.hasOpenLine ? 1 : 0);
 	}
 
+	/** Spend at most one third of each limit on the beginning. Prefer complete lines. */
+	private prefix(bytes: Buffer): string {
+		if (this.maxLines < 2) return "";
+		const limit = Math.floor(this.maxBytes / 3);
+		const start = new TextDecoder("utf8", { ignoreBOM: true }).decode(bytes.subarray(0, limit), { stream: true });
+		let end = 0;
+		for (let left = Math.max(1, Math.floor(this.maxLines / 3)); left > 0; left--) {
+			const newline = start.indexOf("\n", end);
+			if (newline < 0) break;
+			end = newline + 1;
+		}
+		if (end) return start.slice(0, end);
+		// An incomplete progress line would show a stale frame instead of the final one in the tail.
+		return start.includes("\r") ? "" : splitIncompleteAnsiSuffix(start).complete;
+	}
+
 	private trimTail(): void {
 		const buffer = Buffer.from(this.tailText, "utf-8");
 		if (buffer.length <= this.maxRollingBytes) {
@@ -205,6 +291,13 @@ export class OutputAccumulator {
 		let start = buffer.length - this.maxRollingBytes;
 		while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) {
 			start++;
+		}
+
+		const base = this.totalDecodedBytes - buffer.length;
+		for (const position of [this.unread, this.draft]) {
+			if (!position || position.head !== undefined) continue;
+			const index = position.offset - base;
+			if (index >= 0 && index < start) position.head = this.prefix(buffer.subarray(index));
 		}
 
 		this.tailStartsAtLineBoundary = start === 0 ? this.tailStartsAtLineBoundary : buffer[start - 1] === 0x0a;

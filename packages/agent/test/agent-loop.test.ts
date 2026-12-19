@@ -380,7 +380,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
@@ -460,7 +460,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				await sleep(30);
 				return { content: [{ type: "text", text: params.value }], details: { value: params.value } };
 			},
@@ -514,7 +514,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
@@ -586,7 +586,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value as string | number);
 				return {
 					content: [{ type: "text", text: `echoed: ${String(params.value)}` }],
@@ -664,7 +664,7 @@ describe("agentLoop with AgentMessage", () => {
 					edits: [...(input.edits ?? []), { oldText: input.oldText, newText: input.newText }],
 				};
 			},
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.edits);
 				return {
 					content: [{ type: "text", text: `edited ${params.edits.length}` }],
@@ -732,7 +732,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				if (params.value === "first") {
 					await firstDone;
 					firstResolved = true;
@@ -820,7 +820,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				return {
 					content: [{ type: "text", text: `ok:${params.value}` }],
@@ -932,7 +932,7 @@ describe("agentLoop with AgentMessage", () => {
 			description: "Slow tool",
 			parameters: toolSchema,
 			executionMode: "sequential",
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				if (params.value === "first") {
 					await firstDone;
 					firstResolved = true;
@@ -1010,7 +1010,7 @@ describe("agentLoop with AgentMessage", () => {
 			description: "Slow tool",
 			parameters: toolSchema,
 			executionMode: "sequential",
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				// The user aborts while the first call runs.
 				controller.abort();
@@ -1040,7 +1040,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Slow",
 			description: "Slow tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				return { content: [{ type: "text", text: params.value }], details: { value: params.value } };
 			},
@@ -1083,7 +1083,7 @@ describe("agentLoop with AgentMessage", () => {
 			description: "Slow tool",
 			parameters: toolSchema,
 			executionMode: "sequential",
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executionOrder.push(`slow:${params.value}`);
 				if (params.value === "a") {
 					await slowDone;
@@ -1101,7 +1101,7 @@ describe("agentLoop with AgentMessage", () => {
 			description: "Fast tool",
 			parameters: toolSchema,
 			// no executionMode = defaults to parallel
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executionOrder.push(`fast:${params.value}`);
 				return {
 					content: [{ type: "text", text: `fast: ${params.value}` }],
@@ -1170,7 +1170,7 @@ describe("agentLoop with AgentMessage", () => {
 			description: "Echo tool",
 			parameters: toolSchema,
 			executionMode: "parallel",
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				if (params.value === "first") {
 					await firstDone;
 					firstResolved = true;
@@ -1235,7 +1235,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				return {
 					content: [{ type: "text", text: params.value }],
 					details: { value: params.value },
@@ -1630,7 +1630,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
 					details: { value: params.value },
@@ -1761,7 +1761,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
@@ -1859,7 +1859,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
 					details: { value: params.value },
@@ -1969,7 +1969,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				executed.push(params.value);
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
@@ -2026,7 +2026,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
 					details: { value: params.value },
@@ -2091,7 +2091,7 @@ describe("agentLoop with AgentMessage", () => {
 			label: "Echo",
 			description: "Echo tool",
 			parameters: toolSchema,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				return {
 					content: [{ type: "text", text: `echoed: ${params.value}` }],
 					details: { value: params.value },
@@ -2261,8 +2261,8 @@ describe("runToolCall", () => {
 		description: "Echo tool",
 		parameters: echoSchema,
 		outputSchema: obj({ value: str() }),
-		async execute(_toolCallId, params, _signal, onUpdate) {
-			onUpdate?.({ content: [{ type: "text", text: "partial" }], details: {} });
+		async execute(params, ctx) {
+			ctx.execution.update({ content: [{ type: "text", text: "partial" }], details: {} });
 			return {
 				content: [{ type: "text", text: params.value }],
 				details: {},

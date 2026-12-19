@@ -12,7 +12,7 @@ The runtime example shows how to build a recreate function that closes over proc
 | `02-custom-model.ts` | Select model and thinking level |
 | `03-custom-prompt.ts` | Replace or modify system prompt |
 | `04-skills.ts` | Discover, filter, or replace skills |
-| `05-tools.ts` | Built-in tool allowlists |
+| `05-tools.ts` | Register SDK tools and compare model and script access |
 | `06-extensions.ts` | Logging, blocking, result modification |
 | `07-context-files.ts` | AGENTS.md context files |
 | `08-prompt-templates.ts` | File-based prompt templates |
@@ -27,16 +27,18 @@ The runtime example shows how to build a recreate function that closes over proc
 
 ```bash
 cd packages/coding-agent
-node examples/sdk/01-minimal.ts
+node --import ./src/experimental/source-resolver.ts examples/sdk/05-tools.ts
 ```
 
 ## Quick Reference
 
 ```typescript
-import { getModel } from "@earendil-works/pi-ai";
+import { getModel } from "@earendil-works/pi-ai/compat";
 import {
   createAgentSession,
+  createReadToolDefinition,
   DefaultResourceLoader,
+  defineTool,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -58,8 +60,12 @@ const loader = new DefaultResourceLoader({
 await loader.reload();
 const { session } = await createAgentSession({ resourceLoader: loader, modelRuntime });
 
-// Read-only
-const { session } = await createAgentSession({ tools: ["read", "grep", "find", "ls"], modelRuntime });
+// Register an optional file reader. A name on its own does not install a tool.
+const { session } = await createAgentSession({
+  customTools: [defineTool(createReadToolDefinition(process.cwd()))],
+  tools: ["wait", "cancel", "read"],
+  modelRuntime,
+});
 
 // In-memory
 const { session } = await createAgentSession({
@@ -87,7 +93,7 @@ const { session } = await createAgentSession({
   model,
   modelRuntime: customRuntime,
   resourceLoader,
-  tools: ["read", "bash", "my_tool"],
+  tools: ["wait", "cancel", "my_tool"],
   customTools: [myTool],
   sessionManager: SessionManager.inMemory(),
   settingsManager: SettingsManager.inMemory(),
@@ -111,7 +117,7 @@ await session.prompt("Hello");
 | `agentDir` | `~/.pi/agent` | Config directory |
 | `model` | From settings/first available | Model to use |
 | `thinkingLevel` | From settings/"off" | off, low, medium, high |
-| `tools` | `["read", "bash", "edit", "write"]` built-ins | Allowlist tool names across built-in, extension, and custom tools |
+| `tools` | Configured defaults (`wait`, `cancel`) plus active extension and SDK tools | Select registered tool names or modify the default selection with `+name` and `-name` |
 | `customTools` | `[]` | Additional tool definitions |
 | `resourceLoader` | DefaultResourceLoader | Resource loader for extensions, skills, prompts, themes, and context files |
 | `sessionManager` | `SessionManager.create(cwd)` | Persistence |

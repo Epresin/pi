@@ -2,8 +2,8 @@
  * The `codemode` tool as an extension. The CLI loads it as a built-in extension; SDK users
  * add `createCodemodeExtension()` to their extension factories.
  *
- * `codemode` is registered active by default. Disable it with `--tools` (`-codemode`), the `defaultTools`
- * setting, or `setActiveTools()`.
+ * `codemode` is registered inactive. Activate it with `--tools`, the `defaultTools` setting, or
+ * `setActiveTools()`; the MCP extension activates it when MCP tools are only reachable from scripts.
  * While it is active, every prompt lists the tools and namespaces scripts can call in the `codemode`
  * section, as they are when the prompt starts; pi appends the section when it changed.
  */
@@ -42,13 +42,11 @@ export function createCodemodeExtension(options: CodemodeExtensionOptions = {}):
 			...createCodemodeToolDefinition({
 				appendEntry: (customType, data) => pi.appendEntry(customType, data),
 				models: options.models ?? true,
-				getToolNamespace: (name) => pi.getAllTools().find((tool) => tool.name === name)?.namespace,
-				getToolGuidelines: () =>
-					new Map(pi.getAllTools().map((tool) => [tool.name, tool.promptGuidelines ?? []] as const)),
+				getToolMetadata: () => new Map(pi.getAllTools().map((tool) => [tool.name, tool])),
 				getMode,
 				getListedTools: () => listed,
 			}),
-			defaultActive: true,
+			defaultActive: false,
 		});
 		pi.on("before_agent_start", (event) => {
 			const { sections } = event.systemPromptOptions;

@@ -262,7 +262,7 @@ function deterministicProbeTool(): ToolDefinition<typeof deterministicProbeParam
 			"After the tool result arrives, reply with the exact final line requested by the user.",
 		],
 		parameters: deterministicProbeParameters,
-		execute: async (_toolCallId, params) => ({
+		execute: async (params) => ({
 			content: [
 				{
 					type: "text",

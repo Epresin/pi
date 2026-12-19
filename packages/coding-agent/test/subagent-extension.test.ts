@@ -10,6 +10,7 @@ import { CONFIG_DIR_NAME } from "../src/config.ts";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "../src/core/extensions/index.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../src/core/tools/truncate.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
+import { executeWithContext } from "./tool-context.ts";
 
 const SUBAGENT_FIXTURE_PATH = fileURLToPath(new URL("./fixtures/subagent-child.mjs", import.meta.url));
 
@@ -111,22 +112,24 @@ function createTool(): ToolDefinition {
 	return registered;
 }
 
-function createContext(cwd: string): ExtensionToolContext {
+type TestToolContext = Omit<ExtensionToolContext, "execution">;
+
+function createContext(cwd: string): TestToolContext {
 	return {
 		cwd,
 		hasUI: false,
 		model: { provider: "test", id: "dispatch-alias" },
 		thinkingLevel: "high",
 		isProjectTrusted: () => false,
-	} as unknown as ExtensionToolContext;
+	} as unknown as TestToolContext;
 }
 
 function createInteractiveContext(
-	base: ExtensionToolContext,
+	base: TestToolContext,
 	confirm: (title: string, message: string) => Promise<boolean>,
 	trusted = false,
-): ExtensionToolContext {
-	return { ...base, hasUI: true, ui: { confirm }, isProjectTrusted: () => trusted } as unknown as ExtensionToolContext;
+): TestToolContext {
+	return { ...base, hasUI: true, ui: { confirm }, isProjectTrusted: () => trusted } as unknown as TestToolContext;
 }
 
 function singleTask(task: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -215,7 +218,7 @@ function renderText(tool: ToolDefinition, result: AgentToolResult<unknown>, expa
 describe("subagent example extension", () => {
 	let tempDir: string;
 	let tool: ToolDefinition;
-	let ctx: ExtensionToolContext;
+	let ctx: TestToolContext;
 	const harnesses: Harness[] = [];
 
 	function executeSubagent(
@@ -223,11 +226,15 @@ describe("subagent example extension", () => {
 		options: {
 			signal?: AbortSignal;
 			onUpdate?: (result: AgentToolResult<unknown>) => void;
-			context?: ExtensionToolContext;
+			context?: TestToolContext;
 		} = {},
 	): Promise<AgentToolResult<unknown>> {
 		return withFixtureInvocation(() =>
-			tool.execute("test", params, options.signal, options.onUpdate, options.context ?? ctx),
+			executeWithContext(tool, params, options.context ?? ctx, {
+				toolCallId: "test",
+				signal: options.signal,
+				onUpdate: options.onUpdate,
+			}),
 		);
 	}
 
@@ -477,7 +484,9 @@ describe("subagent example extension", () => {
 				process.chdir(tempDir);
 				process.argv[1] = virtualScript;
 				process.env.PATH = `${binDir}:${originalPath ?? ""}`;
-				await tool.execute("test", singleTask(fixtureScenario.recordArgv(argvFile)), undefined, undefined, ctx);
+				await executeWithContext(tool, singleTask(fixtureScenario.recordArgv(argvFile)), ctx, {
+					toolCallId: "test",
+				});
 			} finally {
 				process.chdir(originalCwd);
 				process.argv[1] = originalScript;

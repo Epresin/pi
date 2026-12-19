@@ -1,48 +1,28 @@
 /**
- * Tools Configuration
- *
- * Use tool names to choose which built-in tools are enabled.
- *
- * Tool names are matched against all available tools. If you use a custom `cwd`,
- * createAgentSession() applies that cwd when it builds the actual built-in tools.
- *
- * For custom tools, see 06-extensions.ts - custom tools are registered via the
- * extensions system using pi.registerTool().
+ * Session controls and explicitly installed tools. `tools` selects registered
+ * names, not factories. This example makes no model calls.
  */
 
-import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	createAgentSession,
+	createFindToolDefinition,
+	createReadToolDefinition,
+	defineTool,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 
-// Read-only mode (no edit/write)
-const { session: readOnlySession } = await createAgentSession({
-	tools: ["read", "grep", "find", "ls"],
-	sessionManager: SessionManager.inMemory(),
+const cwd = process.cwd();
+const { session } = await createAgentSession({
+	cwd,
+	customTools: [defineTool(createReadToolDefinition(cwd)), defineTool(createFindToolDefinition(cwd))],
+	tools: ["wait", "cancel", "read", "find"],
+	sessionManager: SessionManager.inMemory(cwd),
 });
-console.log("Read-only session created");
-readOnlySession.dispose();
 
-// Custom tool selection
-const { session: customToolsSession } = await createAgentSession({
-	tools: ["read", "bash", "grep"],
-	sessionManager: SessionManager.inMemory(),
-});
-console.log("Custom tools session created");
-customToolsSession.dispose();
-
-// With custom cwd
-const customCwd = "/path/to/project";
-const { session: customCwdSession } = await createAgentSession({
-	cwd: customCwd,
-	tools: ["read", "bash", "edit", "write"],
-	sessionManager: SessionManager.inMemory(customCwd),
-});
-console.log("Custom cwd session created");
-customCwdSession.dispose();
-
-// Or pick specific tools for custom cwd
-const { session: specificToolsSession } = await createAgentSession({
-	cwd: customCwd,
-	tools: ["read", "bash", "grep"],
-	sessionManager: SessionManager.inMemory(customCwd),
-});
-console.log("Specific tools with custom cwd session created");
-specificToolsSession.dispose();
+try {
+	console.log("Declared to the model:", session.getActiveToolNames());
+	// Session controls are model-only, not methods on a script's tools object.
+	console.log("Callable by other tools:", session.getCallableToolNames());
+} finally {
+	session.dispose();
+}

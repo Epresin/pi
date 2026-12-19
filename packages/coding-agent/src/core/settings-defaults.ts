@@ -26,7 +26,7 @@ export const SETTINGS_DEFAULTS = {
 	},
 	hideThinkingBlock: false,
 	quietStartup: false,
-	defaultProjectTrust: "always",
+	defaultProjectTrust: "ask",
 	collapseChangelog: false,
 	enableAnalytics: false,
 	enableSkillCommands: true,
@@ -44,9 +44,6 @@ export const SETTINGS_DEFAULTS = {
 	treeFilterMode: "default",
 	editorPaddingX: 0,
 	outputPad: 1,
-	transcript: {
-		maxMessages: 3000,
-	},
 	autocompleteMaxVisible: 5,
 	markdown: {
 		codeBlockIndent: "  ",

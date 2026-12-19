@@ -104,6 +104,7 @@ function asPreviousRequest(message: AssistantMessage, reportedCache: boolean): P
 function scan(
 	entries: SessionEntry[],
 	models: ModelPriceSource,
+	before?: AssistantMessage,
 ): { prev: PreviousRequest | undefined; totals: CacheWasteTotals; misses: Map<AssistantMessage, CacheMiss> } {
 	let prev: PreviousRequest | undefined;
 	const totals: CacheWasteTotals = { missedTokens: 0, missedCost: 0, missCount: 0 };
@@ -128,6 +129,7 @@ function scan(
 				};
 			}
 		} else if (entry.type === "message" && entry.message.role === "assistant") {
+			if (entry.message === before) break;
 			const miss = detectMiss(prev, entry.message, models);
 			if (miss) {
 				totals.missedTokens += miss.missedTokens;
@@ -163,12 +165,12 @@ export function collectCacheMisses(
 
 /**
  * Detect a cache miss on a just-completed assistant message.
- * `entries` must not yet contain `message` (message_end fires before persistence).
+ * If `message` is already committed, only entries before it count as prior requests.
  */
 export function detectCacheMiss(
 	entries: SessionEntry[],
 	message: AssistantMessage,
 	models: ModelPriceSource,
 ): CacheMiss | undefined {
-	return detectMiss(scan(entries, models).prev, message, models);
+	return detectMiss(scan(entries, models, message).prev, message, models);
 }

@@ -20,7 +20,7 @@ Pi has two summarization mechanisms:
 | Compaction | Context exceeds threshold, or `/compact` | Summarize old messages to free up context |
 | Branch summarization | `/tree` navigation | Preserve context when switching branches |
 
-Both use closely related structured formats and track file operations cumulatively. Summarization requests disable prompt-cache writes because these one-off prompts are unlikely to be reused. Pi checks each generated summary before merging sections or adding file lists. A truncated reply or one with no non-whitespace text fails the operation instead of replacing history with an incomplete checkpoint.
+Both use closely related structured formats and track file operations cumulatively. Summarization requests disable prompt-cache writes because these one-off prompts are unlikely to be reused.
 
 ## Compaction
 
@@ -199,7 +199,7 @@ After navigation with summary:
 
 ### Cumulative File Tracking
 
-Default compaction and branch summarization track files cumulatively. Both count `read`, `edit`, and `write` calls with successful results. A failed Codemode script can still have successful nested operations: these count when the nested record includes the path. Failed, unfinished, or unconfirmed calls do not count. Compaction also carries file lists from the previous Pi-generated compaction. Branch summarization carries file lists from Pi-generated branch summaries in the entries it summarizes.
+Default compaction and branch summarization track files cumulatively. Both extract file operations from tool calls in the messages being summarized. Compaction also carries file lists from the previous Pi-generated compaction. Branch summarization carries file lists from Pi-generated branch summaries in the entries it summarizes.
 
 File tracking therefore accumulates across default compactions and nested default branch summaries. Pi does not automatically carry file lists from extension-generated summaries whose `fromHook` field is `true`; extensions manage their own `details` format.
 
@@ -282,13 +282,16 @@ Before summarization, messages are serialized to text via [`serializeConversatio
 [Assistant]: Response text
 [Assistant tool calls]: read(path="foo.ts"); edit(path="bar.ts", ...)
 [Tool result]: Output from tool
+[Task notification]: <task-notification type="result" task_id="T1" tool="job" status="completed">
+Background output
+</task-notification>
 ```
 
 This prevents the model from treating it as a conversation to continue.
 
 Thinking blocks are omitted. Providers return summaries of the real reasoning, and replayed thinking is often not part of the model's live context, so including it could make the summarization request larger than the context it summarizes.
 
-Tool results are truncated to 2000 characters during serialization. Content beyond that limit is replaced with a marker indicating how many characters were truncated. This keeps summarization requests within reasonable token budgets, since tool results (especially from `read` and `bash`) are typically the largest contributors to context size.
+Tool results and task notification bodies are truncated to 2000 characters during serialization. Content beyond that limit is replaced with a marker indicating how many characters were truncated. Task metadata and the closing tag stay intact. This keeps summarization requests within reasonable token budgets, since tool results (especially from `read` and `bash`) are typically the largest contributors to context size.
 
 ## Custom Summarization via Extensions
 
@@ -333,23 +336,21 @@ pi.on("session_before_compact", async (event, ctx) => {
 
 #### Converting Messages to Text
 
-To generate a summary with your own model, convert messages to text using `serializeConversation`:
+To generate a summary with your own model, pass the original `AgentMessage[]` to `serializeConversation`. Calling `convertToLlm` first turns task notifications into provider `user` messages and loses their origin.
 
 ```typescript
-import { convertToLlm, serializeConversation } from "@earendil-works/pi-coding-agent";
+import { serializeConversation } from "@earendil-works/pi-coding-agent";
 
 pi.on("session_before_compact", async (event, ctx) => {
   const { preparation } = event;
   
-  // Convert AgentMessage[] to Message[], then serialize to text
-  const conversationText = serializeConversation(
-    convertToLlm(preparation.messagesToSummarize)
-  );
+  const conversationText = serializeConversation(preparation.messagesToSummarize);
   // Returns:
   // [User]: message text
   // [Assistant]: response text
   // [Assistant tool calls]: read(path="..."); bash(command="...")
   // [Tool result]: output text
+  // [Task notification]: <task-notification ...>...</task-notification>
 
   // Now send to your model for summarization
   const { summary, usage } = await myModel.summarize(conversationText);

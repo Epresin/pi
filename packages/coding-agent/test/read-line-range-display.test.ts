@@ -5,7 +5,9 @@ import { stripVTControlCharacters } from "node:util";
 import { runInNewContext } from "node:vm";
 import type { TUI } from "@earendil-works/pi-tui";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { exportFromFile } from "../src/core/export-html/index.ts";
+import { exportFromFile, exportSessionToHtml } from "../src/core/export-html/index.ts";
+import { createToolHtmlRenderer } from "../src/core/export-html/tool-renderer.ts";
+import { defineTool } from "../src/core/extensions/types.ts";
 import {
 	CURRENT_SESSION_VERSION,
 	type SessionHeader,
@@ -16,10 +18,9 @@ import { createReadToolDefinition } from "../src/core/tools/read.ts";
 import { formatReadLineRange } from "../src/core/tools/render-utils.ts";
 import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
 import { TreeSelectorComponent } from "../src/modes/interactive/components/tree-selector.ts";
-import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
 
 interface HtmlViewer {
-	formatReadLineRange: typeof formatReadLineRange;
 	getTreeNodeDisplayHtml(entry: SessionMessageEntry): string;
 	renderEntry(entry: SessionMessageEntry): string;
 }
@@ -30,10 +31,7 @@ function loadHtmlViewer(html: string): HtmlViewer {
 	const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)?.[1];
 	if (!sessionData || !script) throw new Error("Missing exported session data or viewer script");
 	return runInNewContext(
-		script.replace(
-			"marked.use({",
-			"return { formatReadLineRange, getTreeNodeDisplayHtml, renderEntry }; marked.use({",
-		),
+		script.replace("marked.use({", "return { getTreeNodeDisplayHtml, renderEntry }; marked.use({"),
 		{
 			atob,
 			TextDecoder,
@@ -73,7 +71,7 @@ describe("read line range display", () => {
 		}
 	});
 
-	it("shows string ranges in the TUI, session tree, and HTML export", async () => {
+	it("uses the reader's range renderer only when supplied by the host", async () => {
 		const args = { path: "notes.txt", offset: "25", limit: "13" };
 		const assistant: SessionMessageEntry = {
 			type: "message",
@@ -122,36 +120,45 @@ describe("read line range display", () => {
 		const sessionPath = join(tempDir, "session.jsonl");
 		writeFileSync(sessionPath, `${[header, assistant, result].map((entry) => JSON.stringify(entry)).join("\n")}\n`);
 
+		const reader = defineTool(createReadToolDefinition(tempDir));
 		const tool = new ToolExecutionComponent(
 			"read",
 			"call",
 			args,
 			{},
-			createReadToolDefinition(tempDir),
+			reader,
 			// SAFETY: ToolExecutionComponent only calls ui.requestRender(), which this stub implements.
 			{ requestRender() {} } as TUI,
 			tempDir,
 		);
-		expect(stripVTControlCharacters(tool.render(120).join("\n")).trim()).toBe("• read notes.txt:25-37");
-		tool.setExpanded(true);
 		expect(stripVTControlCharacters(tool.render(120).join("\n"))).toContain("read notes.txt:25-37");
 
+		const manager = SessionManager.open(sessionPath);
 		const tree = new TreeSelectorComponent(
-			SessionManager.open(sessionPath).getTree(),
+			manager.getTree(),
 			result.id,
 			40,
 			() => {},
 			() => {},
 		);
 		expect(tree.getTreeList().render(120).map(stripVTControlCharacters).join("\n")).toContain(
-			"[read: notes.txt:25-37]",
+			`[read: ${JSON.stringify(args)}]`,
 		);
 
 		const viewer = loadHtmlViewer(readFileSync(await exportFromFile(sessionPath, join(tempDir, "out.html")), "utf8"));
-		for (const [offset, limit, range] of cases) {
-			expect(viewer.formatReadLineRange(offset, limit), `${offset}, ${limit}`).toBe(range);
-		}
-		expect(viewer.getTreeNodeDisplayHtml(result)).toBe('<span class="tree-role-tool">[read: notes.txt:25-37]</span>');
-		expect(viewer.renderEntry(assistant)).toContain('<span class="line-numbers">:25-37</span>');
+		expect(viewer.getTreeNodeDisplayHtml(result)).toContain("[read: {&quot;path&quot;:&quot;notes.txt&quot;");
+		expect(viewer.renderEntry(assistant)).toContain("&quot;offset&quot;: &quot;25&quot;");
+		expect(viewer.renderEntry(assistant)).not.toContain(":25-37");
+
+		const path = await exportSessionToHtml(manager, undefined, {
+			outputPath: join(tempDir, "with-renderer.html"),
+			toolRenderer: createToolHtmlRenderer({
+				getToolRenderers: (name) => (name === "read" ? reader : undefined),
+				cwd: tempDir,
+				theme,
+			}),
+		});
+		const rendered = loadHtmlViewer(readFileSync(path, "utf8")).renderEntry(assistant);
+		expect(rendered.replace(/<[^>]+>/g, "")).toContain("read notes.txt:25-37");
 	});
 });

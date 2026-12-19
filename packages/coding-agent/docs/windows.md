@@ -8,7 +8,7 @@ Follow the main [Quickstart](quickstart.md) to install and authenticate Pi. Use 
 
 | Environment | Command environment | Use it when |
 |---|---|---|
-| Native Windows with Git Bash | Git Bash for the built-in `bash` tool and `!` commands | Your files and development tools primarily live on Windows |
+| Native Windows with Git Bash | Git Bash for `!` commands and the optional SDK `bash` tool | Your files and development tools primarily live on Windows |
 | Native Windows with the `powershell` tool | PowerShell for model tool calls; Bash remains available for `!` commands | The task depends on PowerShell modules or Windows-native commands |
 | WSL | Linux Bash and tools inside the selected WSL distribution | Your files and toolchain already live in Linux or WSL |
 
@@ -43,15 +43,15 @@ PowerShell discovery checks these locations in order:
 3. `powershell.exe` on `PATH`
 4. `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`
 
-To replace the model-facing `bash` tool with `powershell`, add this to `~/.pi/agent/settings.json`:
+To register the model-facing `powershell` tool, create `~/.pi/agent/extensions/powershell.ts`:
 
-```json
-{
-  "defaultTools": ["read", "powershell", "edit", "write"]
+```typescript
+import { createPowerShellToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool(createPowerShellToolDefinition(process.cwd()));
 }
 ```
-
-`["-bash", "+powershell"]` does the same while keeping any other default tools you configured.
 
 Restart Pi, then ask it to run a harmless PowerShell command. The `!` and `!!` editor commands continue to use Bash. The `powershell` tool is available only when Pi runs as a native Windows process.
 

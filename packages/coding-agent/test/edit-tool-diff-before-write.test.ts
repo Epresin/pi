@@ -1,3 +1,4 @@
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { describe, expect, it, vi } from "vitest";
 import { createEditTool } from "../src/core/tools/edit.ts";
 
@@ -22,9 +23,9 @@ describe("edit tool diff before write", () => {
 			},
 		});
 
-		await expect(
-			tool.execute("test-diff-before-write", { path: "f.txt", edits: [{ oldText: "b", newText: "B" }] }),
-		).rejects.toThrow("diff failed");
+		await expect(executeToolDirect(tool, { path: "f.txt", edits: [{ oldText: "b", newText: "B" }] })).rejects.toThrow(
+			"diff failed",
+		);
 		expect(writeFile).not.toHaveBeenCalled();
 	});
 });

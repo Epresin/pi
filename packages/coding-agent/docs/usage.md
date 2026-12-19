@@ -2,7 +2,7 @@
 
 Run `pi` from the folder you want to work in. Pi uses that folder to discover files, instructions, and configuration, and to group saved sessions. If you have not installed Pi or chosen a model yet, follow the [Quickstart](quickstart.md).
 
-The EPI CLI trusts the working folder by default. Use `pi --no-approve` to skip trust-gated project resources for one run. See [Project trust](security.md#understand-project-trust).
+Pi may ask whether you trust the working folder before loading its project resources. See [Project trust](security.md#understand-project-trust).
 
 <p align="center"><img src="images/interactive-mode.png" alt="Pi interactive mode showing a conversation, editor, and status information" width="750"></p>
 
@@ -26,8 +26,6 @@ The startup header lists the instructions and resources Pi loaded. The editor bo
 
 Pi does not ask before every tool call. Review commands and changed files, and use a sandbox for untrusted or unattended work. See [Security](security.md).
 
-Run `/agents` to view [subagents](subagents.md) separately from `/tasks`. Press `Enter` to follow a live transcript without interrupting the main conversation, `x` to interrupt the selected agent, or `Esc` to return.
-
 ## Change direction
 
 You can send more input while Pi is working:
@@ -39,7 +37,7 @@ You can send more input while Pi is working:
 | Return queued messages to the editor | Press `Alt+Up` |
 | Stop the current task | Press `Escape` |
 
-A message sent with `Enter` guides the next response once the current response and its foreground tool calls finish. In EPI, steering can move an eligible call to the background early. Run `/tasks` to see [background tasks](background-tasks.md) and press `x` to stop the selected task. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task. Aborting returns queued messages to the editor.
+A message sent with `Enter` waits until the current response and its tool calls finish, then guides the next response. A follow-up sent with `Alt+Enter` waits until Pi finishes the current task. Aborting returns queued messages to the editor.
 
 Windows Terminal reserves some Alt shortcuts. See [Terminal Setup](terminal-setup.md) for the Windows alternatives.
 

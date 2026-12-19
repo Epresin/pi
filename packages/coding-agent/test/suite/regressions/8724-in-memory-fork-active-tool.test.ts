@@ -29,7 +29,7 @@ describe("regression #8724: in-memory fork during an active tool turn", () => {
 			label: "Block",
 			description: "Wait until aborted",
 			parameters: Type.Object({}),
-			execute: (_toolCallId, _params, signal) =>
+			execute: (_params, { execution: { signal } }) =>
 				new Promise<AgentToolResult<unknown>>((resolve) => {
 					markToolStarted();
 					signal?.addEventListener(

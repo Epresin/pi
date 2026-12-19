@@ -2,7 +2,6 @@ import { constants } from "fs";
 import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile } from "fs/promises";
 import { type Static, Type } from "typebox";
 import { splitBom } from "../../utils/text.ts";
-import type { BuiltinToolDefinition, ExtensionContext } from "../extensions/types.ts";
 import {
 	applyEditsToNormalizedContent,
 	applyReplacementsToOriginal,
@@ -13,7 +12,7 @@ import {
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { type EditRenderState, editRenderers } from "./renderers/edit.ts";
-import { type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
+import { type BuiltinToolDefinition, type TypeBoxAgentTool, wrapToolDefinition } from "./tool-definition-wrapper.ts";
 
 const replaceEditSchema = Type.Object(
 	{
@@ -143,17 +142,19 @@ export function createEditToolDefinition(
 	return {
 		name: "edit",
 		label: "edit",
+		fileOperation: { kind: "edited", pathArgument: "path" },
 		description:
 			"Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
 		promptSnippet: editToolSystemPromptContribution.snippet,
 		promptGuidelines: [...editToolSystemPromptContribution.guidelines],
 		parameters: editSchema,
-		background: { mode: "disabled" },
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
+		renderShell: "self",
 		prepareArguments: prepareEditArguments,
-		async execute(_toolCallId, input: EditToolInput, signal?: AbortSignal, _onUpdate?, ctx?: ExtensionContext) {
+		async execute(input, ctx) {
+			const { signal } = ctx.execution;
 			const { path, edits } = validateEditInput(input);
-			const absolutePath = resolveToCwd(path, ctx?.cwd || cwd);
+			const absolutePath = resolveToCwd(path, ctx.cwd || cwd);
 
 			return withFileMutationQueue(absolutePath, async () => {
 				// Do not reject from an abort event listener here: that would release the
@@ -191,7 +192,7 @@ export function createEditToolDefinition(
 					path,
 				);
 				// Diff before writing, so diff computation cannot fail after the write.
-				const editDiff = generateEditDiff(path, baseContent, newContent, replacements);
+				const { summary, ...details } = generateEditDiff(path, baseContent, newContent, replacements);
 				throwIfAborted();
 
 				// Splice into the original text, so untouched lines keep their line endings. Without any CR
@@ -202,13 +203,8 @@ export function createEditToolDefinition(
 				throwIfAborted();
 
 				return {
-					content: [
-						{
-							type: "text",
-							text: `Successfully replaced ${edits.length} block(s) in ${path}.`,
-						},
-					],
-					details: editDiff,
+					content: [{ type: "text", text: summary }],
+					details,
 				};
 			});
 		},

@@ -9,7 +9,6 @@ import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import type { Component } from "@earendil-works/pi-tui";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
-import { isBackgroundReceipt } from "../background-results.ts";
 import type { ToolRenderContext, ToolRenderers } from "../extensions/types.ts";
 import { ansiLinesToHtml, stripAnsiEscapes } from "./ansi-to-html.ts";
 
@@ -131,7 +130,7 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 		): { collapsed?: string; expanded?: string } | undefined {
 			try {
 				const toolDef = getToolRenderers(toolName);
-				if (!toolDef?.renderResult || isBackgroundReceipt(details)) {
+				if (!toolDef?.renderResult) {
 					return undefined;
 				}
 

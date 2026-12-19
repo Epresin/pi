@@ -1,10 +1,13 @@
 import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { defineTool } from "../src/core/extensions/types.ts";
 import { createAgentSession } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { createBashToolDefinition } from "../src/core/tools/bash.ts";
 
 describe("createAgentSession session manager defaults", () => {
 	let tempDir: string;
@@ -60,6 +63,9 @@ describe("createAgentSession session manager defaults", () => {
 
 		expect(session.sessionManager).toBe(sessionManager);
 		expect(session.sessionManager.isPersisted()).toBe(false);
+		const controls = ["wait", "cancel"];
+		expect(session.getAllTools().map((tool) => tool.name)).toEqual(controls);
+		expect(session.getActiveToolNames()).toEqual(controls);
 
 		session.dispose();
 	});
@@ -75,6 +81,7 @@ describe("createAgentSession session manager defaults", () => {
 			agentDir,
 			model: model!,
 			sessionManager,
+			customTools: [defineTool(createBashToolDefinition(cwd))],
 		});
 
 		expect(session.sessionManager).toBe(sessionManager);
@@ -82,7 +89,7 @@ describe("createAgentSession session manager defaults", () => {
 
 		const bashTool = session.agent.state.tools.find((tool) => tool.name === "bash");
 		expect(bashTool).toBeTruthy();
-		const result = await bashTool!.execute("test", { command: "pwd" });
+		const result = await executeToolDirect(bashTool!, { command: "pwd" });
 		const output = result.content
 			.filter((item): item is { type: "text"; text: string } => item.type === "text")
 			.map((item) => item.text)
@@ -93,7 +100,7 @@ describe("createAgentSession session manager defaults", () => {
 		session.dispose();
 	});
 
-	it("exposes current session state to the built-in bash tool", async () => {
+	it("exposes current session state to an explicitly registered bash tool", async () => {
 		const model = getModel("anthropic", "claude-sonnet-4-6");
 		expect(model).toBeTruthy();
 
@@ -102,6 +109,7 @@ describe("createAgentSession session manager defaults", () => {
 			agentDir,
 			model: model!,
 			thinkingLevel: "high",
+			customTools: [defineTool(createBashToolDefinition(cwd))],
 		});
 		expect(session.sessionFile).toBeTruthy();
 		expect(session.systemPrompt).toContain(
@@ -110,7 +118,7 @@ describe("createAgentSession session manager defaults", () => {
 
 		const bashTool = session.agent.state.tools.find((tool) => tool.name === "bash");
 		expect(bashTool).toBeTruthy();
-		const result = await bashTool!.execute("test", {
+		const result = await executeToolDirect(bashTool!, {
 			command: `printf '%s\\n' "$PI_SESSION_ID" "$PI_SESSION_FILE" "$PI_PROVIDER" "$PI_MODEL" "$PI_REASONING_LEVEL"`,
 		});
 		const output = result.content

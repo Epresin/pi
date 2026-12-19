@@ -128,7 +128,8 @@ describe("AgentSession actionable boundaries", () => {
 	it("keeps a boundary replacement verbatim through threshold compaction", async () => {
 		let handled = false;
 		const requests: string[] = [];
-		const instruction = "EXACT-REPLACEMENT-INSTRUCTION ".repeat(100);
+		// Cross the threshold without relying on the size of the default tool declarations.
+		const instruction = "EXACT-REPLACEMENT-INSTRUCTION ".repeat(300);
 		const harness = await createHarness({
 			models: [{ id: "faux-1", contextWindow: 2_000, maxTokens: 100 }],
 			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
@@ -176,13 +177,13 @@ describe("AgentSession actionable boundaries", () => {
 
 		expect(harness.eventsOfType("compaction_start").length).toBeGreaterThan(0);
 		expect(requests).toHaveLength(1);
-		expect(requests[0]).toContain("EXACT-REPLACEMENT-INSTRUCTION");
+		expect(requests[0]).toContain(instruction);
 	});
 
 	it("keeps boundary input verbatim through threshold compaction when metadata follows it", async () => {
 		let handled = false;
 		const requests: string[] = [];
-		const instruction = "EXACT-UNSENT-INSTRUCTION ".repeat(100);
+		const instruction = "EXACT-UNSENT-INSTRUCTION ".repeat(400);
 		const harness = await createHarness({
 			models: [{ id: "faux-1", contextWindow: 2_000, maxTokens: 100 }],
 			settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 0 } },
@@ -227,7 +228,7 @@ describe("AgentSession actionable boundaries", () => {
 
 		expect(harness.eventsOfType("compaction_start").length).toBeGreaterThan(0);
 		expect(requests).toHaveLength(1);
-		expect(requests[0]).toContain("EXACT-UNSENT-INSTRUCTION");
+		expect(requests[0]).toContain(instruction);
 	});
 
 	it("refreshes canonical context before publishing boundary entry notifications", async () => {

@@ -132,17 +132,6 @@ function thinkingBudgetsSettings(options?: TSchemaOptions) {
 
 const ThinkingBudgetsSettingsSchema = thinkingBudgetsSettings();
 
-const TranscriptSettingsSchema = Type.Object({
-	maxMessages: Type.Optional(
-		Type.Integer({
-			minimum: 1,
-			maximum: Number.MAX_SAFE_INTEGER,
-			description: "Soft limit on recent messages from the active branch shown in the interactive transcript.",
-			default: SETTINGS_DEFAULTS.transcript.maxMessages,
-		}),
-	),
-});
-
 const MarkdownSettingsSchema = Type.Object({
 	codeBlockIndent: Type.Optional(Type.String({ default: SETTINGS_DEFAULTS.markdown.codeBlockIndent })),
 	mermaid: Type.Optional(
@@ -412,7 +401,6 @@ export const SettingsSchema = Type.Object(
 				default: SETTINGS_DEFAULTS.outputPad,
 			}),
 		),
-		transcript: Type.Optional(TranscriptSettingsSchema),
 		autocompleteMaxVisible: Type.Optional(
 			Type.Number({
 				description: "Maximum visible items in the autocomplete dropdown.",
@@ -509,7 +497,6 @@ export interface RetrySettings extends Omit<Static<typeof RetrySettingsSchema>, 
 export interface TerminalSettings extends Static<typeof TerminalSettingsSchema> {}
 export interface ImageSettings extends Static<typeof ImageSettingsSchema> {}
 export interface ThinkingBudgetsSettings extends Static<typeof ThinkingBudgetsSettingsSchema> {}
-export interface TranscriptSettings extends Static<typeof TranscriptSettingsSchema> {}
 export type MermaidRenderingMode = NonNullable<Static<typeof MarkdownSettingsSchema>["mermaid"]>;
 export interface MarkdownSettings extends Static<typeof MarkdownSettingsSchema> {}
 export interface WarningSettings extends Static<typeof WarningSettingsSchema> {}

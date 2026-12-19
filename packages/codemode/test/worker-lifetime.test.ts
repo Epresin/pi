@@ -11,6 +11,12 @@ afterEach(() => {
 });
 
 describe("worker lifetime", () => {
+	it("keeps a Node host awaiting actual worker exit alive without another open handle", async () => {
+		const fixture = fileURLToPath(new URL("./fixtures/worker-join.ts", import.meta.url));
+		const { stdout } = await promisify(execFile)(process.execPath, [fixture], { timeout: 15_000 });
+		expect(stdout.trim()).toBe("42");
+	});
+
 	// #10748: reject admission before creating a worker, not by terminating an excess worker.
 	it("does not start a worker when admission is denied", async () => {
 		const onWorkerStarted = vi.fn();

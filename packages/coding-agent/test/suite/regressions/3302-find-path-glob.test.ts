@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFindToolDefinition } from "../../../src/core/tools/find.ts";
 
@@ -35,12 +36,8 @@ describe("issue #3302 find returns no results for path-based glob patterns", () 
 
 	async function runFind(pattern: string): Promise<string[]> {
 		const def = createFindToolDefinition(tempRoot);
-		// The find tool implementation does not touch ctx; pass a minimal stub.
-		const ctx = {} as Parameters<typeof def.execute>[4];
-		const result = (await def.execute("call-1", { pattern }, undefined, undefined, ctx)) as {
-			content: Array<{ type: string; text?: string }>;
-		};
-		const text = result.content[0]?.text ?? "";
+		const result = await executeToolDirect(def, { pattern });
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		if (text === "No files found matching pattern") return [];
 		return text
 			.split("\n")
@@ -111,8 +108,7 @@ describe("issue #3302 find returns no results for path-based glob patterns", () 
 
 	it("path patterns stop at the result limit", async () => {
 		const def = createFindToolDefinition(tempRoot);
-		const ctx = {} as Parameters<typeof def.execute>[4];
-		const result = await def.execute("call-1", { pattern: "src/**/*.spec.ts", limit: 1 }, undefined, undefined, ctx);
+		const result = await executeToolDirect(def, { pattern: "src/**/*.spec.ts", limit: 1 });
 		expect(result.details?.resultLimitReached).toBe(1);
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text.split("\n")[0]).toMatch(/^src\/(direct|foo\/bar\/example)\.spec\.ts$/);

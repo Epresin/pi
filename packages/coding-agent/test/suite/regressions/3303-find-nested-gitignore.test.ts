@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFindToolDefinition } from "../../../src/core/tools/find.ts";
 
@@ -19,11 +20,8 @@ describe("issue #3303 nested .gitignore rules leak into sibling directories", ()
 
 	async function runFind(pattern: string): Promise<string[]> {
 		const def = createFindToolDefinition(tempRoot);
-		const ctx = {} as Parameters<typeof def.execute>[4];
-		const result = (await def.execute("call-1", { pattern }, undefined, undefined, ctx)) as {
-			content: Array<{ type: string; text?: string }>;
-		};
-		const text = result.content[0]?.text ?? "";
+		const result = await executeToolDirect(def, { pattern });
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		if (text === "No files found matching pattern") return [];
 		return text
 			.split("\n")

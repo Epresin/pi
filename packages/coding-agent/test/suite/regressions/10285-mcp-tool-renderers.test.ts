@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ToolRenderContext } from "../../../src/core/extensions/types.ts";
 import { SessionManager } from "../../../src/core/session-manager.ts";
+import { createReadToolDefinition } from "../../../src/core/tools/read.ts";
 import { createMcpExtension } from "../../../src/extensions/mcp/index.ts";
 import { initTheme, theme } from "../../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
@@ -16,7 +17,8 @@ describe("MCP tool renderers", () => {
 	// ever does. They render with the MCP renderers anyway, instead of the expanded fallback.
 	it("renders calls to MCP tools that are not registered", async () => {
 		initTheme("dark");
-		const harness = await createHarness({ extensionFactories: [mcpExtension] });
+		const read = createReadToolDefinition(process.cwd());
+		const harness = await createHarness({ extensionFactories: [mcpExtension, (pi) => pi.registerTool(read)] });
 		try {
 			const resolve = (toolName: string) =>
 				harness.session.extensionRunner.resolveToolRenderers(toolName, () =>
@@ -29,7 +31,7 @@ describe("MCP tool renderers", () => {
 			expect(stripAnsi(call?.render(100).join("\n") ?? "")).toContain('my_docs/search query="pi"');
 			expect(resolve("not_mcp")).toBeUndefined();
 			// Registered tools keep their own renderers.
-			expect(resolve("read")?.renderCall).toBe(harness.session.getToolDefinition("read")?.renderCall);
+			expect(resolve("read")?.renderCall).toBe(read.renderCall);
 		} finally {
 			harness.cleanup();
 		}

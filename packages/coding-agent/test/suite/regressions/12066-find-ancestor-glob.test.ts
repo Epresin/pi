@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFindToolDefinition } from "../../../src/core/tools/find.ts";
 
@@ -33,8 +34,7 @@ describe("issue #12066 find path globs do not match above the search path", () =
 
 	async function runFind(searchPath: string, pattern: string): Promise<string[]> {
 		const def = createFindToolDefinition(searchPath);
-		const ctx = {} as Parameters<typeof def.execute>[4];
-		const result = await def.execute("call-1", { pattern }, undefined, undefined, ctx);
+		const result = await executeToolDirect(def, { pattern });
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		if (text === "No files found matching pattern") return [];
 		return text.split("\n").sort();

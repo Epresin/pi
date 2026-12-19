@@ -169,7 +169,7 @@ function checkGlobals(globals: readonly CodemodeDeclaredGlobal[]): void {
 /** Callbacks of a host-controlled run: its calls go to the caller, which answers them with `deliver()`. */
 type Control = Pick<CodemodeRunOptions, "onStarted" | "onCall" | "onIdle">;
 
-interface ExecutionOptions extends Pick<CodemodeExecuteOptions, "onOutput"> {
+interface ExecutionOptions {
 	code: string;
 	tools: readonly CodemodeDeclaredTool[];
 	globals: readonly CodemodeDeclaredGlobal[];
@@ -177,6 +177,7 @@ interface ExecutionOptions extends Pick<CodemodeExecuteOptions, "onOutput"> {
 	executors: { tools: ReadonlyMap<string, CodemodeTool>; globals: ReadonlyMap<string, CodemodeTool> };
 	timeoutMs: number;
 	signal: AbortSignal | undefined;
+	onOutput?: CodemodeExecuteOptions["onOutput"];
 	memoryLimitBytes: number | undefined;
 	store: Record<string, string>;
 	deterministic?: { startedAt: number; seed: number };
@@ -210,8 +211,8 @@ class Execution {
 		});
 		this.executors = options.executors;
 		this.control = options.control;
-		this.onOutput = options.onOutput;
 		this.signal = options.signal;
+		this.onOutput = options.onOutput;
 
 		if (Number.isFinite(options.timeoutMs)) {
 			this.timer = setTimeout(() => {
@@ -509,9 +510,9 @@ export class CodemodeSandboxBase {
 			tools: [...tools.values()],
 			globals: [...this.globalsByName.values()],
 			executors: { tools, globals: this.globalsByName },
-			onOutput: options.onOutput,
 			timeoutMs: options.timeoutMs ?? this.timeoutMs,
 			signal: options.signal,
+			onOutput: options.onOutput,
 			memoryLimitBytes: this.memoryLimitBytes,
 			store: serializeStore(options.store),
 			launch: this.launch,

@@ -12,7 +12,7 @@ import type { CodemodeJsonSchema } from "@earendil-works/pi-codemode";
 import { searchCatalog } from "@earendil-works/pi-codemode/discovery";
 import { isMcpInputSchemaDeclarable } from "@earendil-works/pi-mcp";
 import { type Static, Type } from "typebox";
-import type { BuiltinToolDefinition, ExtensionAPI, ToolExposure } from "../../core/extensions/types.ts";
+import type { ExtensionAPI, ToolDefinition, ToolExposure } from "../../core/extensions/types.ts";
 
 export const TOOL_SEARCH_TOOL_NAME = "tool_search";
 export const DEFAULT_TOOL_SEARCH_LIMIT = 8;
@@ -91,10 +91,9 @@ export const TOOL_SEARCH_DESCRIPTION = `# Tool discovery\n\nSearches over deferr
 
 export function createToolSearchToolDefinition(
 	options: ToolSearchToolOptions = {},
-): BuiltinToolDefinition<typeof toolSearchSchema, ToolSearchToolDetails> {
+): ToolDefinition<typeof toolSearchSchema, ToolSearchToolDetails> {
 	return {
 		name: TOOL_SEARCH_TOOL_NAME,
-		background: { mode: "disabled" },
 		label: TOOL_SEARCH_TOOL_NAME,
 		description: TOOL_SEARCH_DESCRIPTION,
 		promptSnippet: "Search for tools that are not loaded yet and load the matches",
@@ -103,7 +102,7 @@ export function createToolSearchToolDefinition(
 		exposure: "model-only",
 		// A query can match any tool that is not declared yet.
 		reachesTools: () => "all",
-		async execute(_toolCallId, { query, limit }) {
+		async execute({ query, limit }) {
 			if (query.trim() === "") throw new Error("query must not be empty");
 			const max = limit ?? DEFAULT_TOOL_SEARCH_LIMIT;
 			if (!Number.isInteger(max) || max <= 0) throw new Error("limit must be a positive integer");

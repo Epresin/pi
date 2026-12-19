@@ -10,7 +10,7 @@ function createEchoTool(): AgentTool {
 		label: "Echo",
 		description: "Echo text back",
 		parameters: Type.Object({ text: Type.String() }),
-		execute: async (_toolCallId, params) => {
+		execute: async (params) => {
 			const text = typeof params === "object" && params !== null && "text" in params ? String(params.text) : "";
 			return { content: [{ type: "text", text }], details: { text } };
 		},

@@ -9,6 +9,7 @@ import {
 	type AgentToolCallOutcome,
 	type AgentToolResult,
 	runToolCall,
+	type ToolExecution,
 } from "@earendil-works/pi-agent-core";
 import type { ImageContent, JsonObject, JsonValue, TextContent } from "@earendil-works/pi-ai";
 import {
@@ -51,12 +52,12 @@ export async function createMcpTools(client: McpClient, prefix: string): Promise
 				properties: tool.inputSchema.properties ?? {},
 			},
 			outputSchema: tool.outputSchema,
-			execute: async (_toolCallId, params, signal, onUpdate) => {
+			execute: async (params, ctx) => {
 				const result = await client.callTool(tool.name, params as Record<string, unknown>, {
-					signal,
+					signal: ctx.execution.signal,
 					onProgress: (progress) => {
 						const text = progress.message ?? `Progress ${progress.progress}`;
-						onUpdate?.({ content: [{ type: "text", text }], details: undefined });
+						ctx.execution.update({ content: [{ type: "text", text }], details: undefined });
 					},
 				});
 				const content = toLlmContent(result);
@@ -75,16 +76,20 @@ export async function createMcpTools(client: McpClient, prefix: string): Promise
 	);
 }
 
+type NestedToolRunner = (
+	name: string,
+	args: unknown,
+	signal: AbortSignal,
+	parent?: ToolExecution,
+) => Promise<AgentToolCallOutcome>;
+
 /**
  * Run a tool call on behalf of another tool through the agent's pipeline: argument validation and
- * the agent's `beforeToolCall`/`afterToolCall` hooks apply as for calls the model makes. Calling
- * `tool.execute()` directly also works when the agent has no hooks.
+ * the agent's `beforeToolCall`/`afterToolCall` hooks apply as for calls the model makes.
  */
-export function createNestedToolRunner(
-	agent: Agent,
-): (name: string, args: unknown, signal: AbortSignal) => Promise<AgentToolCallOutcome> {
+export function createNestedToolRunner(agent: Agent): NestedToolRunner {
 	let nextId = 1;
-	return (name, args, signal) => {
+	return (name, args, signal, parent) => {
 		const assistantMessage = agent.state.messages.findLast((message) => message.role === "assistant");
 		if (assistantMessage?.role !== "assistant") throw new Error("Nested tool calls need an assistant message");
 		const tools = agent.state.tools;
@@ -97,6 +102,7 @@ export function createNestedToolRunner(
 				beforeToolCall: agent.beforeToolCall,
 				afterToolCall: agent.afterToolCall,
 				signal,
+				parent,
 			},
 		);
 	};
@@ -117,25 +123,28 @@ const codemodeParameters = obj(
  */
 export function createCodemodeTool(
 	tools: readonly AgentTool[],
-	runTool: (name: string, args: unknown, signal: AbortSignal) => Promise<AgentToolCallOutcome>,
+	runTool: NestedToolRunner,
 ): AgentTool<typeof codemodeParameters> {
 	const callable = tools.filter((tool) => tool.name !== CODEMODE_TOOL_NAME);
-	const sandboxTools: CodemodeTool[] = callable.map((tool) => ({
-		name: tool.name,
-		description: tool.description,
-		inputSchema: tool.parameters as CodemodeJsonSchema,
-		// What the script receives: the structured result if the tool declares one, else its text.
-		outputSchema: (tool.outputSchema as CodemodeJsonSchema | undefined) ?? { type: "string" },
-		execute: async (args, { signal }) => {
-			const outcome = await runTool(tool.name, args, signal);
-			if (tool.outputSchema && outcome.result.structuredContent !== undefined) {
-				return outcome.result.structuredContent;
-			}
-			const text = textOf(outcome.result);
-			if (outcome.isError) throw new Error(text || `Tool ${tool.name} failed`);
-			return text;
-		},
-	}));
+	// Only declaration rendering runs without a parent. Each sandbox captures its own execution.
+	function sandboxTools(parent?: ToolExecution): CodemodeTool[] {
+		return callable.map((tool) => ({
+			name: tool.name,
+			description: tool.description,
+			inputSchema: tool.parameters as CodemodeJsonSchema,
+			// What the script receives: the structured result if the tool declares one, else its text.
+			outputSchema: (tool.outputSchema as CodemodeJsonSchema | undefined) ?? { type: "string" },
+			execute: async (args, { signal }) => {
+				const outcome = await runTool(tool.name, args, signal, parent);
+				if (tool.outputSchema && outcome.result.structuredContent !== undefined) {
+					return outcome.result.structuredContent;
+				}
+				const text = textOf(outcome.result);
+				if (outcome.isError) throw new Error(text || `Tool ${tool.name} failed`);
+				return text;
+			},
+		}));
+	}
 
 	return {
 		name: CODEMODE_TOOL_NAME,
@@ -147,14 +156,14 @@ export function createCodemodeTool(
 			"Only the output and the return value reach you, not the results of the tool calls.",
 			"",
 			"```ts",
-			renderDeclarations({ tools: sandboxTools }),
+			renderDeclarations({ tools: sandboxTools() }),
 			"```",
 		].join("\n"),
 		parameters: codemodeParameters,
-		execute: async (_toolCallId, params, signal) => {
-			const sandbox = new CodemodeSandbox({ tools: sandboxTools, timeoutMs: 120_000 });
+		execute: async (params, ctx) => {
+			const sandbox = new CodemodeSandbox({ tools: sandboxTools(ctx.execution), timeoutMs: 120_000 });
 			try {
-				const result = await sandbox.execute(params.code, { signal });
+				const result = await sandbox.execute(params.code, { signal: ctx.execution.signal });
 				// Items from text(), console.*, and image(), in order. They have pi-ai's content shapes.
 				const content: (TextContent | ImageContent)[] = [...result.output];
 				if (result.ok && result.value !== undefined) {

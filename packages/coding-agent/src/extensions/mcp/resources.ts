@@ -23,7 +23,7 @@ import {
 	toMcpModelContent,
 } from "@earendil-works/pi-mcp";
 import type { TSchema } from "typebox";
-import type { BuiltinToolDefinition, ToolAnnotations } from "../../core/extensions/types.ts";
+import type { ToolAnnotations, ToolDefinition } from "../../core/extensions/types.ts";
 import {
 	LIST_MCP_RESOURCE_TEMPLATES_TOOL,
 	LIST_MCP_RESOURCES_TOOL,
@@ -199,7 +199,7 @@ async function jsonResult(
 export function createMcpResourceToolDefinitions(options: {
 	exposure: McpExposure;
 	servers: () => readonly McpResourceServer[];
-}): BuiltinToolDefinition<TSchema, McpToolDetails>[] {
+}): ToolDefinition<TSchema, McpToolDetails>[] {
 	const readOnly: ToolAnnotations = { readOnlyHint: true };
 
 	const findServer = (name: string): McpResourceServer => {
@@ -255,9 +255,8 @@ export function createMcpResourceToolDefinitions(options: {
 		return { [key]: items, ...(errors.length > 0 ? { errors } : {}) };
 	};
 
-	const listResources: BuiltinToolDefinition<TSchema, McpToolDetails> = {
+	const listResources: ToolDefinition<TSchema, McpToolDetails> = {
 		name: LIST_MCP_RESOURCES_TOOL,
-		background: { mode: "disabled" },
 		label: LIST_MCP_RESOURCES_TOOL,
 		description:
 			"Lists resources provided by MCP servers. Resources allow servers to share data that provides context to language models, such as files, database schemas, or application-specific information. Prefer resources over web search when possible.",
@@ -265,10 +264,10 @@ export function createMcpResourceToolDefinitions(options: {
 		outputSchema: LIST_OUTPUT_SCHEMA as unknown as TSchema,
 		exposure: toToolExposure(options.exposure),
 		annotations: readOnly,
-		async execute(_toolCallId, params, signal) {
+		async execute(params, ctx) {
 			const payload = await list(
 				params,
-				signal,
+				ctx.execution.signal,
 				"resources",
 				async (server, cursor, requestOptions) => {
 					const result = await server.resourcesPage(cursor, requestOptions);
@@ -280,9 +279,8 @@ export function createMcpResourceToolDefinitions(options: {
 		},
 	};
 
-	const listTemplates: BuiltinToolDefinition<TSchema, McpToolDetails> = {
+	const listTemplates: ToolDefinition<TSchema, McpToolDetails> = {
 		name: LIST_MCP_RESOURCE_TEMPLATES_TOOL,
-		background: { mode: "disabled" },
 		label: LIST_MCP_RESOURCE_TEMPLATES_TOOL,
 		description:
 			"Lists resource templates provided by MCP servers. Parameterized resource templates allow servers to share data that takes parameters and provides context to language models, such as files, database schemas, or application-specific information. Prefer resource templates over web search when possible.",
@@ -290,10 +288,10 @@ export function createMcpResourceToolDefinitions(options: {
 		outputSchema: LIST_TEMPLATES_OUTPUT_SCHEMA as unknown as TSchema,
 		exposure: toToolExposure(options.exposure),
 		annotations: readOnly,
-		async execute(_toolCallId, params, signal) {
+		async execute(params, ctx) {
 			const payload = await list(
 				params,
-				signal,
+				ctx.execution.signal,
 				"resourceTemplates",
 				async (server, cursor, requestOptions) => {
 					const result = await server.resourceTemplatesPage(cursor, requestOptions);
@@ -305,16 +303,16 @@ export function createMcpResourceToolDefinitions(options: {
 		},
 	};
 
-	const readResource: BuiltinToolDefinition<TSchema, McpToolDetails> = {
+	const readResource: ToolDefinition<TSchema, McpToolDetails> = {
 		name: READ_MCP_RESOURCE_TOOL,
-		background: { mode: "disabled" },
 		label: READ_MCP_RESOURCE_TOOL,
 		description: "Read a specific resource from an MCP server given the server name and resource URI.",
 		parameters: READ_PARAMETERS as unknown as TSchema,
 		outputSchema: READ_OUTPUT_SCHEMA as unknown as TSchema,
 		exposure: toToolExposure(options.exposure),
 		annotations: readOnly,
-		async execute(_toolCallId, params, signal) {
+		async execute(params, ctx) {
+			const { signal } = ctx.execution;
 			const serverName = stringArgument(params, "server");
 			const uri = stringArgument(params, "uri");
 			if (!serverName) throw new Error("server must be provided");

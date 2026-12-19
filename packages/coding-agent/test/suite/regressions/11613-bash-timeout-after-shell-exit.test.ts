@@ -1,4 +1,5 @@
 import { tmpdir } from "node:os";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { describe, expect, it } from "vitest";
 import { createBashTool } from "../../../src/core/tools/bash.ts";
 
@@ -17,7 +18,7 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 	const bashTool = createBashTool(tmpdir());
 
 	async function runExpectingTimeout(command: string, timeout: number): Promise<string> {
-		const error = await bashTool.execute("test-11613", { command, timeout }).then(
+		const error = await executeToolDirect(bashTool, { command, timeout }).then(
 			() => undefined,
 			(err: unknown) => err,
 		);

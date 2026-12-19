@@ -52,13 +52,51 @@ function randomCase(random: (max: number) => number, distinct: boolean) {
 }
 
 describe("generateEditDiff", () => {
+	it("reports new-file coordinates even when earlier edits move later changes", () => {
+		const before = "a\nb\nc\nd\n";
+		const replacements = [
+			{ matchIndex: 0, matchLength: 1, newText: "A\nAA" },
+			{ matchIndex: 6, matchLength: 1, newText: "D\nDD" },
+		];
+		const after = applyReplacements(before, replacements);
+		expect(generateEditDiff("src/main.ts", before, after, replacements).summary).toBe(
+			"Edited src/main.ts (+4 -2 lines, changes at lines 1–2, 5–6).",
+		);
+	});
+
+	it.each([
+		["a\nb\nc\n", 2, "changes at line 2"],
+		["a\nb\n", 2, "changes at line 1"],
+		["a\n", 0, "file now empty"],
+	] as const)("anchors a deletion in the surviving file (before: %j)", (before, matchIndex, location) => {
+		const replacements = [{ matchIndex, matchLength: 2, newText: "" }];
+		const after = applyReplacements(before, replacements);
+		for (const context of [0, 4]) {
+			expect(generateEditDiff("a", before, after, replacements, context).summary).toBe(
+				`Edited a (+0 -1 lines, ${location}).`,
+			);
+		}
+	});
+
+	it("caps the displayed ranges without capping the line counts", () => {
+		const before = "x\n-\n".repeat(12);
+		const replacements = Array.from({ length: 12 }, (_, i) => ({ matchIndex: 4 * i, matchLength: 1, newText: "y" }));
+		const after = applyReplacements(before, replacements);
+		expect(generateEditDiff("a", before, after, replacements).summary).toBe(
+			"Edited a (+12 -12 lines, changes at lines 1, 3, 5, 7, 9, 11, 13, 15, …).",
+		);
+	});
+
 	it("matches the whole-file diff and patch when lines are distinct", () => {
 		const random = createRandom(1);
 		for (let run = 0; run < 2000; run++) {
 			const { content, replacements, newContent } = randomCase(random, true);
 			if (content === newContent) continue;
-			const windowed = generateEditDiff("f.txt", content, newContent, replacements);
+			const { summary, ...windowed } = generateEditDiff("f.txt", content, newContent, replacements);
 			const whole = generateDiffString(content, newContent);
+			const added = whole.diff.match(/^\+/gm)?.length ?? 0;
+			const removed = whole.diff.match(/^-/gm)?.length ?? 0;
+			expect(summary, `run ${run}`).toContain(`Edited f.txt (+${added} -${removed} lines, `);
 			expect(windowed, `run ${run}`).toEqual({
 				diff: whole.diff,
 				patch: generateUnifiedPatch("f.txt", content, newContent),

@@ -4,7 +4,7 @@
  * This class is shared between all run modes (interactive, print, rpc).
  * It encapsulates:
  * - Agent state access
- * - Event subscription with automatic session persistence
+ * - Message commit and lifecycle notifications
  * - Model and thinking level management
  * - Compaction (manual and auto)
  * - Bash execution
@@ -15,23 +15,25 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import {
-	type AfterToolCallContext,
-	type AfterToolCallResult,
-	type Agent,
-	type AgentContext,
-	type AgentEvent,
-	type AgentMessage,
-	type AgentState,
-	type AgentTool,
-	type AgentToolCallOutcome,
-	type BeforeToolCallContext,
-	type BeforeToolCallResult,
-	type PrepareNextTurnContext,
-	runToolCall,
-	type StreamFn,
-	type ThinkingLevel,
+import type {
+	AfterToolCallContext,
+	AfterToolCallResult,
+	Agent,
+	AgentContext,
+	AgentEvent,
+	AgentMessage,
+	AgentState,
+	AgentTool,
+	AgentToolCallOutcome,
+	AgentToolResult,
+	BeforeToolCallContext,
+	BeforeToolCallResult,
+	PrepareNextTurnContext,
+	StreamFn,
+	ThinkingLevel,
+	ToolExecution,
 } from "@earendil-works/pi-agent-core";
+import { AgentHostError } from "@earendil-works/pi-agent-core";
 import { contentText, getCurrentSystemMessage, getCurrentTools, retryDelayMs } from "@earendil-works/pi-ai";
 import type {
 	AssistantMessage,
@@ -63,15 +65,6 @@ import { processImage } from "../utils/image-process.ts";
 import { sleep } from "../utils/sleep.ts";
 import { normalizeToolResultImages } from "../utils/tool-result-images.ts";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.ts";
-import { createBackgroundControls } from "./background-controls.ts";
-import {
-	asNestedTool,
-	type BackgroundPolicy,
-	normalizeBackgroundPolicy,
-	withBackgroundPolicy,
-} from "./background-policy.ts";
-import { BACKGROUND_RESULT, type BackgroundTaskInfo, isBackgroundReceipt } from "./background-results.ts";
-import { BackgroundTasks } from "./background-tasks.ts";
 import { type BashResult, executeBashWithOperations } from "./bash-executor.ts";
 import { generateBugReportSummary } from "./bug-report.ts";
 import type { CacheWarmer, CacheWarmingStatus } from "./cache-warmer.ts";
@@ -102,7 +95,6 @@ import {
 	ExtensionRunner,
 	type ExtensionUIContext,
 	type InputSource,
-	type MessageEndEvent,
 	type MessageStartEvent,
 	type MessageUpdateEvent,
 	type ReplacedSessionContext,
@@ -116,25 +108,21 @@ import {
 	type ToolExecutionEndEvent,
 	type ToolExecutionStartEvent,
 	type ToolExecutionUpdateEvent,
-	type ToolExposure,
 	type ToolInfo,
-	type ToolLoadout,
 	type TreePreparation,
 	type TurnStartEvent,
-	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
-import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
-import { ModelRegistry } from "./model-registry.ts";
+import { ModelRegistry, SubagentModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { SessionDeliveries } from "./session-deliveries.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
 	type BranchSummaryEntry,
-	type CompactionEntry,
 	type ContextEditEntry,
 	getLatestCompactionEntry,
 	type SessionEntry,
@@ -147,10 +135,10 @@ import {
 	DEFAULT_TOOL_NAMES,
 	type SettingsManager,
 } from "./settings-manager.ts";
+import { SettledPrompts } from "./settled-prompts.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
-import { BUILTIN_PATH_PREFIX, createSyntheticSourceInfo, isSyntheticPath, type SourceInfo } from "./source-info.ts";
-import { type SubagentHost, subagentBindings } from "./subagents/binding.ts";
-import type { SubagentManager } from "./subagents/manager.ts";
+import { isSyntheticPath } from "./source-info.ts";
+import { SUBAGENT_TOOL_NAME, subagentBindings } from "./subagents/binding.ts";
 import {
 	buildSystemPrompt,
 	buildSystemPromptSections,
@@ -158,9 +146,11 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 } from "./system-prompt.ts";
+import { createTaskTools } from "./tasks/control.ts";
+import { SessionTasks } from "./tasks/session-tasks.ts";
+import { SessionToolRegistry } from "./tool-registry.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
-import { createAllToolDefinitions } from "./tools/index.ts";
-import { createToolDefinitionFromAgentTool, wrapToolDefinition } from "./tools/tool-definition-wrapper.ts";
+import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
 import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
 import {
 	findLatestResponse,
@@ -276,9 +266,8 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 
 export interface AgentSessionConfig {
 	agent: Agent;
-	agentDir?: string;
-	/** A child shares its parent's provider catalog and drains its jobs before returning. */
-	isSubagent?: boolean;
+	/** A delegated session can only recreate tools its parent could use at launch. */
+	subagentTools?: ReadonlyMap<string, ToolInfo>;
 	sessionManager: SessionManager;
 	settingsManager: SettingsManager;
 	cwd: string;
@@ -292,7 +281,7 @@ export interface AgentSessionConfig {
 	modelRuntime: ModelRuntime;
 	/** Keeps the prompt cache entry of the last session request warm. */
 	cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
-	/** Initial active built-in tool names. Default: [read, bash, edit, write] */
+	/** Initial selection. Defaults to the configured tools or all supplied base overrides. */
 	initialActiveToolNames?: string[];
 	/**
 	 * Whether the initial tools come from the `defaultTools` setting. When true, a resumed session
@@ -359,12 +348,6 @@ export interface ModelMutationOptions {
 	persist?: boolean;
 }
 
-/** Options for selecting a model and, optionally, its thinking level together. */
-export interface SetModelOptions extends ModelMutationOptions {
-	/** Overrides the model's default. When persisted, only this model gets the effective level. */
-	thinkingLevel?: ThinkingLevel;
-}
-
 /** Result from cycleModel() */
 export interface ModelCycleResult {
 	model: Model<any>;
@@ -391,12 +374,6 @@ export interface SessionStats {
 	};
 	cost: number;
 	contextUsage?: ContextUsage;
-}
-
-interface ToolDefinitionEntry {
-	definition: ToolDefinition;
-	background: BackgroundPolicy;
-	sourceInfo: SourceInfo;
 }
 
 function estimateMessagesTokens(messages: AgentMessage[]): number {
@@ -457,18 +434,22 @@ export class AgentSession {
 	private _scopedModels: Array<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>;
 
 	// Event subscription state
-	private _unsubscribeAgent?: () => void;
 	private _eventListeners: AgentSessionEventListener[] = [];
-	private _isAgentRunActive = false;
+	private _phase: "idle" | "running" | "settling" | "reloading" = "idle";
+	private _closed = false;
+	private _inputEpoch = 0;
+	private readonly _deliveries: SessionDeliveries;
+	private readonly _tasks: SessionTasks;
+	private readonly _isSubagent: boolean;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
 	private _resolveIdleWait: (() => void) | undefined;
 
-	/** Tracks pending steering messages for UI display. Removed when delivered. */
-	private _steeringMessages: string[] = [];
-	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
-	private _followUpMessages: string[] = [];
+	// Keep the original UI text by draft identity. Different inputs may share text or contain only images.
+	private readonly _steeringMessages = new Map<UserMessage, string>();
+	private readonly _followUpMessages = new Map<UserMessage, string>();
+	private _deliveringInput?: UserMessage;
 	/** Queued user messages whose images are normalized when they are delivered. */
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
@@ -504,23 +485,14 @@ export class AgentSession {
 	private readonly _boundaryDispatchedMessages = new WeakSet<object>();
 	private _lastAssistantMessage: AssistantMessage | undefined;
 	private _lastActivityOutcome: AgentActivityOutcome = "completed";
-	private _settleController?: AbortController;
-	private readonly _background: BackgroundTasks;
-	private readonly _isSubagent: boolean;
-	private readonly _subagentHost: SubagentHost;
-	private _subagents?: SubagentManager;
-	private _backgroundWake?: NodeJS.Immediate;
-	private _backgroundPaused = true;
-	private _waitForBackground = false;
-	private _isEmittingAgentSettled = false;
-	private readonly _deferredSettledActions: Array<() => Promise<void>> = [];
+
+	private readonly _settledPrompts = new SettledPrompts();
 
 	private _resourceLoader: ResourceLoader;
 	private _customTools: ToolDefinition[];
-	private _baseToolDefinitions: Map<string, ToolDefinition> = new Map();
+	private readonly _baseToolDefinitions: ReadonlyMap<string, ToolDefinition>;
 	private _cwd: string;
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
-	private _initialActiveToolNames?: string[];
 	/**
 	 * Tools of the restored or reloaded loadout that are not registered yet, such as tools of MCP
 	 * servers that are still connecting. They are activated when they are registered, and dropped when
@@ -531,17 +503,6 @@ export class AgentSession {
 	private _restoredToolNames = new Set<string>();
 	private _usesDefaultTools: boolean;
 	private _defaultToolModifiers: string[];
-	/** Suppresses default activation, not explicit activation by extensions or restored loadouts. */
-	private _removedDefaultTools = new Set<string>();
-	/** Matches the `--tools` entries: tool names or patterns. */
-	private _allowedTools?: (name: string) => boolean;
-	/**
-	 * Whether the allowlist filters MCP tools: it is empty (`--no-tools`) or names an MCP tool
-	 * (`mcp__*`). Otherwise it keeps MCP tools registered for codemode and tool_search.
-	 */
-	private _allowlistFiltersMcp = false;
-	private _excludedTools?: (name: string) => boolean;
-	private _baseToolsOverride?: Record<string, AgentTool>;
 	private _sessionStartEvent: SessionStartEvent;
 	private _extensionUIContext?: ExtensionUIContext;
 	private _extensionMode: ExtensionMode = "print";
@@ -556,88 +517,21 @@ export class AgentSession {
 	private _modelRuntime: ModelRuntime;
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 
-	// Tool registry for extension getTools/setTools
-	private _toolRegistry: Map<string, AgentTool> = new Map();
-	/** Only the model-facing view decorates schemas and may return a running receipt. */
-	private _modelTools = new Map<string, AgentTool>();
+	private readonly _toolRegistry: SessionToolRegistry;
 	/** Created on the first `ctx.executeTool()` call. */
 	private _nestedToolCalls: NestedToolCallRunner | undefined;
 	/** Declared tools whose declarations requests leave out, from `prepareLoadout` hooks. */
 	private _hiddenDeclarations: ReadonlySet<string> = new Set();
-	private _toolDefinitions: Map<string, ToolDefinitionEntry> = new Map();
-	private _toolPromptSnippets: Map<string, string> = new Map();
-	private _toolPromptGuidelines: Map<string, string[]> = new Map();
 
 	private _baseSystemPromptOptions!: NormalizedBuildSystemPromptOptions;
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
+	private readonly _changedToolBindings = new Set<string>();
 
 	constructor(config: AgentSessionConfig) {
-		this._background = new BackgroundTasks({
-			steering: () => this._steeringMessages.length > 0,
-			// Unfiltered progress must not bypass a tool hook; final summaries must also respect delivery rewrites.
-			canPreview: (kind) =>
-				!this._extensionRunner.hasHandlers("tool_result") &&
-				(kind === "progress" || !this._extensionRunner.hasHandlers("message_end")),
-			activate: () => this._activateBackgroundControls(),
-			// A completion can arrive after a model switch or a virtual model reroute.
-			source: () => {
-				const response = this._lastAssistantMessage;
-				return response && { provider: response.provider, model: response.model };
-			},
-			finalize: async (task, args, result, source) => {
-				const nested = this._nestedToolCalls?.takeRecord(task.toolCallId);
-				const override = await this._afterToolCall({
-					toolCall: { id: task.toolCallId, name: task.toolName },
-					args,
-					result,
-					isError: result.isError === true,
-				});
-				const direct = override?.usage ?? result.usage;
-				const usage = direct && nested?.usage ? combineUsage(direct, nested.usage) : (direct ?? nested?.usage);
-				if (usage && source && this._background.isRunning(task.id)) {
-					const entry = this.sessionManager.appendUsage(
-						"background",
-						source.provider,
-						source.model,
-						usage,
-						task.toolName,
-					);
-					this._emit({ type: "entry_appended", entry });
-				}
-				return {
-					content: override?.content ?? result.content ?? [],
-					isError: override?.isError ?? result.isError === true,
-					nestedCalls: nested?.calls,
-				};
-			},
-			persist: (type, result) => {
-				const entry = this.sessionManager.getEntry(this.sessionManager.appendCustomEntry(type, result));
-				if (entry) this._emit({ type: "entry_appended", entry });
-			},
-			ready: () => this._scheduleBackgroundWake(),
-			error: (error) =>
-				this._extensionRunner.emitError({
-					extensionPath: "<background>",
-					event: "background_task",
-					error: String(error),
-				}),
-		});
-		this._background.reset(config.sessionManager.getBranch());
-		this._isSubagent = config.isSubagent ?? false;
-		this._waitForBackground = this._isSubagent;
-		this._subagentHost = {
-			session: this,
-			background: this._background,
-			cwd: config.cwd,
-			agentDir: config.agentDir,
-			customTools: config.customTools,
-			allowedToolNames: config.allowedToolNames,
-			excludedToolNames: config.excludedToolNames,
-			emitEntry: (entry) => this._emit({ type: "entry_appended", entry }),
-		};
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
+		this._deliveries = new SessionDeliveries(this.sessionManager);
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
 		this._resourceLoader = config.resourceLoader;
@@ -649,22 +543,52 @@ export class AgentSession {
 			this._cacheWarmer.onWarmed = (entry) => this._emit({ type: "entry_appended", entry });
 		}
 		this._extensionRunnerRef = config.extensionRunnerRef;
-		this._initialActiveToolNames = config.initialActiveToolNames;
 		this._usesDefaultTools = config.usesDefaultTools ?? false;
 		this._defaultToolModifiers = config.defaultToolModifiers ?? [];
-		if (config.allowedToolNames) {
-			this._allowedTools = createToolNameMatcher(config.allowedToolNames);
-			this._allowlistFiltersMcp =
-				config.allowedToolNames.length === 0 || config.allowedToolNames.some((entry) => entry.startsWith("mcp__"));
-		}
-		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
-		this._baseToolsOverride = config.baseToolsOverride;
+		this._isSubagent = config.subagentTools !== undefined;
+		this._toolRegistry = new SessionToolRegistry(
+			config.allowedToolNames,
+			config.excludedToolNames,
+			config.subagentTools,
+		);
+		this._tasks = new SessionTasks({
+			history: this.sessionManager,
+			queue: this._deliveries,
+			hasSteering: () => this.agent.hasQueuedMessages("steering"),
+			wake: () => {
+				void this._wakeForDelivery()?.catch((error: unknown) => console.error("Task notification failed:", error));
+			},
+			definition: (name) => this._toolRegistry.getDefinition(name),
+			declared: (name) => !this._hiddenDeclarations.has(name) && this.agent.state.tools.some((t) => t.name === name),
+			execute: (parent, name, args, options) => this._executeNestedToolCall(parent, name, args, options),
+			finalize: (execution, result) => this._finalizeTask(execution, result),
+			usage: (usage, id, provider, model) => {
+				const entry = this.sessionManager.appendUsage("task", provider, model, usage, id);
+				this._emit({ type: "entry_appended", entry });
+			},
+		});
+		const base = config.baseToolsOverride
+			? Object.values(config.baseToolsOverride).map(createToolDefinitionFromAgentTool)
+			: createTaskTools();
+		this._baseToolDefinitions = new Map(base.map((definition) => [definition.name, definition]));
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 
-		// Always subscribe to agent events for internal handling
-		// (session persistence, extensions, auto-compaction, retry logic)
-		this._unsubscribeAgent = this.agent.subscribe(this._handleAgentEvent);
-		this._installAgentToolHooks();
+		this.agent.host = {
+			commitMessage: this._commitMessage,
+			onEvent: this._handleAgentEvent,
+			onSteer: () => this._deliveries.interruptWait(),
+		};
+		// The agent and nested calls share hooks that read the current runner after reload.
+		this.agent.beforeToolCall = this._beforeToolCall;
+		this.agent.afterToolCall = this._afterToolCall;
+		this.agent.prepareToolResultMessage = (execution, message) => {
+			if (this._tasks.commits.prepare(execution, message)) return;
+			const summary = this._nestedToolCalls?.takeRecord(execution);
+			if (summary?.calls) message.nestedCalls = summary.calls;
+			if (summary?.usage) {
+				message.usage = message.usage ? combineUsage(message.usage, summary.usage) : summary.usage;
+			}
+		};
 		this._installAgentNextTurnRefresh();
 		this._installAgentRequestProjection();
 		this._installAgentBoundaryHooks();
@@ -672,11 +596,13 @@ export class AgentSession {
 		this._installAgentForcedPromptProjection();
 
 		this._buildRuntime({
-			activeToolNames: this._initialActiveToolNames,
-			includeAllExtensionTools: true,
+			activeToolNames:
+				config.initialActiveToolNames ??
+				(config.baseToolsOverride
+					? [...this._baseToolDefinitions.keys()]
+					: (this.settingsManager.getDefaultTools() ?? [...DEFAULT_TOOL_NAMES])),
 		});
-		if (this._usesDefaultTools) this._restoreToolsFromTranscript(this._defaultToolModifiers);
-		if (this._background.hasTasks) this._activateBackgroundControls();
+		if (this._usesDefaultTools) this._restoreToolsFromTranscript();
 	}
 
 	get modelRuntime(): ModelRuntime {
@@ -823,74 +749,88 @@ export class AgentSession {
 		return this.routedModel?.model ?? this.model;
 	}
 
-	/**
-	 * Install tool hooks once on the Agent instance.
-	 *
-	 * The callbacks read `this._extensionRunner` at execution time, so extension reload swaps in the
-	 * new runner without reinstalling hooks. Extension-specific tool wrappers are still used to adapt
-	 * registered tool execution to the extension context. Tool call and tool result interception now
-	 * happens here instead of in wrappers.
-	 */
-	private _installAgentToolHooks(): void {
-		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
-		// A receipt isn't the tool's output. The real result goes through the hook at completion.
-		this.agent.afterToolCall = (context) =>
-			this._background.isReceipt(context.result) ? Promise.resolve(undefined) : this._afterToolCall(context);
-	}
-
-	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
-	private async _beforeToolCall(
-		{ toolCall, args }: BeforeToolCallContext,
-		parentToolCallId?: string,
-	): Promise<BeforeToolCallResult | undefined> {
+	private readonly _beforeToolCall = async ({
+		execution,
+		args,
+		assistantMessage,
+	}: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> => {
+		this._tasks.register(execution, assistantMessage);
 		const runner = this._extensionRunner;
-		if (!runner.hasHandlers("tool_call")) {
-			return undefined;
-		}
+		if (!runner.hasHandlers("tool_call")) return undefined;
 
+		const { toolName, toolCallId, parentToolCallId } = execution;
 		try {
-			return await runner.emitToolCall({
-				type: "tool_call",
-				toolName: toolCall.name,
-				toolCallId: toolCall.id,
-				...(parentToolCallId ? { parentToolCallId } : {}),
-				input: args as Record<string, unknown>,
-			});
+			return await runner.emitToolCall(
+				{
+					type: "tool_call",
+					toolName,
+					toolCallId,
+					...(parentToolCallId ? { parentToolCallId } : {}),
+					input: args as Record<string, unknown>,
+				},
+				execution,
+			);
 		} catch (err) {
 			if (err instanceof Error) {
 				throw err;
 			}
 			throw new Error(`Extension failed, blocking execution: ${String(err)}`);
 		}
+	};
+
+	private readonly _afterToolCall = async (
+		context: AfterToolCallContext,
+	): Promise<AfterToolCallResult | undefined> => {
+		const closing = this._tasks.closeChildren(context.execution);
+		if (closing) await closing;
+		const receipt = this._tasks.commits.skipHooks(context.execution, context.result);
+		return this._processToolResult(context, receipt ? "receipt" : "result");
+	};
+
+	/** Background notifications still use the initiating tool's hook and image policy. */
+	private async _finalizeTask(execution: ToolExecution, result: AgentToolResult<unknown>) {
+		const summary = this._nestedToolCalls?.takeRecord(execution);
+		const after = await this._processToolResult({
+			execution,
+			args: execution.args,
+			result,
+			isError: result.isError === true,
+		});
+		const usage = after?.usage ?? result.usage;
+		return {
+			content: after?.content ?? result.content,
+			isError: after?.isError ?? result.isError,
+			details: after?.details ?? result.details,
+			usage: summary?.usage && usage ? combineUsage(usage, summary.usage) : (summary?.usage ?? usage),
+			nestedCalls: summary?.calls,
+		};
 	}
 
-	/** `tool_result` handlers and image normalization. `parentToolCallId` is set for calls another tool made. */
-	private async _afterToolCall(
-		{
-			toolCall,
-			args,
-			result,
-			isError,
-		}: Pick<AfterToolCallContext, "args" | "result" | "isError"> & {
-			toolCall: Pick<AfterToolCallContext["toolCall"], "id" | "name">;
-		},
-		parentToolCallId?: string,
-	): Promise<AfterToolCallResult | undefined> {
+	private readonly _processToolResult = async (
+		{ execution, args, result, isError }: Pick<AfterToolCallContext, "execution" | "args" | "result" | "isError">,
+		kind: "receipt" | "result" = "result",
+	): Promise<AfterToolCallResult | undefined> => {
 		const runner = this._extensionRunner;
-		const hookResult = runner.hasHandlers("tool_result")
-			? await runner.emitToolResult({
-					type: "tool_result",
-					toolName: toolCall.name,
-					toolCallId: toolCall.id,
-					...(parentToolCallId ? { parentToolCallId } : {}),
-					input: args as Record<string, unknown>,
-					content: result.content,
-					details: result.details,
-					...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
-					isError,
-					usage: result.usage,
-				})
-			: undefined;
+		const { toolName, toolCallId, parentToolCallId } = execution;
+		// Receipts may include progress images, but only the actual result runs this tool's hook.
+		const hookResult =
+			kind === "result" && runner.hasHandlers("tool_result")
+				? await runner.emitToolResult(
+						{
+							type: "tool_result",
+							toolName,
+							toolCallId,
+							...(parentToolCallId ? { parentToolCallId } : {}),
+							input: args as Record<string, unknown>,
+							content: result.content,
+							details: result.details,
+							...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
+							isError,
+							usage: result.usage,
+						},
+						execution,
+					)
+				: undefined;
 
 		const content = hookResult?.content ?? result.content ?? [];
 		// Runs after the extension hook so images injected or replaced by extensions are normalized too.
@@ -912,46 +852,38 @@ export class AgentSession {
 			isError: hookResult?.isError ?? isError,
 			usage: hookResult?.usage,
 		};
-	}
+	};
 
 	/**
-	 * Run a call that the tool call `parentToolCallId` made through `ctx.executeTool()`. It goes
+	 * Run a call that `parent` made through `ctx.executeTool()`. It goes
 	 * through the agent's tool pipeline with the session's hooks, against the callable tools.
 	 */
 	private async _executeNestedToolCall(
-		parentToolCallId: string,
+		parent: ToolExecution,
 		name: string,
 		args: unknown,
 		options: ExecuteToolOptions,
 	): Promise<AgentToolCallOutcome> {
 		this._nestedToolCalls ??= new NestedToolCallRunner({
+			link: (caller, child) => this._tasks.link(caller, child),
 			getTools: () => this._getCallableTools(),
 			isSequential: () => this.agent.toolExecution === "sequential",
-			runToolCall: (toolCall, parentId, signal, onUpdate) => {
+			getCallContext: () => {
 				const assistantMessage = this._findLastAssistantMessage();
-				if (!assistantMessage) {
-					return Promise.resolve({
-						toolCall,
-						result: { content: [{ type: "text", text: "No assistant message issued this call" }], details: {} },
-						isError: true,
-					});
-				}
-				return runToolCall(toolCall, {
-					tools: this._getCallableTools(),
+				if (!assistantMessage) return undefined;
+				return {
 					assistantMessage,
 					context: { messages: this.agent.state.messages, tools: this.agent.state.tools },
-					beforeToolCall: (context) => this._beforeToolCall(context, parentId),
-					afterToolCall: (context) => this._afterToolCall(context, parentId),
-					signal,
-					onUpdate,
-				});
+					beforeToolCall: this._beforeToolCall,
+					afterToolCall: this._afterToolCall,
+				};
 			},
 			emit: async (event) => {
 				await this._extensionRunner.emit(event);
 				this._emit(event);
 			},
 		});
-		return this._nestedToolCalls.execute(parentToolCallId, name, args, options);
+		return this._nestedToolCalls.execute(parent, name, args, options);
 	}
 
 	/** Whether `projection`, the current session projection, exceeds the compaction threshold of `model`. */
@@ -984,7 +916,7 @@ export class AgentSession {
 				const projection = this.sessionManager.buildSessionProjection();
 				const canonicalContext = {
 					...request.context,
-					messages: projection.messages,
+					messages: this._tasks.project(projection),
 					// Messages declare the provider-visible loadout; context.tools keeps executable implementations.
 					tools: this.agent.state.tools.slice(),
 				};
@@ -1017,11 +949,16 @@ export class AgentSession {
 				failed,
 				state,
 			});
+			if (signal?.aborted || this._closed) return;
 			if (route.state !== undefined && route.state !== state) {
 				const data: VirtualModelStateData = { provider: model.provider, modelId: model.id, state: route.state };
-				const entry = this.sessionManager.getEntry(
-					this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data),
-				);
+				let id: string;
+				try {
+					id = this.sessionManager.appendCustomEntry(VIRTUAL_MODEL_STATE_ENTRY, data);
+				} catch (error) {
+					throw new AgentHostError(error);
+				}
+				const entry = this.sessionManager.getEntry(id);
 				if (entry) this._emit({ type: "entry_appended", entry });
 			}
 			// The route stands: the router already decided this request. The state entry does not change
@@ -1081,12 +1018,14 @@ export class AgentSession {
 			const extensionContinue = await this._dispatchTurnEndBoundary(turn.message, turn.toolResults);
 			const previousDecision = await previousFinishTurn?.(turn, signal);
 			if (previousDecision?.action === "end") return previousDecision;
+			// Only request continuation here. Preparation can still abort or fail before a write.
 			if (
 				extensionContinue ||
 				previousDecision?.action === "continue" ||
-				(!this._agentRunAbortRequested && this._background.hasPending)
-			)
+				(this._lastActivityOutcome === "completed" && !signal?.aborted && this._deliveries.preview())
+			) {
 				return { action: "continue" };
+			}
 			return undefined;
 		};
 	}
@@ -1098,8 +1037,6 @@ export class AgentSession {
 				? async (_turn: PrepareNextTurnContext, signal?: AbortSignal) => await this.agent.prepareNextTurn?.(signal)
 				: undefined);
 		this.agent.prepareNextTurnWithContext = async (turn, signal) => {
-			// Commit interrupted tools before stopping. Do not make another request just to report their abort.
-			if (turn.toolResults.length > 0) signal?.throwIfAborted();
 			const context = await this._compactBeforeNextAssistantResponse(turn.context);
 			const previousSnapshot = await previousPrepareNextTurnWithContext?.({ ...turn, context }, signal);
 			const nextContext = previousSnapshot?.context ?? context;
@@ -1107,16 +1044,14 @@ export class AgentSession {
 			const options = normalizeBuildSystemPromptOptions({
 				...runOptions,
 				selectedTools: this.getActiveToolNames(),
-				toolSnippets: { ...this._baseSystemPromptOptions.toolSnippets, ...runOptions.toolSnippets },
-				toolGuidelines: { ...this._baseSystemPromptOptions.toolGuidelines, ...runOptions.toolGuidelines },
 			});
 			const updateMessage = this._preparePromptAndToolLoadout(options, nextContext.messages);
 			// Keep session.systemPrompt and ctx.getSystemPrompt() in step with what the provider sees.
 			this._runSystemPromptOptions = options;
 			const messages = [...(previousSnapshot?.messages ?? [])];
 			if (updateMessage) messages.push(updateMessage);
-			const background = !signal?.aborted && this._background.message();
-			if (background) messages.push(background);
+			const notifications = this._deliveries.select();
+			if (notifications) messages.push(...notifications);
 
 			return {
 				...previousSnapshot,
@@ -1222,6 +1157,7 @@ export class AgentSession {
 	}
 
 	private _commitBoundaryDrafts(drafts: SessionBoundaryDraft[]): void {
+		if (this.agent.host?.commitMessage !== this._commitMessage) return;
 		const appended = this._applyBoundaryDrafts(this.sessionManager, drafts);
 		this._refreshFinalizedContext();
 		for (const entry of appended) this._emit({ type: "entry_appended", entry });
@@ -1235,18 +1171,28 @@ export class AgentSession {
 		});
 	}
 
-	/** Emit an event to all listeners */
+	/** Session observers do not participate in commits or delay the run. */
 	private _emit(event: AgentSessionEvent): void {
-		for (const l of this._eventListeners) {
-			l(event);
+		for (const listener of this._eventListeners) {
+			try {
+				// Public void callbacks may actually return promises or incidental values like Array.push's length.
+				const result: unknown = listener(event);
+				if (result !== null && typeof result === "object" && "then" in result) {
+					void Promise.resolve(result).catch((error: unknown) => {
+						console.error(`Session listener error (${event.type}):`, error);
+					});
+				}
+			} catch (error) {
+				console.error(`Session listener error (${event.type}):`, error);
+			}
 		}
 	}
 
 	private _emitQueueUpdate(): void {
 		this._emit({
 			type: "queue_update",
-			steering: [...this._steeringMessages],
-			followUp: [...this._followUpMessages],
+			steering: this.getSteeringMessages(),
+			followUp: this.getFollowUpMessages(),
 		});
 	}
 
@@ -1265,80 +1211,147 @@ export class AgentSession {
 		return this._idleWaitPromise;
 	}
 
-	private _resolveIdleWaitIfIdle(): void {
-		this._scheduleBackgroundWake();
-		if (!this.isIdle || !this._resolveIdleWait) {
-			return;
+	private _assertOpen(): void {
+		if (this._closed) throw new Error("Session is closed");
+	}
+
+	private _assertCanPrompt(): void {
+		this._assertOpen();
+		if (this._phase === "reloading") throw new Error("Wait for reload to finish before prompting.");
+		if (this._compactionAbortController || this._branchSummaryAbortController) {
+			throw new Error(
+				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
+			);
 		}
+	}
+
+	private get _inputReserved(): boolean {
+		return this._promptPreflightCount > 0 || this._settledPrompts.blocksCaller;
+	}
+
+	private get _available(): boolean {
+		// Settled hooks see an idle session, but no wakeup or external waiter may pass them.
+		return this._phase === "idle" && !this._inputReserved && !this.isCompacting;
+	}
+
+	private get _deferStart(): boolean {
+		return this._phase === "settling" || (this._phase === "idle" && this._settledPrompts.blocksCaller);
+	}
+
+	private _wakeForDelivery(): Promise<void> | undefined {
+		// A child may consume notifications during its run but cannot start another run on its own.
+		if (this._isSubagent || this._closed || this._settledPrompts.busy || !this._available) return;
+		const first = this._deliveries.preview()?.[0];
+		if (first) return this._startRun({ messageType: "custom", message: first });
+	}
+
+	/** Release a reservation only after giving eligible work a chance to take it synchronously. */
+	private _releaseSession(): Promise<void> | undefined {
+		if (this._settledPrompts.busy || !this._available) return;
+		const wake = this._wakeForDelivery();
+		if (wake) return wake.catch((error: unknown) => console.error("Session notification failed:", error));
 		const resolve = this._resolveIdleWait;
 		this._idleWaitPromise = undefined;
 		this._resolveIdleWait = undefined;
-		resolve();
+		resolve?.();
 	}
 
 	private async _emitAgentSettled(): Promise<void> {
-		this._cacheWarmer?.onAgentSettled();
-		this._isAgentRunActive = false;
-		this._isEmittingAgentSettled = true;
+		this._phase = "settling";
+		// A child has one run. Close admission before settled hooks can schedule another one.
+		if (this._isSubagent) this._closed = true;
 		try {
+			if (!this._closed) this._cacheWarmer?.onAgentSettled();
 			const aborted = this._agentRunAbortRequested;
-			await this._extensionRunner.emit({ type: "agent_settled", aborted });
+			if (this._extensionRunner.hasHandlers("agent_settled")) {
+				await this._settledPrompts.runHandlers(async () => {
+					await this._extensionRunner.emit({ type: "agent_settled", aborted });
+				});
+			}
 			this._emit({ type: "agent_settled", aborted });
+		} catch (error) {
+			console.error("Session settlement failed:", error);
 		} finally {
-			this._isEmittingAgentSettled = false;
+			this._phase = "idle";
 		}
 
-		const deferred = this._deferredSettledActions.splice(0);
-		if (deferred.length > 0) {
-			try {
-				for (const action of deferred) await action();
-			} finally {
-				this._resolveIdleWaitIfIdle();
-			}
-			return;
-		}
-		this._resolveIdleWaitIfIdle();
+		if (this._settledPrompts.busy) await this._settledPrompts.drain();
+		await this._releaseSession();
 	}
 
-	/** Internal handler for agent events - shared by subscribe and reconnect */
+	/** Extensions may replace a draft. Only the accepted message reaches the loop and observers. */
+	private readonly _commitMessage = async (draft: AgentMessage): Promise<AgentMessage> => {
+		const replacement = await this._extensionRunner.emitMessageEnd({ type: "message_end", message: draft });
+		// Synchronous disposal may have detached this session while an extension was awaiting.
+		if (this.agent.host?.commitMessage !== this._commitMessage) return draft;
+		let message = replacement ?? draft;
+		// Untyped extension replacements may have null/missing content.
+		if (
+			replacement &&
+			(replacement.role === "user" ||
+				replacement.role === "assistant" ||
+				replacement.role === "toolResult" ||
+				replacement.role === "custom") &&
+			replacement.content == null
+		) {
+			message = { ...replacement, content: [] };
+		}
+
+		const onWriteFailure = this._tasks.commits.guardWrite(draft, this.sessionManager, this._deliveries);
+		let entryId: string | undefined;
+		try {
+			if (message.role === "custom") {
+				entryId = this.sessionManager.appendCustomMessageEntry(
+					message.customType,
+					message.content,
+					message.display,
+					message.details,
+				);
+			} else if (
+				message.role === "system" ||
+				message.role === "user" ||
+				message.role === "assistant" ||
+				message.role === "toolResult"
+			) {
+				entryId = this.sessionManager.appendMessage(message);
+			}
+		} catch (error) {
+			onWriteFailure?.();
+			throw error;
+		}
+		// Bash executions and summaries have their own session entries.
+		if (entryId) this._entryIdsByMessage.set(message, entryId);
+		if (draft === this._deliveringInput) {
+			this._steeringMessages.delete(draft);
+			this._followUpMessages.delete(draft);
+			this._deliveringInput = undefined;
+		}
+		if (draft.role === "custom") this._deliveries.accept(draft);
+		if (entryId) this._tasks.commits.accept(draft, message, entryId);
+		if (draft === this._pendingNextTurnMessages[0]) this._pendingNextTurnMessages.shift();
+		return message;
+	};
+
+	/** Coordinate the run and forward events after any corresponding message commit. */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
-		// Record the calls a tool made through ctx.executeTool() and their usage on its result message.
-		if (this._nestedToolCalls) {
-			if (
-				event.type === "message_start" &&
-				event.message.role === "toolResult" &&
-				!isBackgroundReceipt(event.message.details)
-			) {
-				const message = event.message;
-				const summary = this._nestedToolCalls.takeRecord(message.toolCallId);
-				if (summary?.calls) message.nestedCalls = summary.calls;
-				if (summary?.usage) {
-					message.usage = message.usage ? combineUsage(message.usage, summary.usage) : summary.usage;
-				}
-			} else if (event.type === "agent_end" && !this._background.hasRunning) {
-				this._nestedToolCalls.clear();
+		if (event.type === "agent_end") {
+			this._deliveries.release();
+			await this._tasks.endTurn();
+			if (!this._tasks.hasWork) this._nestedToolCalls?.clear();
+			// A rejected commit leaves the input in the core queue. Make it visible again.
+			if (this._deliveringInput) {
+				this._deliveringInput = undefined;
+				this._emitQueueUpdate();
 			}
 		}
-		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
-		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempted = false;
-			const messageText = contentText(event.message.content, "");
-			// Check steering queue first
-			const steeringIndex = this._steeringMessages.indexOf(messageText);
-			if (steeringIndex !== -1) {
-				this._steeringMessages.splice(steeringIndex, 1);
+			if (this._steeringMessages.has(event.message) || this._followUpMessages.has(event.message)) {
+				this._deliveringInput = event.message;
 				this._emitQueueUpdate();
-			} else {
-				// Check follow-up queue
-				const followUpIndex = this._followUpMessages.indexOf(messageText);
-				if (followUpIndex !== -1) {
-					this._followUpMessages.splice(followUpIndex, 1);
-					this._emitQueueUpdate();
-				}
 			}
 			// Normalize queued images at delivery, before events and persistence see the message,
 			// so they get the same resize as idle prompts with the current model's limits (#11738).
@@ -1352,48 +1365,17 @@ export class AgentSession {
 		await this._emitExtensionEvent(event);
 		this._emit(event.type === "agent_end" ? { ...event, willRetry: this._willRetryAfterAgentEnd(event) } : event);
 
-		// Handle session persistence
-		if (event.type === "message_end") {
-			let entryId: string | undefined;
-			// Check if this is a custom message from extensions
-			if (event.message.role === "custom") {
-				// Persist as CustomMessageEntry
-				entryId = this.sessionManager.appendCustomMessageEntry(
-					event.message.customType,
-					event.message.content,
-					event.message.display,
-					event.message.details,
-				);
-			} else if (
-				event.message.role === "system" ||
-				event.message.role === "user" ||
-				event.message.role === "assistant" ||
-				event.message.role === "toolResult"
-			) {
-				// Regular LLM message - persist as SessionMessageEntry
-				entryId = this.sessionManager.appendMessage(event.message);
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			const assistantMsg = event.message;
+			this._lastAssistantMessage = assistantMsg;
+			if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
+				this._overflowRecoveryAttempted = false;
 			}
-			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
-			if (entryId) this._background.acknowledge(event.message);
-			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
-			if (event.message.role === "assistant") {
-				const assistantMsg = event.message as AssistantMessage;
-				this._lastAssistantMessage = assistantMsg;
-				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
-					this._overflowRecoveryAttempted = false;
-				}
-
-				// Reset retry counter immediately on successful assistant response
-				// This prevents accumulation across multiple LLM calls within a turn
-				if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
-					this._emit({
-						type: "auto_retry_end",
-						success: true,
-						attempt: this._retryAttempt,
-					});
-					this._retryAttempt = 0;
-				}
+			// A successful intermediate turn also ends a retry sequence.
+			if (assistantMsg.stopReason !== "error" && this._retryAttempt > 0) {
+				this._emit({ type: "auto_retry_end", success: true, attempt: this._retryAttempt });
+				this._retryAttempt = 0;
 			}
 		}
 
@@ -1493,23 +1475,6 @@ export class AgentSession {
 		return undefined;
 	}
 
-	private _replaceMessageInPlace(target: AgentMessage, replacement: AgentMessage): void {
-		// Agent-core stores the finalized message object in its state before emitting message_end.
-		// SessionManager persistence happens later in _handleAgentEvent() with event.message.
-		// Mutating this object in place keeps agent state, later turn/agent events, listeners,
-		// and the eventual SessionManager.appendMessage(event.message) persistence in sync.
-		if (target === replacement) {
-			return;
-		}
-
-		const targetRecord = target as unknown as Record<string, unknown>;
-		for (const key of Object.keys(targetRecord)) {
-			delete targetRecord[key];
-		}
-		Object.assign(targetRecord, replacement);
-	}
-
-	/** Emit extension events based on agent events */
 	private async _emitExtensionEvent(event: AgentEvent): Promise<void> {
 		if (event.type === "agent_start") {
 			this._turnIndex = 0;
@@ -1523,6 +1488,8 @@ export class AgentSession {
 				timestamp: Date.now(),
 			};
 			await this._extensionRunner.emit(extensionEvent);
+		} else if (event.type === "turn_cancelled") {
+			await this._extensionRunner.emit({ type: "turn_cancelled", turnIndex: this._turnIndex++ });
 		} else if (event.type === "turn_end") {
 			if (event.message.role === "assistant" && !this._boundaryDispatchedMessages.delete(event.message)) {
 				await this._dispatchTurnEndBoundary(event.message, event.toolResults);
@@ -1541,25 +1508,6 @@ export class AgentSession {
 				assistantMessageEvent: event.assistantMessageEvent,
 			};
 			await this._extensionRunner.emit(extensionEvent);
-		} else if (event.type === "message_end") {
-			const extensionEvent: MessageEndEvent = {
-				type: "message_end",
-				message: event.message,
-			};
-			const replacement = await this._extensionRunner.emitMessageEnd(extensionEvent);
-			if (replacement) {
-				// Untyped extension handlers can return messages with null/missing content;
-				// normalize so it never enters agent state or session history.
-				const normalized =
-					(replacement.role === "user" ||
-						replacement.role === "assistant" ||
-						replacement.role === "toolResult" ||
-						replacement.role === "custom") &&
-					replacement.content == null
-						? ({ ...replacement, content: [] } as AgentMessage)
-						: replacement;
-				this._replaceMessageInPlace(event.message, normalized);
-			}
 		} else if (event.type === "tool_execution_start") {
 			const extensionEvent: ToolExecutionStartEvent = {
 				type: "tool_execution_start",
@@ -1592,7 +1540,7 @@ export class AgentSession {
 
 	/**
 	 * Subscribe to agent events.
-	 * Session persistence is handled internally (saves messages on message_end).
+	 * message_end observes the final message after the session accepted it.
 	 * Multiple listeners can be added. Returns unsubscribe function for this listener.
 	 */
 	subscribe(listener: AgentSessionEventListener): () => void {
@@ -1607,20 +1555,17 @@ export class AgentSession {
 		};
 	}
 
-	/** Disconnect from agent events during disposal. */
-	private _disconnectFromAgent(): void {
-		if (this._unsubscribeAgent) {
-			this._unsubscribeAgent();
-			this._unsubscribeAgent = undefined;
-		}
-	}
-
 	/**
 	 * Remove all listeners and disconnect from agent.
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
-		this._settleController?.abort();
+		this._closed = true;
+		void this._tasks.close();
+		this._inputEpoch++;
+		this._agentRunAbortRequested = true;
+		this._deliveries.clear();
+		this._settledPrompts.cancel("Session is closed");
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -1631,14 +1576,10 @@ export class AgentSession {
 			// Dispose must succeed even if an abort hook throws.
 		}
 
-		this._backgroundPaused = true;
-		clearImmediate(this._backgroundWake);
-		this._subagents?.dispose();
-		this._background.reset();
 		this._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
-		this._disconnectFromAgent();
+		if (this.agent.host?.onEvent === this._handleAgentEvent) this.agent.host = undefined;
 		this._eventListeners = [];
 		if (this._cacheWarmer) {
 			this._cacheWarmer.onWarmed = undefined;
@@ -1659,66 +1600,6 @@ export class AgentSession {
 	/** Full agent state */
 	get state(): AgentState {
 		return this.agent.state;
-	}
-
-	/** Running tasks and recent outcomes on the active branch, without consuming results. */
-	getBackgroundTasks(): readonly BackgroundTaskInfo[] {
-		return this._background.list();
-	}
-
-	/** Cancel a detached call without interrupting a model request. */
-	cancelBackgroundTask(id: string): boolean {
-		return this._background.cancel(id);
-	}
-
-	/** Subscribe to background status changes. */
-	subscribeBackgroundTasks(listener: () => void): () => void {
-		return this._background.subscribe(listener);
-	}
-
-	private _activateBackgroundControls(): void {
-		// Do not refresh the whole registry: reapplying an allowlist can reactivate tools an extension disabled.
-		const names = this.getActiveToolNames();
-		for (const control of createBackgroundControls(this._background)) {
-			const name = control.name;
-			if (name === "task_control" && !this._background.hasOrdinaryTasks) continue;
-			if (!this._isAllowedTool(name) || this._removedDefaultTools.has(name)) continue;
-			const registered = this._toolDefinitions.get(name);
-			if (registered && registered.definition !== this._baseToolDefinitions.get(name)) continue;
-			if (!registered) {
-				this._baseToolDefinitions.set(name, control);
-				this._toolDefinitions.set(name, {
-					definition: control,
-					background: control.background,
-					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
-				});
-				const tool = wrapToolDefinition(control);
-				this._toolRegistry.set(name, tool);
-				this._modelTools.set(name, tool);
-			}
-			if (!names.includes(name)) names.push(name);
-		}
-		this._setActiveTools(names);
-	}
-
-	/** Allow a simultaneous user prompt to collect the batch instead of starting a competing run. */
-	private _scheduleBackgroundWake(): void {
-		if (this._backgroundPaused || this._backgroundWake || !this.isIdle || !this._background.hasPending) return;
-		this._backgroundWake = setImmediate(() => {
-			this._backgroundWake = undefined;
-			if (this._backgroundPaused || !this.isIdle || this._promptPreflightCount || this._isEmittingAgentSettled)
-				return;
-			const message = this._background.message();
-			if (!message) return;
-			void this._startRun({ messageType: "custom", message }).catch((error) => {
-				this._backgroundPaused = true;
-				this._extensionRunner.emitError({
-					extensionPath: "<background>",
-					event: "background_result",
-					error: String(error),
-				});
-			});
-		});
 	}
 
 	/** Current cache-warming state and the policy inputs that produced it. */
@@ -1752,12 +1633,12 @@ export class AgentSession {
 
 	/** Whether the session is currently processing an agent run or post-run continuation. */
 	get isStreaming(): boolean {
-		return this._isAgentRunActive;
+		return this._phase === "running";
 	}
 
 	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */
 	get isIdle(): boolean {
-		return !this._isAgentRunActive && !this.isCompacting;
+		return this._available || (this._phase === "settling" && !this.isCompacting && !this._promptPreflightCount);
 	}
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
@@ -1787,24 +1668,14 @@ export class AgentSession {
 	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
-		return Array.from(this._toolDefinitions.values()).map(({ definition, background, sourceInfo }) => ({
-			background,
-			name: definition.name,
-			description: definition.description,
-			parameters: definition.parameters,
-			outputSchema: definition.outputSchema,
-			promptGuidelines: definition.promptGuidelines,
-			exposure: this._getToolExposure(definition.name),
-			...(definition.namespace ? { namespace: definition.namespace } : {}),
-			...(definition.annotations ? { annotations: { ...definition.annotations } } : {}),
-			...(definition.reachesTools ? { reachesTools: definition.reachesTools } : {}),
-			sourceInfo,
-		}));
+		return this._toolRegistry.getAllTools();
 	}
 
 	getToolDefinition(name: string): ToolDefinition | undefined {
-		return this._toolDefinitions.get(name)?.definition;
+		return this._toolRegistry.getDefinition(name);
 	}
+
+	private readonly _fileOperationFor = (name: string) => this.getToolDefinition(name)?.fileOperation;
 
 	/**
 	 * Set active tools by name.
@@ -1831,95 +1702,16 @@ export class AgentSession {
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
 	}
 
-	/**
-	 * Whether `--tools` and `--exclude-tools` keep the tool registered. MCP tools stay registered
-	 * unless the allowlist filters them (see `_allowlistFiltersMcp`).
-	 */
-	private _isAllowedTool(name: string): boolean {
-		if (this._excludedTools?.(name)) return false;
-		if (!this._allowedTools || this._allowedTools(name)) return true;
-		return !this._allowlistFiltersMcp && isMcpToolName(name);
+	private _getCallableTools(): AgentTool[] {
+		return this._toolRegistry.getCallableTools(this.agent.state.tools);
 	}
 
-	/**
-	 * Whether the tool may be active, which declares it to the model. MCP tools the allowlist keeps
-	 * without matching them are only for codemode and tool_search: they may be declared only when
-	 * tool_search can load them (non-`direct` exposure and tool_search registered). This also applies
-	 * to tools restored from the transcript or set by extensions.
-	 */
-	private _isActivatable(name: string): boolean {
-		if (!this._allowedTools || this._allowedTools(name) || !isMcpToolName(name)) return true;
-		return this._getToolExposure(name) !== "direct" && this._toolRegistry.has("tool_search");
-	}
-
-	private _getToolExposure(name: string): ToolExposure {
-		return this._toolDefinitions.get(name)?.definition.exposure ?? "direct";
-	}
-
-	/**
-	 * Tools callable through `ctx.executeTool()`: the active `direct` tools and every registered
-	 * `codemode` or `deferred` tool.
-	 */
-	private _getCallableTools(active: ReadonlySet<string> = new Set(this.getActiveToolNames())): AgentTool[] {
-		return [...this._toolRegistry.values()].filter((tool) => {
-			const exposure = this._getToolExposure(tool.name);
-			return exposure === "codemode" || exposure === "deferred" || (exposure === "direct" && active.has(tool.name));
-		});
-	}
-
-	/**
-	 * Set the agent's tools for the given active tool names and return them. The active tools are
-	 * the registered, non-hidden ones; they are declared to the model. Active tools with a
-	 * `prepareLoadout` hook can change the declared descriptions and hide declarations from
-	 * requests (see {@link _installHiddenDeclarationsProjection}).
-	 *
-	 * The active tools are a set: tools that stay active keep their current order and newly active
-	 * ones are appended, so reordering the same names does not change the prompt (#11495).
-	 */
 	private _applyToolLoadout(toolNames: string[]): AgentTool[] {
-		const requested = new Set(toolNames);
-		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
-		const tools = [...new Set([...kept, ...requested])].flatMap((name) => {
-			const tool = this._modelTools.get(name);
-			return tool && this._getToolExposure(name) !== "hidden" && this._isActivatable(name) ? [tool] : [];
-		});
-		const hooks = tools.flatMap((tool) => {
-			const entry = this._toolDefinitions.get(tool.name);
-			return entry?.definition.prepareLoadout ? [entry] : [];
-		});
-		const hidden = new Set<string>();
-		let declared = tools;
-		if (hooks.length > 0) {
-			const loadout: ToolLoadout = {
-				declared: tools,
-				callable: this._getCallableTools(new Set(tools.map((tool) => tool.name))),
-				registered: [...this._toolRegistry.values()],
-				getExposure: (name) => this._getToolExposure(name),
-				getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
-				getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
-			};
-			const descriptions = new Map<string, string>();
-			for (const { definition, sourceInfo } of hooks) {
-				try {
-					const changes = definition.prepareLoadout?.(loadout);
-					for (const [name, description] of Object.entries(changes?.descriptions ?? {})) {
-						descriptions.set(name, description);
-					}
-					for (const name of changes?.hiddenDeclarations ?? []) hidden.add(name);
-				} catch (error) {
-					this._extensionRunner.emitError({
-						extensionPath: sourceInfo.path,
-						event: "prepare_loadout",
-						error: error instanceof Error ? error.message : String(error),
-						stack: error instanceof Error ? error.stack : undefined,
-					});
-				}
-			}
-			declared = tools.map((tool) => {
-				const description = descriptions.get(tool.name);
-				return description === undefined ? tool : { ...tool, description };
-			});
-		}
+		const { declared, hidden } = this._toolRegistry.prepareLoadout(
+			toolNames,
+			this.agent.state.tools,
+			this._extensionRunner,
+		);
 		this._hiddenDeclarations = hidden;
 		this.agent.state.tools = declared;
 		return declared;
@@ -1979,39 +1771,7 @@ export class AgentSession {
 		return this._resourceLoader.getPrompts().prompts;
 	}
 
-	private _normalizePromptSnippet(text: string | undefined): string | undefined {
-		if (!text) return undefined;
-		const oneLine = text
-			.replace(/[\r\n]+/g, " ")
-			.replace(/\s+/g, " ")
-			.trim();
-		return oneLine.length > 0 ? oneLine : undefined;
-	}
-
-	private _normalizePromptGuidelines(guidelines: string[] | undefined): string[] {
-		if (!guidelines || guidelines.length === 0) {
-			return [];
-		}
-
-		const unique = new Set<string>();
-		for (const guideline of guidelines) {
-			const normalized = guideline.trim();
-			if (normalized.length > 0) {
-				unique.add(normalized);
-			}
-		}
-		return Array.from(unique);
-	}
-
 	private _rebuildSystemPrompt(toolNames: string[]): void {
-		const validToolNames = toolNames.filter((name) => this._toolRegistry.has(name));
-		const toolSnippets: Record<string, string> = {};
-		for (const name of this._toolRegistry.keys()) {
-			const snippet = this._toolPromptSnippets.get(name);
-			// Tools without a snippet are not listed.
-			if (snippet) toolSnippets[name] = snippet;
-		}
-
 		const loaderSystemPrompt = this._resourceLoader.getSystemPrompt();
 		const loaderAppendSystemPrompt = this._resourceLoader.getAppendSystemPrompt();
 		const appendSystemPrompt = loaderAppendSystemPrompt.length > 0 ? loaderAppendSystemPrompt.join("\n\n") : "";
@@ -2024,10 +1784,8 @@ export class AgentSession {
 			contextFiles: loadedContextFiles,
 			customPrompt: loaderSystemPrompt,
 			appendSystemPrompt,
-			selectedTools: validToolNames,
+			...this._toolRegistry.getPromptOptions(toolNames),
 			hiddenTools: [...this._hiddenDeclarations],
-			toolSnippets,
-			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
 		});
 	}
 
@@ -2046,6 +1804,18 @@ export class AgentSession {
 		messages: AgentMessage[] = this.agent.state.messages,
 	): SystemMessage | undefined {
 		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
+		// Preserve per-run overrides for unchanged tools, never for a different tool reusing a name.
+		if (this._changedToolBindings.size) {
+			const base = this._baseSystemPromptOptions;
+			for (const name of this._changedToolBindings) {
+				if (base.toolSnippets[name]) options.toolSnippets[name] = base.toolSnippets[name];
+				else delete options.toolSnippets[name];
+				if (base.toolGuidelines[name]) options.toolGuidelines[name] = base.toolGuidelines[name];
+				else delete options.toolGuidelines[name];
+			}
+			options.skillReaders = base.skillReaders;
+			this._changedToolBindings.clear();
+		}
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
 		const sections = diffSystemPromptSections(
@@ -2111,9 +1881,8 @@ export class AgentSession {
 	 * Restore the active tool loadout declared by the session transcript, if it declares one.
 	 * Tools reachable only from other tools are never declared, but they do not depend on the active
 	 * set, so the transcript's declarations are the whole loadout.
-	 * @param modifiers `+name`/`-name` entries applied to the restored loadout.
 	 */
-	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
+	private _restoreToolsFromTranscript(): void {
 		this._pendingToolNames.clear();
 		this._restoredToolNames.clear();
 		// All system messages on the branch, including those before a compaction. Compaction snapshots
@@ -2129,26 +1898,23 @@ export class AgentSession {
 				.flatMap((message) => [...(message.toolsAdded ?? []), ...(message.toolsRemoved ?? [])])
 				.map((tool) => tool.name),
 		);
-		// Extension tools the branch never mentioned were registered after it recorded its loadout, so
-		// they are activated like newly registered tools. Built-in tools follow `defaultTools` instead.
-		const newTools = [...this._toolRegistry.keys()].filter(
-			(name) =>
-				!mentioned.has(name) && !this._baseToolDefinitions.has(name) && this._isActivatedOnRegistration(name),
-		);
+		// An older branch can predate a new default (such as wait). Add it only if the branch
+		// never made a choice about it. Extension registrations keep their own defaultActive.
+		const defaults = this._usesDefaultTools ? (this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES) : [];
+		const newTools = this._toolRegistry
+			.getDefaultActiveNames()
+			.filter(
+				(name) =>
+					!mentioned.has(name) &&
+					(this._baseToolDefinitions.get(name) !== this.getToolDefinition(name) || defaults.includes(name)),
+			);
 		// The recorded loadout plus the new tools, with `--tools +name`/`-name` applied.
-		const names = applyToolModifiers(
-			[...getCurrentTools(systemMessages).map((tool) => tool.name), ...newTools],
-			modifiers,
-		);
+		const recorded = getCurrentTools(systemMessages).map((tool) => tool.name);
+		const names = applyToolModifiers([...recorded, ...newTools], this._defaultToolModifiers);
 		// Recorded tools that are not registered yet, such as MCP tools of servers still connecting, are
 		// activated when they register. Excluded tools never register, so they are not kept pending.
-		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
-		this._restoredToolNames = new Set(
-			applyToolModifiers(
-				getCurrentTools(systemMessages).map((tool) => tool.name),
-				modifiers,
-			),
-		);
+		this._pendingToolNames = new Set(names.filter((name) => this._toolRegistry.isAllowed(name)));
+		this._restoredToolNames = new Set(applyToolModifiers(recorded, this._defaultToolModifiers));
 		// Ignores names that are not registered.
 		this._setActiveTools(names);
 	}
@@ -2164,31 +1930,38 @@ export class AgentSession {
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
 	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
-		this._isAgentRunActive = true;
-		this._backgroundPaused = false;
+		this._assertCanPrompt();
+		// An input hook may have started while streaming and resumed inside agent_settled.
+		if (this._deferStart) return this._settledPrompts.defer(() => this._startRun(trigger, onStarted));
+		this._phase = "running";
 		this._agentRunAbortRequested = false;
+		this._lastActivityOutcome = "completed";
+		this._deliveries.paused = false;
 		let messages: AgentMessage[];
 		try {
+			if (trigger.messageType === "custom") {
+				await this._validateModelAndAuth();
+				this._assertOpen();
+			}
 			messages = await this._prepareRun(trigger);
-		} catch (error) {
-			this._isAgentRunActive = false;
+			this._assertOpen();
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
-			this._resolveIdleWaitIfIdle();
+			onStarted?.();
+			// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
+			this._failedResponse = undefined;
+			this._recordSelection();
+			// The run records the loadout; drop restored tools that did not register by now.
+			this._pendingToolNames.clear();
+		} catch (error) {
+			this._phase = "idle";
+			this._deliveries.release();
+			this._deliveries.paused = true;
+			this._runSystemPromptOptions = undefined;
+			this._releaseSession();
 			throw error;
 		}
-		// Messages held while the run was starting go before its starting messages, as they would
-		// have while idle. No run exists yet, so they cannot split a tool call from its result.
-		this._flushPendingBashMessages();
-		this._flushPendingCustomMessages();
-		onStarted?.();
 
-		// Compaction before the prompt may have scheduled a retry; the new prompt replaces it.
-		this._failedResponse = undefined;
-		this._recordSelection();
-		// The run records the loadout in the transcript; restored tools that did not register by now
-		// are dropped, so a tool that never registers does not stay pending.
-		this._pendingToolNames.clear();
 		try {
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
@@ -2198,36 +1971,30 @@ export class AgentSession {
 					continue;
 				}
 				if (this._agentRunAbortRequested) break;
-				if (await this._runBeforeSettleBoundary()) {
-					if (this._agentRunAbortRequested) break;
-					await this.agent.continue();
-					continue;
-				}
-				if (this._agentRunAbortRequested || this._lastActivityOutcome !== "completed") break;
-				// The boundary may have explicitly left queued messages without runnable context.
-				if (this.agent.hasQueuedMessages()) break;
-				// Single-shot hosts cannot exit between the receipt and the final result.
-				if (this._waitForBackground && this._background.hasRunning) {
-					this._settleController = new AbortController();
-					try {
-						await this._background.wait(this._settleController.signal);
-					} finally {
-						this._settleController = undefined;
-					}
-				}
+				const resume = await this._runBeforeSettleBoundary();
 				if (this._agentRunAbortRequested) break;
-				const background = this._background.message();
-				if (background) await this.agent.prompt(background);
-				else if (this.agent.hasQueuedMessages()) await this.agent.continue();
-				else break;
+				// Parent steering can arrive between the last queue check and this continuation.
+				const lateSteering =
+					this._isSubagent &&
+					this._lastActivityOutcome === "completed" &&
+					this.agent.hasQueuedMessages("steering");
+				if (!resume && !lateSteering) break;
+				await this.agent.continue();
 			}
+			if (this._lastActivityOutcome !== "completed") this._deliveries.paused = true;
+			if (!this._closed) {
+				this._flushPendingBashMessages();
+				this._flushPendingCustomMessages();
+			}
+		} catch (error) {
+			this._deliveries.paused = true;
+			this._finishFailedRetry(error instanceof Error ? error.message : String(error));
+			throw error;
 		} finally {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
-			if (this._agentRunAbortRequested || this._lastActivityOutcome !== "completed") this._backgroundPaused = true;
+			if (this._agentRunAbortRequested) this._finishFailedRetry("Retry cancelled");
+			this._lastAssistantMessage = undefined;
 			this._failedResponse = undefined;
 			this._runSystemPromptOptions = undefined;
-			this._flushPendingBashMessages();
-			this._flushPendingCustomMessages();
 			await this._emitAgentSettled();
 		}
 	}
@@ -2235,7 +2002,7 @@ export class AgentSession {
 	/**
 	 * Prepare a run and return its starting messages: compact first when needed, emit
 	 * before_agent_start, apply the run's prompt options and tool loadout, and build the starting
-	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
+	 * message followed by pending nextTurn messages (consumed at commit) and handler messages, with a
 	 * system patch first when the prompt changed.
 	 */
 	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
@@ -2246,6 +2013,7 @@ export class AgentSession {
 			await this._checkCompaction(lastAssistant, false);
 		}
 
+		this._changedToolBindings.clear();
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
 		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
@@ -2271,13 +2039,14 @@ export class AgentSession {
 				timestamp: Date.now(),
 			});
 		}
-		if (trigger.messageType === "user" || trigger.message.customType !== BACKGROUND_RESULT) {
-			const background = this._background.message();
-			if (background) messages.push(background);
-		}
 		// Inject any pending "nextTurn" messages as context alongside the starting message
 		messages.push(...this._pendingNextTurnMessages);
-		this._pendingNextTurnMessages = [];
+		const notifications = this._deliveries.select();
+		if (notifications) {
+			for (const message of notifications) {
+				if (trigger.messageType !== "custom" || message !== trigger.message) messages.push(message);
+			}
+		}
 		for (const msg of result.messages) {
 			messages.push({
 				role: "custom",
@@ -2299,63 +2068,56 @@ export class AgentSession {
 		const message = this._lastAssistantMessage;
 		this._lastAssistantMessage = undefined;
 		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
+			this._finishFailedRetry("Retry cancelled");
 			return false;
 		}
 		if (!message) return this.agent.hasQueuedMessages();
 
 		if (this._isRetryableError(message) && (await this._prepareRetry(message))) {
-			if (this._agentRunAbortRequested) this._finishCancelledRetry();
+			if (this._agentRunAbortRequested) this._finishFailedRetry("Retry cancelled");
 			this._failedResponse = message;
 			return !this._agentRunAbortRequested;
 		}
 		if (this._agentRunAbortRequested) {
-			this._finishCancelledRetry();
+			this._finishFailedRetry("Retry cancelled");
 			return false;
 		}
 
-		if (message.stopReason === "error" && this._retryAttempt > 0) {
-			this._emit({
-				type: "auto_retry_end",
-				success: false,
-				attempt: this._retryAttempt,
-				finalError: message.errorMessage,
-			});
-			this._retryAttempt = 0;
-		}
+		if (message.stopReason === "error") this._finishFailedRetry(message.errorMessage);
 
 		if (await this._checkCompaction(message)) {
-			return !this._agentRunAbortRequested;
+			// Only an explicit recovery, not a queue left behind by a terminal error, can restart it.
+			return (
+				!this._agentRunAbortRequested &&
+				(this._lastActivityOutcome === "completed" || this._failedResponse === message)
+			);
 		}
 
 		// The low-level loop drains both queues before agent_end. Messages queued by
 		// agent_end handlers require a fresh run before pre-settlement handlers fire.
-		return !this._agentRunAbortRequested && this.agent.hasQueuedMessages();
+		return (
+			!this._agentRunAbortRequested && this._lastActivityOutcome === "completed" && this.agent.hasQueuedMessages()
+		);
 	}
 
 	private async _runBeforeSettleBoundary(): Promise<boolean> {
-		if (!this._extensionRunner.hasHandlers("agent_before_settle")) return this.agent.hasQueuedMessages();
-		// The low-level agent has already released its signal, but a boundary may still wait on work.
-		const controller = new AbortController();
-		this._settleController = controller;
-		try {
-			const result = await this._extensionRunner.emitBoundary(
-				{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
-				(entries) => this._buildBoundaryContext(entries, "agent_before_settle"),
-			);
-			this._commitBoundaryDrafts(result.entries);
-			this._flushPendingCustomMessages();
-			const finalContext = this._buildBoundaryContext([], "agent_before_settle");
-			if (controller.signal.aborted) return false;
-			const shouldContinue = result.continue || this.agent.hasQueuedMessages();
-			if (shouldContinue && !finalContext.canContinue) {
-				if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
-				return false;
-			}
-			return shouldContinue;
-		} finally {
-			this._settleController = undefined;
+		const allowQueue = this._lastActivityOutcome === "completed";
+		if (!this._extensionRunner.hasHandlers("agent_before_settle"))
+			return allowQueue && this.agent.hasQueuedMessages();
+		const result = await this._extensionRunner.emitBoundary(
+			{ type: "agent_before_settle", outcome: this._lastActivityOutcome },
+			(entries) => this._buildBoundaryContext(entries, "agent_before_settle"),
+		);
+		this._commitBoundaryDrafts(result.entries);
+		this._flushPendingCustomMessages();
+		const finalContext = this._buildBoundaryContext([], "agent_before_settle");
+		if (this._agentRunAbortRequested) return false;
+		const shouldContinue = result.continue || (allowQueue && this.agent.hasQueuedMessages());
+		if (shouldContinue && !finalContext.canContinue) {
+			if (result.continue) this._reportInvalidBoundaryContinuation("agent_before_settle");
+			return false;
 		}
+		return shouldContinue;
 	}
 
 	private async _runInputHandlers(
@@ -2411,9 +2173,12 @@ export class AgentSession {
 	 * @throws Error if no model selected or no API key available (when not streaming)
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
-		if (this._isEmittingAgentSettled) {
-			this._deferredSettledActions.push(async () => await this.prompt(text, options));
-			return;
+		this._assertOpen();
+		if (this._deferStart) {
+			this._assertCanPrompt();
+			if (this._settledPrompts.inHandler && this._deliveries.paused)
+				throw new Error("Cannot continue a stopped run from agent_settled");
+			return this._settledPrompts.defer(() => this.prompt(text, options));
 		}
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
@@ -2428,40 +2193,26 @@ export class AgentSession {
 			}
 		}
 
-		if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
-			throw new Error(
-				"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
-			);
-		}
-
-		// Reserve the context through async input hooks and auth checks so tree navigation cannot
-		// start meanwhile (#9154).
+		this._assertCanPrompt();
+		const epoch = this._inputEpoch;
 		this._promptPreflightCount++;
-		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
-			prepared = await this._preparePrompt(text, options);
+			const prepared = await this._preparePrompt(text, options);
 			if (!prepared) return;
-			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
-			if (this.isStreaming) {
-				await this._queuePrompt(prepared.text, prepared.images, options);
-				return;
-			}
-			await this._validateModelAndAuth();
+			if (epoch !== this._inputEpoch) throw new Error("Operation aborted");
+			if (!this.isStreaming) await this._validateModelAndAuth();
+			if (epoch !== this._inputEpoch) throw new Error("Operation aborted");
+			this._assertCanPrompt();
+			// Another prompt can win while this input is being prepared (#12186).
+			if (this.isStreaming) return this._queuePrompt(prepared.text, prepared.images, options);
+			// Transfer the reservation synchronously. The finally releases preflight, not the run.
+			return this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
+				preflightResult?.("started"),
+			);
 		} finally {
 			this._promptPreflightCount--;
-			this._scheduleBackgroundWake();
+			this._releaseSession();
 		}
-		// Check again: validating auth and returning from the awaits above yield, so a prompt sent in
-		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
-		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
-		// separates this check from _startRun marking the run active, so only one prompt can start.
-		if (this.isStreaming) {
-			await this._queuePrompt(prepared.text, prepared.images, options);
-			return;
-		}
-		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
-			preflightResult?.("started"),
-		);
 	}
 
 	/**
@@ -2531,11 +2282,7 @@ export class AgentSession {
 				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 			);
 		}
-		if (options.streamingBehavior === "followUp") {
-			await this._queueFollowUp(text, images);
-		} else {
-			this._queueSteer(text, images);
-		}
+		this._enqueueUserMessage(text, images, options.streamingBehavior);
 		options.preflightResult?.("queued");
 	}
 
@@ -2609,23 +2356,28 @@ export class AgentSession {
 			this._throwIfExtensionCommand(text);
 		}
 
-		const processedInput = await this._runInputHandlers(
-			text,
-			images,
-			source,
-			this.isStreaming ? behavior : undefined,
-		);
-		if (!processedInput) return "handled";
+		this._assertCanPrompt();
+		const epoch = this._inputEpoch;
+		this._promptPreflightCount++;
+		try {
+			const processedInput = await this._runInputHandlers(
+				text,
+				images,
+				source,
+				this.isStreaming ? behavior : undefined,
+			);
+			if (epoch !== this._inputEpoch) throw new Error("Operation aborted");
+			if (!processedInput) return "handled";
 
-		let expandedText = this._expandSkillCommand(processedInput.text);
-		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
+			let expandedText = this._expandSkillCommand(processedInput.text);
+			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
-		if (behavior === "steer") {
-			this._queueSteer(expandedText, processedInput.images);
-		} else {
-			await this._queueFollowUp(expandedText, processedInput.images);
+			this._enqueueUserMessage(expandedText, processedInput.images, behavior);
+			return "queued";
+		} finally {
+			this._promptPreflightCount--;
+			this._releaseSession();
 		}
-		return "queued";
 	}
 
 	/**
@@ -2645,6 +2397,14 @@ export class AgentSession {
 		return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
 	}
 
+	/** Admit a parent's instruction synchronously and literally, without ever starting an idle child. @internal */
+	steerFromParent(text: string): void {
+		if (!this._isSubagent || !this.isStreaming || this._closed || this._agentRunAbortRequested) {
+			throw new Error("Subagent is no longer accepting messages");
+		}
+		this._enqueueUserMessage(text, undefined, "steer");
+	}
+
 	/**
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
@@ -2661,41 +2421,15 @@ export class AgentSession {
 		return this._queueUserInput(text, images, "followUp", options?.source ?? "interactive");
 	}
 
-	/**
-	 * Queue a parent's instruction verbatim. Admission and the active-run check must not straddle an await.
-	 * @internal
-	 */
-	steerFromParent(text: string): void {
-		this._queueSteer(text);
-	}
-
-	/** Queue a steering message (already expanded, no extension command check). */
-	private _queueSteer(text: string, images?: ImageContent[]): void {
-		this._steeringMessages.push(text);
-		this._emitQueueUpdate();
+	private _enqueueUserMessage(text: string, images: ImageContent[] | undefined, behavior: "steer" | "followUp"): void {
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-		if (images) {
-			content.push(...images);
-		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		if (images) content.push(...images);
+		const message: UserMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
-		this.agent.steer(message);
-		this._background.steer();
-	}
-
-	/**
-	 * Internal: Queue a follow-up message (already expanded, no extension command check).
-	 */
-	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
-		this._followUpMessages.push(text);
+		const queue = behavior === "steer" ? this._steeringMessages : this._followUpMessages;
+		queue.set(message, text);
+		this.agent[behavior](message);
 		this._emitQueueUpdate();
-		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
-		if (images) {
-			content.push(...images);
-		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
-		if (images?.length) this._queuedMessagesWithImages.add(message);
-		this.agent.followUp(message);
 	}
 
 	/** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
@@ -2729,13 +2463,24 @@ export class AgentSession {
 	}
 
 	/**
-	 * Send a custom message to the session. Creates a CustomMessageEntry.
-	 *
-	 * Handles four cases:
-	 * - Streaming: queues message, processed when loop pulls from queue
-	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
-	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
-	 * - Not streaming + no trigger: appends to state/session, no turn
+	 * Offer an asynchronous notification to its source branch. Capture the source entry
+	 * before starting the work. When busy or paused this returns after queueing, not delivery.
+	 */
+	async enqueueNotification(
+		message: Pick<CustomMessage, "customType" | "content" | "display" | "details">,
+		sourceEntryId: string | null = this.sessionManager.getLeafId(),
+	): Promise<void> {
+		this._assertOpen();
+		this._deliveries.enqueue(
+			{ ...message, role: "custom", content: message.content ?? [], timestamp: Date.now() },
+			sourceEntryId,
+		);
+		return this._wakeForDelivery();
+	}
+
+	/**
+	 * Send a custom message to the session. An explicit idle trigger starts a run even
+	 * after a stop. A trigger while busy waits for a safe boundary unless a queue was selected.
 	 *
 	 * @param message Custom message with customType, content, display, details
 	 * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
@@ -2745,6 +2490,16 @@ export class AgentSession {
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 	): Promise<void> {
+		this._assertOpen();
+		if (
+			options?.triggerTurn &&
+			options.deliverAs !== "nextTurn" &&
+			// Startup notifications may accompany a child's assignment but must not run ahead of it.
+			(!this._available || this._isSubagent) &&
+			(!this.isStreaming || !options.deliverAs)
+		) {
+			return this.enqueueNotification(message);
+		}
 		const appMessage = {
 			role: "custom" as const,
 			customType: message.customType,
@@ -2761,13 +2516,8 @@ export class AgentSession {
 				this.agent.followUp(appMessage);
 			} else {
 				this.agent.steer(appMessage);
-				this._background.steer();
 			}
 		} else if (options?.triggerTurn) {
-			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
-				return;
-			}
 			await this._startRun({ messageType: "custom", message: appMessage });
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
@@ -2776,6 +2526,7 @@ export class AgentSession {
 			// describe messages the session tree does not contain.
 			this._pendingCustomMessages.push(appMessage);
 		} else {
+			this._assertCanPrompt();
 			this._appendCustomMessage(appMessage);
 		}
 	}
@@ -2799,10 +2550,10 @@ export class AgentSession {
 	private _flushPendingCustomMessages(): void {
 		if (this._pendingCustomMessages.length === 0) return;
 
-		const pending = this._pendingCustomMessages;
-		this._pendingCustomMessages = [];
-		for (const appMessage of pending) {
-			this._appendCustomMessage(appMessage);
+		// Observers may enqueue more during publication. Flush only the original batch.
+		for (let left = this._pendingCustomMessages.length; left > 0; left--) {
+			this._appendCustomMessage(this._pendingCustomMessages[0]);
+			this._pendingCustomMessages.shift();
 		}
 	}
 
@@ -2818,6 +2569,7 @@ export class AgentSession {
 		content: string | (TextContent | ImageContent)[],
 		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 	): Promise<void> {
+		if (this._isSubagent && !this.isStreaming) throw new Error("Only the parent can start a subagent run");
 		// Normalize content to text string + optional images
 		let text: string;
 		let images: ImageContent[] | undefined;
@@ -2852,10 +2604,11 @@ export class AgentSession {
 	 * @returns Object with steering and followUp arrays
 	 */
 	clearQueue(): { steering: string[]; followUp: string[] } {
-		const steering = [...this._steeringMessages];
-		const followUp = [...this._followUpMessages];
-		this._steeringMessages = [];
-		this._followUpMessages = [];
+		const steering = this._queueTexts(this._steeringMessages);
+		const followUp = this._queueTexts(this._followUpMessages);
+		this._steeringMessages.clear();
+		this._followUpMessages.clear();
+		this._deliveringInput = undefined;
 		this.agent.clearAllQueues();
 		this._emitQueueUpdate();
 		return { steering, followUp };
@@ -2863,17 +2616,25 @@ export class AgentSession {
 
 	/** Number of pending messages (includes both steering and follow-up) */
 	get pendingMessageCount(): number {
-		return this._steeringMessages.length + this._followUpMessages.length;
+		return this._steeringMessages.size + this._followUpMessages.size - (this._deliveringInput ? 1 : 0);
+	}
+
+	private _queueTexts(queue: Map<UserMessage, string>): string[] {
+		const texts: string[] = [];
+		for (const [draft, text] of queue) {
+			if (draft !== this._deliveringInput) texts.push(text);
+		}
+		return texts;
 	}
 
 	/** Get pending steering messages (read-only) */
 	getSteeringMessages(): readonly string[] {
-		return this._steeringMessages;
+		return this._queueTexts(this._steeringMessages);
 	}
 
 	/** Get pending follow-up messages (read-only) */
 	getFollowUpMessages(): readonly string[] {
-		return this._followUpMessages;
+		return this._queueTexts(this._followUpMessages);
 	}
 
 	get resourceLoader(): ResourceLoader {
@@ -2884,23 +2645,27 @@ export class AgentSession {
 	 * Abort current operation and wait for agent to become idle.
 	 */
 	async abort(): Promise<void> {
-		this._backgroundPaused = true;
-		if (this._isAgentRunActive) {
-			this._agentRunAbortRequested = true;
-		}
+		this._inputEpoch++;
+		if (!this._available || this._tasks.hasWork) this._deliveries.paused = true;
+		this._settledPrompts.cancel("Operation aborted");
+		if (this.isStreaming || this._phase === "settling") this._agentRunAbortRequested = true;
 		this.abortRetry();
 		this.abortCompaction();
 		this.abortBranchSummary();
-		this._settleController?.abort();
+
 		this.agent.abort();
 		await this.waitForIdle();
 	}
 
+	/** Stop admitting new runs before asynchronous shutdown handlers are invoked. */
+	async beginShutdown(): Promise<void> {
+		this._closed = true;
+		const [, cleaned] = await Promise.all([this.abort(), this._tasks.close()]);
+		if (this._isSubagent && !cleaned) throw new Error("Subagent task cleanup could not be confirmed");
+	}
+
 	async waitForIdle(): Promise<void> {
-		if (this.isIdle) {
-			return;
-		}
-		await this._getIdleWaitPromise();
+		if (!this._available) await this._getIdleWaitPromise();
 	}
 
 	// =========================================================================
@@ -2927,29 +2692,23 @@ export class AgentSession {
 	 * Persists to global defaults only when options.persist is true.
 	 * @throws Error if no auth is configured for the model
 	 */
-	async setModel(model: Model<any>, options: SetModelOptions = {}): Promise<void> {
+	async setModel(model: Model<any>, options: ModelMutationOptions = {}): Promise<void> {
 		if (!(await this._modelRuntime.checkAuth(model.provider))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
 
 		const previousModel = this.model;
-		const thinkingLevel =
-			options.thinkingLevel === undefined
-				? this._getThinkingLevelForModelSwitch(model)
-				: clampThinkingLevel(model, options.thinkingLevel);
+		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
-		if (options.thinkingLevel === undefined || !modelsAreEqual(previousModel, model)) {
-			this.sessionManager.appendModelChange(model.provider, model.id);
-		}
+		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (options.persist) {
-			this.settingsManager.setDefaultModelAndProvider(
-				model.provider,
-				model.id,
-				options.thinkingLevel === undefined ? undefined : thinkingLevel,
-			);
+			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
 			this._addPersistedDefaultToNonEmptyScope(model);
 		}
 
+		// Apply thinking level for the new model.
+		// Per-model thinking level overrides take priority over the global default.
+		// Model persistence does not implicitly rewrite the global thinking default.
 		this.setThinkingLevel(thinkingLevel);
 
 		await this._emitModelSelect(model, previousModel, "set");
@@ -3117,12 +2876,6 @@ export class AgentSession {
 		return !!this.model?.reasoning;
 	}
 
-	/** Preview the current level or the effective level after switching to another model. */
-	getThinkingLevelForModel(model: Model<string>): ThinkingLevel {
-		if (modelsAreEqual(this.model, model)) return this.thinkingLevel;
-		return clampThinkingLevel(model, this._getThinkingLevelForModelSwitch(model));
-	}
-
 	private _getThinkingLevelForModelSwitch(targetModel?: Model<any>, explicitLevel?: ThinkingLevel): ThinkingLevel {
 		if (explicitLevel !== undefined) {
 			return explicitLevel;
@@ -3198,11 +2951,6 @@ export class AgentSession {
 		);
 	}
 
-	private _clearManualCompactionState(): void {
-		this._compactionAbortController = undefined;
-		this._resolveIdleWaitIfIdle();
-	}
-
 	/**
 	 * Manually compact the session context.
 	 *
@@ -3219,8 +2967,15 @@ export class AgentSession {
 	 * @param customInstructions Optional instructions for the compaction summary
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
-		if (!this.isIdle) await this.abort();
-		this._compactionAbortController = new AbortController();
+		this._assertOpen();
+		if (this._phase === "settling" || this._phase === "reloading" || this._inputReserved || this.isCompacting) {
+			throw new Error("Wait for the current session operation to finish before compacting.");
+		}
+		if (this.isStreaming) await this.abort();
+		this._assertOpen();
+		if (!this._available) throw new Error("Session became busy before compaction started.");
+		const controller = new AbortController();
+		this._compactionAbortController = controller;
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;
@@ -3234,7 +2989,7 @@ export class AgentSession {
 			const settings = this.settingsManager.getCompactionSettings(model);
 			const pathEntries = this.sessionManager.getBranch();
 
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._fileOperationFor);
 			if (!preparation) {
 				// Check why we can't compact
 				const lastEntry = pathEntries[pathEntries.length - 1];
@@ -3301,20 +3056,22 @@ export class AgentSession {
 				throw new Error("Compaction cancelled");
 			}
 
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-			const newEntries = this.sessionManager.getEntries();
+			const compactionId = this.sessionManager.appendCompaction(
+				summary,
+				firstKeptEntryId,
+				tokensBefore,
+				details,
+				fromExtension,
+				usage,
+			);
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary) as
-				| CompactionEntry
-				| undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
+			const compactionEntry = this.sessionManager.getEntry(compactionId);
+			if (compactionEntry?.type === "compaction") {
 				await this._extensionRunner.emit({
 					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
+					compactionEntry,
 					fromExtension,
 					reason: "manual",
 					willRetry: false,
@@ -3330,7 +3087,7 @@ export class AgentSession {
 				details,
 			};
 			// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
-			this._clearManualCompactionState();
+			this._compactionAbortController = undefined;
 			this._emit({
 				type: "compaction_end",
 				reason: "manual",
@@ -3341,9 +3098,10 @@ export class AgentSession {
 			return compactionResult;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const aborted = this._compactionAbortController.signal.aborted || cancelledByExtension;
+			const aborted = controller.signal.aborted || cancelledByExtension;
+			this._deliveries.paused = true;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
-			this._clearManualCompactionState();
+			this._compactionAbortController = undefined;
 			this._emit({
 				type: "compaction_end",
 				reason: "manual",
@@ -3361,7 +3119,9 @@ export class AgentSession {
 			});
 			throw error;
 		} finally {
-			this._clearManualCompactionState();
+			// An end listener may already own the next compaction.
+			if (this._compactionAbortController === controller) this._compactionAbortController = undefined;
+			this._releaseSession();
 		}
 	}
 
@@ -3402,6 +3162,7 @@ export class AgentSession {
 	 * @returns Whether the post-run loop should call `agent.continue()` for overflow recovery or queued messages
 	 */
 	private async _checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
+		if (this.agent.isLocalFailure(assistantMessage)) return false;
 		const settings = this.settingsManager.getCompactionSettings(this.model);
 		if (!settings.enabled) return false;
 
@@ -3561,7 +3322,7 @@ export class AgentSession {
 			}
 
 			const pathEntries = this.sessionManager.getBranch();
-			const preparation = prepareCompaction(pathEntries, settings);
+			const preparation = prepareCompaction(pathEntries, settings, this._fileOperationFor);
 			if (!preparation) {
 				return false;
 			}
@@ -3626,21 +3387,27 @@ export class AgentSession {
 				details = compactResult.details;
 			}
 			abortController.signal.throwIfAborted();
-
-			this.sessionManager.appendCompaction(summary, firstKeptEntryId, tokensBefore, details, fromExtension, usage);
-			const newEntries = this.sessionManager.getEntries();
+			let compactionId: string;
+			try {
+				compactionId = this.sessionManager.appendCompaction(
+					summary,
+					firstKeptEntryId,
+					tokensBefore,
+					details,
+					fromExtension,
+					usage,
+				);
+			} catch (error) {
+				throw new AgentHostError(error);
+			}
 			this._refreshFinalizedContext();
 			const estimatedTokensAfter = estimateMessagesTokens(this.sessionManager.buildSessionProjection().messages);
 
-			// Get the saved compaction entry for the extension event
-			const savedCompactionEntry = newEntries.find((e) => e.type === "compaction" && e.summary === summary) as
-				| CompactionEntry
-				| undefined;
-
-			if (this._extensionRunner && savedCompactionEntry) {
+			const compactionEntry = this.sessionManager.getEntry(compactionId);
+			if (compactionEntry?.type === "compaction") {
 				await this._extensionRunner.emit({
 					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
+					compactionEntry,
 					fromExtension,
 					reason,
 					willRetry,
@@ -3663,7 +3430,8 @@ export class AgentSession {
 			// Continue once so queued messages are delivered.
 			return this.agent.hasQueuedMessages();
 		} catch (error) {
-			const message = error instanceof Error ? error.message : "compaction failed";
+			const cause = error instanceof AgentHostError ? error.cause : error;
+			const message = cause instanceof Error ? cause.message : "compaction failed";
 			const aborted = abortController?.signal.aborted === true || cancelledByExtension;
 			if (started) {
 				const errorMessage = aborted
@@ -3687,12 +3455,14 @@ export class AgentSession {
 					fromExtension,
 				});
 			}
+			// A failed summary may leave the old context usable. A failed write may not.
+			if (error instanceof AgentHostError) throw this.agent.state.isStreaming ? error : error.cause;
 			return false;
 		} finally {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
 			}
-			this._resolveIdleWaitIfIdle();
+			this._releaseSession();
 		}
 	}
 
@@ -3714,7 +3484,6 @@ export class AgentSession {
 		}
 		if (bindings.mode !== undefined) {
 			this._extensionMode = bindings.mode;
-			this._waitForBackground = this._isSubagent || bindings.mode === "print" || bindings.mode === "json";
 		}
 		if (bindings.commandContextActions !== undefined) {
 			this._extensionCommandContextActions = bindings.commandContextActions;
@@ -3737,7 +3506,7 @@ export class AgentSession {
 	}
 
 	private async extendResourcesFromExtensions(reason: "startup" | "reload"): Promise<void> {
-		if (!this._extensionRunner.hasHandlers("resources_discover")) {
+		if (this._isSubagent || !this._extensionRunner.hasHandlers("resources_discover")) {
 			return;
 		}
 
@@ -3897,7 +3666,7 @@ export class AgentSession {
 				getScopedModels: () => this._scopedModels,
 				isIdle: () => this.isIdle,
 				isProjectTrusted: () => this.settingsManager.isProjectTrusted(),
-				getSignal: () => this._settleController?.signal ?? this.agent.signal,
+				getSignal: () => this.agent.signal,
 				abort: () => {
 					if (this._extensionAbortHandler) {
 						this._extensionAbortHandler();
@@ -3923,18 +3692,12 @@ export class AgentSession {
 				},
 				getSystemPrompt: () => this.systemPrompt,
 				getSystemPromptOptions: () => this._baseSystemPromptOptions,
-				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
+				executeTool: (parent, name, args, options) => this._executeNestedToolCall(parent, name, args, options),
+				getToolTasks: (execution, tool) => this._tasks.bind(execution, tool),
 				getCallableTools: () => this._getCallableTools(),
 			},
-			// A freshly loaded child extension must not replace or unregister the parent's live providers.
 			this._isSubagent
-				? {
-						registerProvider() {},
-						registerNativeProvider() {},
-						unregisterProvider() {},
-						registerVirtualModel() {},
-						unregisterVirtualModel() {},
-					}
+				? undefined
 				: {
 						registerProvider: (name, config) => {
 							this._modelRuntime.registerProvider(name, config);
@@ -3960,180 +3723,21 @@ export class AgentSession {
 		);
 	}
 
-	private _refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
-		// Tools that were already activated on registration. A tool whose exposure changes to
-		// `direct` or `model-only` (for example from `hidden`) is activated like a new tool.
-		const previousActivatedOnRegistration = new Set(
-			[...this._toolRegistry.keys()].filter((name) => this._isActivatedOnRegistration(name)),
+	private _refreshToolRegistry(initialNames?: string[]): void {
+		const selected = initialNames ?? this.getActiveToolNames();
+		const activate = this._toolRegistry.refresh(
+			this._extensionRunner,
+			this._baseToolDefinitions,
+			this._customTools,
+			initialNames ? "initial" : "dynamic",
+			this._phase === "running" ? this._changedToolBindings : undefined,
 		);
-		const previousActiveToolNames = this.getActiveToolNames();
-		const allowedTools = this._allowedTools;
-
-		const registeredTools = this._extensionRunner.getAllRegisteredTools();
-		// The two commands can still inspect prior work when --tools excludes both model tools.
-		if (!this._isSubagent && !this._subagents) {
-			for (const { definition } of registeredTools) {
-				const binding = subagentBindings.get(definition);
-				if (!binding) continue;
-				this._subagents = binding.connect(this._subagentHost);
-				break;
-			}
-		}
-		const allCustomTools = [
-			...registeredTools,
-			...this._customTools.map((definition) => ({
-				definition,
-				sourceInfo: createSyntheticSourceInfo(`<sdk:${definition.name}>`, { source: "sdk" }),
-			})),
-		].filter((tool) => this._isAllowedTool(tool.definition.name));
-		const definitionRegistry = new Map<string, ToolDefinitionEntry>(
-			Array.from(this._baseToolDefinitions.entries())
-				.filter(([name]) => this._isAllowedTool(name))
-				.map(([name, definition]) => [
-					name,
-					{
-						definition,
-						background: normalizeBackgroundPolicy(definition.background),
-						sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${name}`, { source: "builtin" }),
-					},
-				]),
-		);
-		for (const tool of allCustomTools) {
-			definitionRegistry.set(tool.definition.name, {
-				definition: tool.definition,
-				background: normalizeBackgroundPolicy(tool.definition.background),
-				sourceInfo: tool.sourceInfo,
-			});
-		}
-		this._toolDefinitions = definitionRegistry;
-		this._toolPromptSnippets = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const snippet = this._normalizePromptSnippet(definition.promptSnippet);
-					return snippet ? ([definition.name, snippet] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string] => entry !== undefined),
-		);
-		this._toolPromptGuidelines = new Map(
-			Array.from(definitionRegistry.values())
-				.map(({ definition }) => {
-					const guidelines = this._normalizePromptGuidelines(definition.promptGuidelines);
-					return guidelines.length > 0 ? ([definition.name, guidelines] as const) : undefined;
-				})
-				.filter((entry): entry is readonly [string, string[]] => entry !== undefined),
-		);
-		const runner = this._extensionRunner;
-		const wrappedExtensionTools = wrapRegisteredTools(allCustomTools, runner);
-		const wrappedBuiltInTools = wrapRegisteredTools(
-			Array.from(this._baseToolDefinitions.values())
-				.filter((definition) => this._isAllowedTool(definition.name))
-				.map((definition) => ({
-					definition,
-					sourceInfo: createSyntheticSourceInfo(`${BUILTIN_PATH_PREFIX}${definition.name}`, {
-						source: "builtin",
-					}),
-				})),
-			runner,
-		);
-
-		const toolRegistry = new Map(wrappedBuiltInTools.map((tool) => [tool.name, tool]));
-		for (const tool of wrappedExtensionTools as AgentTool[]) {
-			toolRegistry.set(tool.name, tool);
-		}
-		const modelTools = new Map<string, AgentTool>();
-		for (const [name, tool] of toolRegistry) {
-			const { definition, background: policy } = definitionRegistry.get(name)!;
-			// Only launching a new run detaches. A send to a busy agent returns its acknowledgement inline.
-			toolRegistry.set(name, asNestedTool(tool, policy));
-			const binding = subagentBindings.get(definition);
-			if (binding && !this._isSubagent) {
-				const direct = wrapToolDefinition(binding.model);
-				modelTools.set(
-					name,
-					withBackgroundPolicy(direct, policy, (_ms, id, args, signal, update) =>
-						direct.execute(id, args, signal, update),
-					),
-				);
-				continue;
-			}
-			modelTools.set(
-				name,
-				withBackgroundPolicy(tool, policy, (ms, id, args, signal, update) =>
-					this._background.run(tool, ms, id, args, signal, update),
-				),
-			);
-		}
-		this._toolRegistry = toolRegistry;
-		this._modelTools = modelTools;
-
-		const nextActiveToolNames = (
-			options?.activeToolNames ? [...options.activeToolNames] : [...previousActiveToolNames]
-		).filter((name) => this._isAllowedTool(name));
-
-		if (allowedTools) {
-			for (const toolName of this._toolRegistry.keys()) {
-				// Naming or matching a tool activates it even when it is not active by default. MCP tools
-				// kept registered without being named stay inactive.
-				if (allowedTools(toolName) && this._isDeclarable(toolName)) {
-					nextActiveToolNames.push(toolName);
-				}
-			}
-		} else if (options?.includeAllExtensionTools) {
-			for (const tool of wrappedExtensionTools) {
-				if (this._isActivatedOnRegistration(tool.name)) nextActiveToolNames.push(tool.name);
-			}
-		} else if (!options?.activeToolNames) {
-			for (const toolName of this._toolRegistry.keys()) {
-				if (!previousActivatedOnRegistration.has(toolName) && this._isActivatedOnRegistration(toolName)) {
-					nextActiveToolNames.push(toolName);
-				}
-			}
-		}
-		// Pending tools that are registered now become active.
-		nextActiveToolNames.push(...this._pendingToolNames);
-
-		this._setActiveTools([...new Set(nextActiveToolNames)]);
+		const delegation = this._toolRegistry.getDefinition(SUBAGENT_TOOL_NAME);
+		if (delegation && !this._isSubagent) subagentBindings.get(delegation)?.(this);
+		this._setActiveTools([...selected, ...activate, ...this._pendingToolNames]);
 	}
 
-	/** Whether activating the tool declares it to the model. */
-	private _isDeclarable(name: string): boolean {
-		const exposure = this._getToolExposure(name);
-		return exposure === "direct" || exposure === "model-only";
-	}
-
-	/** Whether registering the tool activates it, which declares it to the model. */
-	private _isActivatedOnRegistration(name: string): boolean {
-		return (
-			!this._removedDefaultTools.has(name) &&
-			this._isDeclarable(name) &&
-			this._toolDefinitions.get(name)?.definition.defaultActive !== false
-		);
-	}
-
-	private _buildRuntime(options: {
-		activeToolNames?: string[];
-		flagValues?: Map<string, boolean | string>;
-		includeAllExtensionTools?: boolean;
-	}): void {
-		const autoResizeImages = this.settingsManager.getImageAutoResize();
-		const shellCommandPrefix = this.settingsManager.getShellCommandPrefix();
-		const shellPath = this.settingsManager.getShellPath();
-		const baseToolDefinitions = this._baseToolsOverride
-			? Object.fromEntries(
-					Object.entries(this._baseToolsOverride).map(([name, tool]) => [
-						name,
-						createToolDefinitionFromAgentTool(tool),
-					]),
-				)
-			: createAllToolDefinitions(this._cwd, {
-					read: { autoResizeImages },
-					bash: { commandPrefix: shellCommandPrefix, shellPath },
-				});
-
-		this._baseToolDefinitions = new Map(
-			Object.entries(baseToolDefinitions).map(([name, tool]) => [name, tool as ToolDefinition]),
-		);
-
+	private _buildRuntime(options: { activeToolNames: string[]; flagValues?: Map<string, boolean | string> }): void {
 		const extensionsResult = this._resourceLoader.getExtensions();
 		if (options.flagValues) {
 			for (const [name, value] of options.flagValues) {
@@ -4141,13 +3745,12 @@ export class AgentSession {
 			}
 		}
 
-		const registry = new ModelRegistry(this._modelRuntime);
 		this._extensionRunner = new ExtensionRunner(
 			extensionsResult.extensions,
 			extensionsResult.runtime,
 			this._cwd,
 			this.sessionManager,
-			registry,
+			this._isSubagent ? new SubagentModelRegistry(this._modelRuntime) : new ModelRegistry(this._modelRuntime),
 		);
 		if (this._extensionRunnerRef) {
 			this._extensionRunnerRef.current = this._extensionRunner;
@@ -4155,42 +3758,38 @@ export class AgentSession {
 		this._bindExtensionCore(this._extensionRunner);
 		this._applyExtensionBindings(this._extensionRunner);
 
-		// The SDK resolves the built-ins before extensions register. Keep explicit removals for
-		// default-active extensions too, including tools registered later during session_start.
-		const modifiers = this._usesDefaultTools ? this.settingsManager.getDefaultToolModifiers() : [];
-		this._removedDefaultTools.clear();
-		for (const entry of [...modifiers, ...this._defaultToolModifiers]) {
-			const name = entry.slice(1);
-			if (entry.startsWith("-")) this._removedDefaultTools.add(name);
-			else this._removedDefaultTools.delete(name);
-		}
-
-		const defaultActiveToolNames = this._baseToolsOverride
-			? Object.keys(this._baseToolsOverride)
-			: ["read", "bash", "edit", "write"];
-		const baseActiveToolNames = options.activeToolNames ?? defaultActiveToolNames;
-		this._refreshToolRegistry({
-			activeToolNames: baseActiveToolNames,
-			includeAllExtensionTools: options.includeAllExtensionTools,
-		});
+		this._refreshToolRegistry(options.activeToolNames);
 	}
 
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
-		if (this.isStreaming) {
+		this._assertOpen();
+		if (this._isSubagent) throw new Error("Only the parent session can reload extensions");
+		if (this._phase !== "idle" || this._inputReserved) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}
 		if (this.isCompacting) {
 			throw new Error("Wait for compaction to finish before reloading.");
 		}
 
-		this._backgroundPaused = true;
-		await this._subagents?.shutdown();
-		this._subagents = undefined;
-		this._background.reset(this.sessionManager.getBranch());
-		this._nestedToolCalls = undefined;
+		this._phase = "reloading";
+		try {
+			await this._reloadExtensions(options);
+		} catch (error) {
+			this._deliveries.paused = true;
+			throw error;
+		} finally {
+			this._phase = "idle";
+			this._releaseSession();
+		}
+	}
+
+	private async _reloadExtensions(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
 		const oldRunner = this._extensionRunner;
 		const previousFlagValues = oldRunner.getFlagValues();
+		await this._tasks.drain();
+		this._assertOpen();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
+		this._assertOpen();
 		oldRunner.invalidate();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
@@ -4204,6 +3803,7 @@ export class AgentSession {
 		this.syncQueueModesFromSettings();
 		resetApiProviders();
 		await this._resourceLoader.reload();
+		this._assertOpen();
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
@@ -4213,12 +3813,11 @@ export class AgentSession {
 		this._buildRuntime({
 			activeToolNames: [...this.getActiveToolNames(), ...addedDefaultTools],
 			flagValues: previousFlagValues,
-			includeAllExtensionTools: true,
 		});
-		if (this._background.hasTasks) this._activateBackgroundControls();
 
 		if (this._extensionsBound) {
 			await options?.beforeSessionStart?.();
+			this._assertOpen();
 			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
 			this._extensionRunner.reportUnhandledMcpServers();
 			await this.extendResourcesFromExtensions("reload");
@@ -4234,6 +3833,7 @@ export class AgentSession {
 	 * Context overflow errors are NOT retryable (handled by compaction instead).
 	 */
 	private _isRetryableError(message: AssistantMessage): boolean {
+		if (this.agent.isLocalFailure(message)) return false;
 		// Context overflow is handled by compaction, not retry.
 		if (isContextOverflow(message, (this._modelForMessage(message) ?? this.model)?.contextWindow ?? 0)) return false;
 		return isRetryableAssistantError(message);
@@ -4270,7 +3870,7 @@ export class AgentSession {
 		};
 	}
 
-	private _finishCancelledRetry(): void {
+	private _finishFailedRetry(finalError: string | undefined): void {
 		if (this._retryAttempt === 0) return;
 		const attempt = this._retryAttempt;
 		this._retryAttempt = 0;
@@ -4278,7 +3878,7 @@ export class AgentSession {
 			type: "auto_retry_end",
 			success: false,
 			attempt,
-			finalError: "Retry cancelled",
+			finalError,
 		});
 	}
 
@@ -4319,7 +3919,7 @@ export class AgentSession {
 			await sleep(delayMs, this._retryAbortController.signal);
 		} catch {
 			// Aborted during sleep - emit end event so UI can clean up
-			this._finishCancelledRetry();
+			this._finishFailedRetry("Retry cancelled");
 			return false;
 		} finally {
 			this._retryAbortController = undefined;
@@ -4453,11 +4053,14 @@ export class AgentSession {
 	private _flushPendingBashMessages(): void {
 		if (this._pendingBashMessages.length === 0) return;
 
-		for (const bashMessage of this._pendingBashMessages) {
-			this.sessionManager.appendMessage(bashMessage);
+		try {
+			while (this._pendingBashMessages.length) {
+				this.sessionManager.appendMessage(this._pendingBashMessages[0]);
+				this._pendingBashMessages.shift();
+			}
+		} finally {
+			this._refreshFinalizedContext();
 		}
-		this._pendingBashMessages = [];
-		this._refreshFinalizedContext();
 	}
 
 	// =========================================================================
@@ -4493,7 +4096,9 @@ export class AgentSession {
 		targetId: string,
 		options: { summarize?: boolean; customInstructions?: string; replaceInstructions?: boolean; label?: string } = {},
 	): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean; summaryEntry?: BranchSummaryEntry }> {
-		if (this.isStreaming || this._promptPreflightCount > 0) {
+		this._assertOpen();
+		// A settled hook can navigate (#9154), but not over a prompt already reserved by another hook.
+		if (this._phase === "reloading" || this.isStreaming || this._inputReserved) {
 			throw new Error("Wait for the current response to finish before navigating the session tree.");
 		}
 		if (this.isCompacting) {
@@ -4560,6 +4165,7 @@ export class AgentSession {
 					signal: abortController.signal,
 				})) as SessionBeforeTreeResult | undefined;
 
+				if (abortController.signal.aborted) return { cancelled: true, aborted: true };
 				if (result?.cancel) {
 					return { cancelled: true };
 				}
@@ -4589,6 +4195,7 @@ export class AgentSession {
 				const signal = abortController.signal;
 				const branchSummarySettings = this.settingsManager.getBranchSummarySettings();
 				const result = await generateBranchSummary(entriesToSummarize, {
+					fileOperationFor: this._fileOperationFor,
 					...(await this._getSummarizationRequestAuth(this.model!, signal)),
 					signal,
 					customInstructions,
@@ -4616,12 +4223,7 @@ export class AgentSession {
 				summaryUsage = extensionSummary.usage;
 			}
 
-			// Crossing a committed branch boundary invalidates any in-flight results on the old branch.
-			this._backgroundPaused = true;
-			await this._subagents?.shutdown();
-			this._background.reset([]);
-			this._nestedToolCalls = undefined;
-
+			if (abortController.signal.aborted) return { cancelled: true, aborted: true };
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
 			let summaryEntry: BranchSummaryEntry | undefined;
@@ -4655,10 +4257,7 @@ export class AgentSession {
 
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
-			this._background.reset(this.sessionManager.getBranch());
-			this._subagents?.restore();
 			this._restoreToolsFromTranscript();
-			if (this._background.hasTasks) this._activateBackgroundControls();
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.
 			this._branchSummaryAbortController = undefined;
@@ -4673,12 +4272,15 @@ export class AgentSession {
 			// Emit to custom tools
 
 			return { editorText, cancelled: false, summaryEntry };
+		} catch (error) {
+			this._deliveries.paused = true;
+			throw error;
 		} finally {
 			// A navigation started from session_tree owns the controller now; do not clear it.
 			if (this._branchSummaryAbortController === abortController) {
 				this._branchSummaryAbortController = undefined;
 			}
-			this._resolveIdleWaitIfIdle();
+			this._releaseSession();
 		}
 	}
 

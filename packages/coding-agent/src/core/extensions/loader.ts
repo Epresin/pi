@@ -13,7 +13,6 @@ import type { KeyId } from "@earendil-works/pi-tui";
 import type { createJiti } from "jiti";
 import { CONFIG_DIR_NAME, getAgentDir, isBunBinary, isBundledNode } from "../../config.ts";
 import { canonicalizePath, pathsEqual, resolvePath } from "../../utils/paths.ts";
-import { normalizeBackgroundPolicy, validateBackgroundTool } from "../background-policy.ts";
 import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
@@ -138,6 +137,8 @@ type HandlerFn = (...args: unknown[]) => Promise<unknown>;
 let extensionCacheCwd: string | undefined;
 let extensionCacheGeneration = 0;
 const extensionCache = new Map<string, ExtensionFactory>();
+// Child sessions reuse only the selected code, never a live extension API or its handlers.
+const loadedFactories = new WeakMap<Extension, ExtensionFactory>();
 
 interface ExtensionCacheToken {
 	cwd: string;
@@ -307,8 +308,6 @@ function createExtensionAPI(
 					`Tool "${tool.name}" registered by extension "${extension.path}" must define an object parameter schema.`,
 				);
 			}
-			// A failed late registration must not replace a working tool or poison future registry refreshes.
-			if (tool.background !== undefined) validateBackgroundTool(tool, normalizeBackgroundPolicy(tool.background));
 			extension.tools.set(tool.name, {
 				definition: tool,
 				sourceInfo: extension.sourceInfo,
@@ -655,8 +654,14 @@ async function initializeExtension(
 	cwd: string,
 	eventBus: EventBus,
 	runtime: ExtensionRuntime,
+	parent?: Extension,
 ): Promise<Extension> {
 	const extension = createExtension(extensionPath, resolvedPath);
+	if (parent) {
+		extension.sourceInfo = parent.sourceInfo;
+		extension.hidden = parent.hidden;
+		extension.replaceable = parent.replaceable;
+	}
 	const load = createExtensionAPI(extension, runtime, cwd, eventBus);
 	try {
 		await factory(load.api);
@@ -665,8 +670,21 @@ async function initializeExtension(
 		load.discard();
 		throw error;
 	}
+	loadedFactories.set(extension, factory);
 	time(`${extensionPath} factory`, "extensions");
 	return extension;
+}
+
+/** Recreate an already trusted extension without running discovery or rereading its source. */
+export function createChildExtension(
+	parent: Extension,
+	cwd: string,
+	eventBus: EventBus,
+	runtime: ExtensionRuntime,
+): Promise<Extension> {
+	const factory = loadedFactories.get(parent);
+	if (!factory) throw new Error(`Cannot create a private instance of extension ${parent.path}`);
+	return initializeExtension(factory, parent.path, parent.resolvedPath, cwd, eventBus, runtime, parent);
 }
 
 async function loadExtension(

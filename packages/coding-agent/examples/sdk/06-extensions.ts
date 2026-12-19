@@ -49,7 +49,7 @@ try {
 		}
 	});
 
-	await session.prompt("List files in the current directory.");
+	await session.prompt("What tools can you use?");
 	console.log();
 } finally {
 	session.dispose();
@@ -82,7 +82,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({
 			input: Type.String(),
 		}),
-		execute: async (_toolCallId, params, _signal, _onUpdate, _ctx) => ({
+		execute: async (params) => ({
 			content: [{ type: "text", text: \`Processed: \${params.input}\` }],
 			details: {},
 		}),

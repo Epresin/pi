@@ -6,7 +6,7 @@ import {
 	applyIsolatedEnvironment,
 	createPiDocumentationEvalHarness,
 	DOCUMENTATION_EVAL_TOOLS,
-	excludePiDocumentation,
+	documentationPrompt,
 	resolveDocumentationVariant,
 	resolveModelSelection,
 	verifySystemPrompt,
@@ -69,17 +69,20 @@ describe("documentation variant", () => {
 		expect(() => resolveDocumentationVariant(variant)).toThrow("PI_EVAL_VARIANT");
 	});
 
-	it("strips only the documentation routing section from the default Pi prompt", () => {
-		const prompt = buildSystemPrompt({
+	it("adds only documentation routing to the with_docs variant", () => {
+		const baseline = buildSystemPrompt({
 			cwd: "/workspace",
 			selectedTools: [...DOCUMENTATION_EVAL_TOOLS],
 		});
+		const prompt = documentationPrompt(baseline, "with_docs");
 		expect(prompt).toContain("\n<docs>\nPi documentation (read only");
 		expect(prompt).toContain("\n<rules>\n");
 		expect(prompt).toContain("\n<cwd>\n/workspace\n</cwd>");
 		expect(prompt).toContain("docs/models.md");
 
-		const stripped = excludePiDocumentation(prompt);
+		const stripped = documentationPrompt(baseline, "without_docs");
+		expect(stripped).toBe(baseline);
+		expect(prompt.replace(/\n<docs>\n[\s\S]*?\n<\/docs>\n/, "")).toBe(baseline);
 		expect(stripped).toContain("\n<rules>\n");
 		expect(stripped).toContain("\n<cwd>\n/workspace\n</cwd>");
 		expect(stripped).not.toContain("<docs>");
@@ -91,11 +94,12 @@ describe("documentation variant", () => {
 	});
 
 	it("verifies the prompt that was sent", () => {
-		const prompt = buildSystemPrompt({
+		const stripped = buildSystemPrompt({
 			cwd: "/workspace",
 			selectedTools: [...DOCUMENTATION_EVAL_TOOLS],
 		});
-		const stripped = excludePiDocumentation(prompt);
+		const prompt = documentationPrompt(stripped, "with_docs");
+		expect(verifySystemPrompt(prompt, { name: "with_docs", expectedPiDocumentation: true })).toBe(prompt);
 
 		expect(verifySystemPrompt(stripped, { name: "without_docs", expectedPiDocumentation: false })).toBe(stripped);
 		expect(() => verifySystemPrompt(prompt, { name: "without_docs", expectedPiDocumentation: false })).toThrow(
@@ -103,11 +107,11 @@ describe("documentation variant", () => {
 		);
 	});
 
-	it("fails closed when prompt markers are missing", () => {
-		expect(() => excludePiDocumentation("Instructions")).toThrow("no Pi documentation section");
-		expect(() => excludePiDocumentation("\n<docs>\nPi documentation\n</docs>")).toThrow(
-			"no working-directory section",
-		);
+	it("fails closed if the baseline lacks cwd or already contains the treatment", () => {
+		expect(() => documentationPrompt("Instructions", "with_docs")).toThrow("no working-directory section");
+		expect(() =>
+			documentationPrompt("\n<docs>\nPi documentation\n</docs>\n<cwd>\n/\n</cwd>", "without_docs"),
+		).toThrow("already has a docs section");
 	});
 
 	it("rejects documentation harnesses outside the container sandbox", () => {

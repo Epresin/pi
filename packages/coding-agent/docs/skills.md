@@ -40,7 +40,7 @@ Use relative paths from the skill directory when referring to bundled files. Pi 
 
 ## Understand how skills load
 
-At startup, Pi scans configured skill locations and adds each skill’s name, description, and path to the system prompt. It does not add the full instructions.
+At startup, Pi scans configured skill locations. When an active tool declares `readsSkillFiles: true`, Pi adds each model-invocable skill’s name, description, and path to the system prompt. It does not add the full instructions. With only the task controls enabled, use `/skill:name` explicitly instead.
 
 When a task matches, the model reads `SKILL.md` and follows its instructions. This keeps detailed guidance out of context until it is needed. A model might fail to load a relevant skill, so use `/skill:name` when you need to force it.
 

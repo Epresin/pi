@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fsMocks = vi.hoisted(() => ({
@@ -186,7 +187,7 @@ describe("createOutputFileStream", () => {
 describe("bash tool", () => {
 	it.each(["open", "write"] as const)("keeps the output tail when the temp file %s fails", async (failure) => {
 		const code = failOutputFiles(failure);
-		const result = await createBashTool(tempRoot, { operations: printing(LONG) }).execute("call", {
+		const result = await executeToolDirect(createBashTool(tempRoot, { operations: printing(LONG) }), {
 			command: "seq 300000",
 		});
 
@@ -208,7 +209,7 @@ describe("bash tool", () => {
 
 	it("gives scripts the whole output when it all fits in memory", async () => {
 		const code = failOutputFiles("open");
-		const result = await createBashTool(tempRoot, { operations: printing(SHORT) }).execute("call", {
+		const result = await executeToolDirect(createBashTool(tempRoot, { operations: printing(SHORT) }), {
 			command: "seq 3000",
 		});
 
@@ -222,8 +223,8 @@ describe("bash tool", () => {
 
 	it("keeps the end of one over-long line for scripts", async () => {
 		failOutputFiles("open");
-		const result = await createBashTool(tempRoot, { operations: printing(`${"x".repeat(300_000)}\n`) }).execute(
-			"call",
+		const result = await executeToolDirect(
+			createBashTool(tempRoot, { operations: printing(`${"x".repeat(300_000)}\n`) }),
 			{ command: "long-line" },
 		);
 
@@ -235,7 +236,7 @@ describe("bash tool", () => {
 	it("shows why the full output is missing once, below the output", async () => {
 		const code = failOutputFiles("open");
 		const operations = printing(LONG);
-		const result = await createBashTool(tempRoot, { operations }).execute("call", { command: "seq 300000" });
+		const result = await executeToolDirect(createBashTool(tempRoot, { operations }), { command: "seq 300000" });
 		const component = createBashToolDefinition(tempRoot, { operations }).renderResult!(
 			result as { content: (typeof result)["content"]; details: BashToolDetails },
 			{ expanded: false, isPartial: false },

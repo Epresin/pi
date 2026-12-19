@@ -48,7 +48,6 @@ export type {
 	Settings,
 	TerminalSettings,
 	ThinkingBudgetsSettings,
-	TranscriptSettings,
 	TransportSetting,
 	TuiMode,
 	WarningSettings,
@@ -85,7 +84,7 @@ function deepMergeObjects(base: Record<string, unknown>, overrides: Record<strin
 }
 
 /** Tools enabled at startup when `defaultTools` does not change them. */
-export const DEFAULT_TOOL_NAMES: readonly string[] = ["read", "bash", "edit", "write"];
+export const DEFAULT_TOOL_NAMES: readonly string[] = ["wait", "cancel"];
 
 /** Whether a tool selection entry is a `+name` or `-name` modifier. */
 export function isToolModifier(entry: unknown): boolean {
@@ -625,19 +624,15 @@ export class SettingsManager {
 			const mergedSettings: Settings = { ...currentFileSettings };
 			for (const field of modifiedFields) {
 				const value = snapshotSettings[field];
-				const nestedModified = modifiedNestedFields.get(field);
-				if (nestedModified) {
+				if (modifiedNestedFields.has(field) && typeof value === "object" && value !== null) {
+					const nestedModified = modifiedNestedFields.get(field)!;
 					const baseNested = (currentFileSettings[field] as Record<string, unknown>) ?? {};
-					// Removing the last local override must not clear keys added by another session.
-					const inMemoryNested = value as Record<string, unknown> | undefined;
+					const inMemoryNested = value as Record<string, unknown>;
 					const mergedNested = { ...baseNested };
 					for (const nestedKey of nestedModified) {
-						const nestedValue = inMemoryNested?.[nestedKey];
-						if (nestedValue === undefined) delete mergedNested[nestedKey];
-						else mergedNested[nestedKey] = nestedValue;
+						mergedNested[nestedKey] = inMemoryNested[nestedKey];
 					}
-					if (value === undefined && Object.keys(mergedNested).length === 0) delete mergedSettings[field];
-					else (mergedSettings as Record<string, unknown>)[field] = mergedNested;
+					(mergedSettings as Record<string, unknown>)[field] = mergedNested;
 				} else {
 					(mergedSettings as Record<string, unknown>)[field] = value;
 				}
@@ -746,12 +741,11 @@ export class SettingsManager {
 		this.save();
 	}
 
-	setDefaultModelAndProvider(provider: string, modelId: string, thinkingLevel?: ThinkingLevel): void {
+	setDefaultModelAndProvider(provider: string, modelId: string): void {
 		this.globalSettings.defaultProvider = provider;
 		this.globalSettings.defaultModel = modelId;
 		this.markModified("defaultProvider");
 		this.markModified("defaultModel");
-		if (thinkingLevel !== undefined) this.updateModelThinkingLevel(provider, modelId, thinkingLevel);
 		this.save();
 	}
 
@@ -810,26 +804,22 @@ export class SettingsManager {
 		return { ...(this.settings.modelThinkingLevels ?? {}) };
 	}
 
-	private updateModelThinkingLevel(provider: string, modelId: string, level: ThinkingLevel): void {
-		const key = `${provider}/${modelId}`;
-		this.globalSettings.modelThinkingLevels ??= {};
-		this.globalSettings.modelThinkingLevels[key] = level;
-		this.markModified("modelThinkingLevels", key);
-	}
-
 	setModelThinkingLevel(provider: string, modelId: string, level: ThinkingLevel): void {
-		this.updateModelThinkingLevel(provider, modelId, level);
+		if (!this.globalSettings.modelThinkingLevels) {
+			this.globalSettings.modelThinkingLevels = {};
+		}
+		this.globalSettings.modelThinkingLevels[`${provider}/${modelId}`] = level;
+		this.markModified("modelThinkingLevels");
 		this.save();
 	}
 
 	removeModelThinkingLevel(provider: string, modelId: string): void {
 		if (!this.globalSettings.modelThinkingLevels) return;
-		const key = `${provider}/${modelId}`;
-		delete this.globalSettings.modelThinkingLevels[key];
+		delete this.globalSettings.modelThinkingLevels[`${provider}/${modelId}`];
 		if (Object.keys(this.globalSettings.modelThinkingLevels).length === 0) {
 			delete this.globalSettings.modelThinkingLevels;
 		}
-		this.markModified("modelThinkingLevels", key);
+		this.markModified("modelThinkingLevels");
 		this.save();
 	}
 
@@ -1035,7 +1025,7 @@ export class SettingsManager {
 
 	getDefaultProjectTrust(): DefaultProjectTrust {
 		const value = this.globalSettings.defaultProjectTrust;
-		return value === "always" || value === "never" || value === "ask" ? value : SETTINGS_DEFAULTS.defaultProjectTrust;
+		return value === "always" || value === "never" ? value : SETTINGS_DEFAULTS.defaultProjectTrust;
 	}
 
 	setDefaultProjectTrust(defaultProjectTrust: DefaultProjectTrust): void {
@@ -1366,12 +1356,6 @@ export class SettingsManager {
 		return resolveDefaultTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : []);
 	}
 
-	/** Ordered modifiers, including removals of extension tools not registered when getDefaultTools() runs. */
-	getDefaultToolModifiers(): string[] {
-		const tools = this.settings.defaultTools;
-		return Array.isArray(tools) ? tools.filter(isToolModifier) : [];
-	}
-
 	setEnabledModels(patterns: string[] | undefined): void {
 		this.globalSettings.enabledModels = patterns;
 		this.markModified("enabledModels");
@@ -1428,14 +1412,6 @@ export class SettingsManager {
 		this.globalSettings.outputPad = padding;
 		this.markModified("outputPad");
 		this.save();
-	}
-
-	/** Soft limit on messages displayed in the interactive transcript, independent of model context. */
-	getTranscriptMaxMessages(): number {
-		const limit = this.settings.transcript?.maxMessages;
-		return limit !== undefined && Number.isSafeInteger(limit) && limit > 0
-			? limit
-			: SETTINGS_DEFAULTS.transcript.maxMessages;
 	}
 
 	getAutocompleteMaxVisible(): number {

@@ -8,10 +8,19 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { type CreateAgentSessionOptions, createAgentSession, type InlineExtension } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
-import { SettingsManager } from "../src/core/settings-manager.ts";
-import { createCodemodeExtension } from "../src/extensions/codemode/index.ts";
+import { DEFAULT_TOOL_NAMES, SettingsManager } from "../src/core/settings-manager.ts";
+import { createAllToolDefinitions } from "../src/core/tools/index.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
+
+const removeDefaults = DEFAULT_TOOL_NAMES.map((name) => `-${name}`);
+
+// Only these tests opt into the old SDK factories. Names in settings alone install nothing.
+const selectableTools: InlineExtension = (pi) => {
+	for (const tool of Object.values(createAllToolDefinitions(process.cwd()))) {
+		pi.registerTool({ ...tool, defaultActive: false });
+	}
+};
 
 describe("defaultTools setting", () => {
 	let tempDir: string;
@@ -30,7 +39,7 @@ describe("defaultTools setting", () => {
 	});
 
 	async function createSession(
-		defaultTools: string[] | undefined,
+		defaultTools: string[],
 		options: ToolOptions = {},
 		extensionFactories: InlineExtension[] = [],
 	) {
@@ -39,7 +48,7 @@ describe("defaultTools setting", () => {
 			cwd: tempDir,
 			agentDir,
 			settingsManager,
-			extensionFactories,
+			extensionFactories: [selectableTools, ...extensionFactories],
 		});
 		await resourceLoader.reload();
 
@@ -56,7 +65,7 @@ describe("defaultTools setting", () => {
 		).session;
 	}
 
-	it("uses the configured list as the initial built-in selection", async () => {
+	it("uses the configured list to select explicitly installed tools", async () => {
 		const session = await createSession(["grep", "find"]);
 
 		expect(
@@ -64,7 +73,7 @@ describe("defaultTools setting", () => {
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", "write"]);
+		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", ...DEFAULT_TOOL_NAMES, "write"].sort());
 		expect(session.getActiveToolNames()).toEqual(["grep", "find"]);
 		expect(session.systemPrompt).toContain("- grep:");
 		expect(session.systemPrompt).not.toContain("- read:");
@@ -81,7 +90,7 @@ describe("defaultTools setting", () => {
 	});
 
 	it("activates an inactive extension tool with +name", async () => {
-		const session = await createSession(["+inactive_tool", "-write"], {}, [
+		const session = await createSession(["+inactive_tool", ...removeDefaults], {}, [
 			(pi) => {
 				pi.registerTool({
 					name: "inactive_tool",
@@ -94,7 +103,7 @@ describe("defaultTools setting", () => {
 			},
 		]);
 
-		expect(session.getActiveToolNames().sort()).toEqual(["bash", "edit", "inactive_tool", "read"]);
+		expect(session.getActiveToolNames()).toEqual(["inactive_tool"]);
 		session.dispose();
 	});
 
@@ -176,79 +185,13 @@ describe("defaultTools setting", () => {
 			});
 		};
 
-		const session = await createSession(["+grep"], { tools: ["+inactive_tool", "-write"] }, [inactiveTool]);
-		expect(session.getActiveToolNames().sort()).toEqual([
-			"active_tool",
-			"bash",
-			"edit",
-			"grep",
-			"inactive_tool",
-			"read",
-		]);
+		const session = await createSession(["+grep"], { tools: ["+inactive_tool", ...removeDefaults] }, [inactiveTool]);
+		expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "grep", "inactive_tool"]);
 		session.dispose();
 
 		const toolLess = await createSession(["read"], { noTools: "all", tools: ["+inactive_tool"] }, [inactiveTool]);
 		expect(toolLess.getActiveToolNames()).toEqual(["inactive_tool"]);
 		toolLess.dispose();
-	});
-
-	it.each([
-		{ defaults: undefined, tools: ["-codemode"] },
-		{ defaults: ["-codemode"], tools: undefined },
-		{ defaults: ["+codemode"], tools: ["-codemode"] },
-		{ defaults: ["read", "+codemode", "-codemode"], tools: ["+grep"] },
-		{ defaults: ["read"], tools: ["+codemode", "-codemode"] },
-	])("keeps codemode inactive with defaultTools $defaults and tools $tools", async ({ defaults, tools }) => {
-		const session = await createSession(defaults, { tools }, [createCodemodeExtension({ mode: "only" })]);
-		expect(session.getActiveToolNames()).not.toContain("codemode");
-		expect(session.systemPrompt).toContain("- read:");
-		expect(session.systemPrompt).not.toContain("- codemode:");
-		await session.reload();
-		expect(session.getActiveToolNames()).not.toContain("codemode");
-
-		// A selection modifier still allows explicit activation, e.g. by MCP discovery.
-		session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
-		expect(session.getActiveToolNames()).toContain("codemode");
-		session.dispose();
-	});
-
-	it("lets later selections restore codemode but not override exclusions", async () => {
-		const extensions = [createCodemodeExtension()];
-		const enabled = await createSession(["-codemode"], { tools: ["-codemode", "+codemode"] }, extensions);
-		expect(enabled.getActiveToolNames()).toContain("codemode");
-		await enabled.reload();
-		expect(enabled.getActiveToolNames()).toContain("codemode");
-		enabled.dispose();
-
-		const denied = await createSession(
-			["-codemode"],
-			{ tools: ["+codemode"], excludeTools: ["codemode"] },
-			extensions,
-		);
-		denied.setActiveToolsByName(["codemode"]);
-		expect(denied.getActiveToolNames()).toEqual([]);
-		expect(denied.getToolDefinition("codemode")).toBeUndefined();
-		denied.dispose();
-	});
-
-	it("remembers removals when an extension registers a tool at session_start", async () => {
-		const session = await createSession(undefined, { tools: ["-late"] }, [
-			(pi) => {
-				pi.on("session_start", () => {
-					pi.registerTool({
-						name: "late",
-						label: "Late",
-						description: "A late registration",
-						parameters: Type.Object({}),
-						execute: async () => ({ content: [], details: {} }),
-					});
-				});
-			},
-		]);
-		await session.bindExtensions({});
-		expect(session.getToolDefinition("late")).toBeDefined();
-		expect(session.getActiveToolNames()).not.toContain("late");
-		session.dispose();
 	});
 
 	it("rejects invalid tool modifier options", async () => {
@@ -281,7 +224,7 @@ describe("defaultTools setting", () => {
 				cwd: tempDir,
 				agentDir,
 				settingsManager,
-				extensionFactories: [inactiveTool],
+				extensionFactories: [selectableTools, inactiveTool],
 			});
 			await resourceLoader.reload();
 			return (
@@ -300,18 +243,18 @@ describe("defaultTools setting", () => {
 		// #10245
 		it("activates only tools newly added to defaultTools", async () => {
 			const session = await createFileSession();
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-			session.setActiveToolsByName(["read", "edit", "write"]);
+			expect(session.getActiveToolNames()).toEqual(DEFAULT_TOOL_NAMES);
+			session.setActiveToolsByName([]);
 
 			writeSettings({ defaultTools: ["+inactive_tool", "+grep"] });
 			await session.reload();
-			// bash was disabled during the session and is not newly added, so it stays off.
-			expect(session.getActiveToolNames().sort()).toEqual(["edit", "grep", "inactive_tool", "read", "write"]);
+			// The task controls were disabled during the session and are not newly added, so they stay off.
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool"]);
 
 			// Removing tools from the setting does not disable them.
-			writeSettings({ defaultTools: ["-read"] });
+			writeSettings({ defaultTools: removeDefaults });
 			await session.reload();
-			expect(session.getActiveToolNames().sort()).toEqual(["edit", "grep", "inactive_tool", "read", "write"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool"]);
 			session.dispose();
 		});
 
@@ -344,7 +287,7 @@ describe("defaultTools setting", () => {
 			const excluded = await createFileSession({ excludeTools: ["grep"] });
 			writeSettings({ defaultTools: ["+grep", "+inactive_tool"] });
 			await excluded.reload();
-			expect(excluded.getActiveToolNames().sort()).toEqual(["bash", "edit", "inactive_tool", "read", "write"]);
+			expect(excluded.getActiveToolNames().sort()).toEqual(["inactive_tool", ...DEFAULT_TOOL_NAMES].sort());
 			excluded.dispose();
 		});
 	});
@@ -397,13 +340,13 @@ describe("defaultTools setting", () => {
 			return sessionManager;
 		}
 
-		async function resume(sessionManager: SessionManager, options: ToolOptions = {}, defaultTools?: string[]) {
-			const settingsManager = SettingsManager.inMemory({ defaultTools });
+		async function resume(sessionManager: SessionManager, options: ToolOptions = {}) {
+			const settingsManager = SettingsManager.inMemory();
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: tempDir,
 				agentDir,
 				settingsManager,
-				extensionFactories: [extensionTools],
+				extensionFactories: [selectableTools, extensionTools],
 			});
 			await resourceLoader.reload();
 			return (
@@ -419,35 +362,32 @@ describe("defaultTools setting", () => {
 			).session;
 		}
 
-		it("restores the loadout the transcript records", async () => {
+		it("restores the recorded loadout and adds session controls that did not exist yet", async () => {
 			const session = await resume(createChangedSession());
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read"]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["grep", "inactive_tool", "read", ...DEFAULT_TOOL_NAMES].sort(),
+			);
+			session.dispose();
+		});
+
+		it("keeps an explicitly removed session control inactive on resume and reload", async () => {
+			const manager = createRecordedSession([...DEFAULT_TOOL_NAMES, "read"]);
+			recordLoadoutChange(manager, [], ["cancel"]);
+			const session = await resume(manager);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "wait"]);
+			await session.reload();
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "wait"]);
 			session.dispose();
 		});
 
 		// #11062
 		it("activates extension tools the transcript never added or removed", async () => {
-			// Built-in tools and tools registered inactive stay inactive.
+			// Tools registered inactive stay inactive.
 			const session = await resume(createRecordedSession(["read", "grep"]));
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "grep", "read"]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["active_tool", "grep", "read", ...DEFAULT_TOOL_NAMES].sort(),
+			);
 			session.dispose();
-		});
-
-		it("applies default removals only to unrecorded extensions and CLI removals to the recorded loadout", async () => {
-			const unrecorded = await resume(createRecordedSession(["read"]), {}, ["-active_tool"]);
-			expect(unrecorded.getActiveToolNames()).toEqual(["read"]);
-			unrecorded.dispose();
-
-			const recorded = createRecordedSession(["read", "active_tool"]);
-			const restored = await resume(recorded, {}, ["-active_tool"]);
-			expect(restored.getActiveToolNames()).toContain("active_tool");
-			restored.dispose();
-
-			const removed = await resume(recorded, { tools: ["-active_tool"] });
-			expect(removed.getActiveToolNames()).toEqual(["read"]);
-			await removed.reload();
-			expect(removed.getActiveToolNames()).toEqual(["read"]);
-			removed.dispose();
 		});
 
 		it("keeps tools removed before a compaction inactive", async () => {
@@ -455,7 +395,9 @@ describe("defaultTools setting", () => {
 			const kept = sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
 			sessionManager.appendCompaction("summary", kept, 1000);
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read"]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["grep", "inactive_tool", "read", ...DEFAULT_TOOL_NAMES].sort(),
+			);
 			session.dispose();
 		});
 
@@ -467,10 +409,10 @@ describe("defaultTools setting", () => {
 			const target = sessionManager.appendMessage({ role: "user", content: "first", timestamp: Date.now() });
 			recordLoadoutChange(sessionManager, ["grep"], ["active_tool"]);
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...DEFAULT_TOOL_NAMES].sort());
 
 			await session.navigateTree(target, { summarize: false });
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", ...DEFAULT_TOOL_NAMES].sort());
 			session.dispose();
 		});
 
@@ -501,7 +443,7 @@ describe("defaultTools setting", () => {
 			const session = await resume(createChangedSession(), {
 				excludeTools: ["inactive_tool"],
 			});
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...DEFAULT_TOOL_NAMES].sort());
 			session.dispose();
 		});
 
@@ -519,7 +461,9 @@ describe("defaultTools setting", () => {
 			const session = await resume(createChangedSession(), {
 				tools: ["-grep", "+write"],
 			});
-			expect(session.getActiveToolNames().sort()).toEqual(["inactive_tool", "read", "write"]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["inactive_tool", "read", ...DEFAULT_TOOL_NAMES, "write"].sort(),
+			);
 			session.dispose();
 		});
 
@@ -527,12 +471,12 @@ describe("defaultTools setting", () => {
 			const sessionManager = SessionManager.inMemory(tempDir);
 			sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "bash", "edit", "read", "write"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", ...DEFAULT_TOOL_NAMES].sort());
 			session.dispose();
 		});
 	});
 
-	it("applies through service-based session creation", async () => {
+	it("does not install missing tools from settings through service-based session creation", async () => {
 		const settingsManager = SettingsManager.inMemory({ defaultTools: ["ls"] });
 		const services = await createAgentSessionServices({ cwd: tempDir, agentDir, settingsManager });
 		const { session } = await createAgentSessionFromServices({
@@ -546,8 +490,8 @@ describe("defaultTools setting", () => {
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", "write"]);
-		expect(session.getActiveToolNames()).toEqual(["ls"]);
+		).toEqual([...DEFAULT_TOOL_NAMES].sort());
+		expect(session.getActiveToolNames()).toEqual([]);
 		session.dispose();
 	});
 });

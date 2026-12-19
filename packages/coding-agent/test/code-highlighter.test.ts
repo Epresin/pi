@@ -45,8 +45,6 @@ describe("CodeHighlighter", () => {
 		row.markExecutionStarted();
 		row.updateResult({ content: [], details: { calls: [] }, isError: false }, true);
 		vi.advanceTimersByTime(2_000);
-		row.render(80);
-		expect(highlight).not.toHaveBeenCalled();
 		row.setExpanded(true);
 		row.updateResult({ content: [{ type: "text", text: "done" }], details: { calls: [] }, isError: false }, false);
 		row.render(80);
@@ -56,7 +54,6 @@ describe("CodeHighlighter", () => {
 	it("write highlights unchanged first lines and a complete file only once", () => {
 		const content = Array.from({ length: 60 }, (_, i) => `const v${i} = ${i};`).join("\n");
 		const row = new ToolExecutionComponent("write", "w", { path: "a.ts", content }, {}, writeRenderers, tui, "/");
-		row.setExpanded(true);
 		row.updateArgs({ path: "a.ts", content: `${content} //` });
 		row.render(80);
 		const highlight = vi.spyOn(syntaxHighlight, "highlight");
@@ -66,8 +63,8 @@ describe("CodeHighlighter", () => {
 		expect(highlight).toHaveBeenCalledTimes(1);
 
 		row.setArgsComplete();
-		row.setExpanded(false);
 		row.setExpanded(true);
+		row.setExpanded(false);
 		row.render(80);
 		expect(highlight).toHaveBeenCalledTimes(2);
 	});

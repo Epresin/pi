@@ -32,14 +32,15 @@ import {
 	type SessionProjection,
 	sessionEntryToContextMessages,
 } from "../session-manager.ts";
+import { taskNotificationContent } from "../tasks/notification.ts";
 import { combineUsage } from "../usage-totals.ts";
 import {
 	computeFileLists,
-	createFileOpCollector,
 	createFileOps,
+	extractFileOpsFromMessage,
+	type FileOperationLookup,
 	type FileOperations,
 	formatFileOperations,
-	isBackgroundResult,
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversation,
 } from "./utils.ts";
@@ -58,15 +59,16 @@ export interface CompactionDetails {
  * Extract file operations from messages and previous compaction entries.
  */
 function extractFileOperations(
-	entries: ProjectedSessionEntry[],
+	messages: AgentMessage[],
+	entries: SessionEntry[],
 	prevCompactionIndex: number,
-	firstKeptEntryIndex: number,
+	fileOperationFor?: FileOperationLookup,
 ): FileOperations {
 	const fileOps = createFileOps();
 
 	// Collect from previous compaction's details (if pi-generated)
 	if (prevCompactionIndex >= 0) {
-		const prevCompaction = entries[prevCompactionIndex].sourceEntry as CompactionEntry;
+		const prevCompaction = entries[prevCompactionIndex] as CompactionEntry;
 		if (!prevCompaction.fromHook && prevCompaction.details) {
 			// fromHook field kept for session file compatibility
 			const details = prevCompaction.details as CompactionDetails;
@@ -79,10 +81,9 @@ function extractFileOperations(
 		}
 	}
 
-	// The summarized range includes the turn prefix when the cut splits a turn.
-	const collect = createFileOpCollector(fileOps);
-	for (let i = firstKeptEntryIndex - 1; i > prevCompactionIndex; i--) {
-		for (const message of entries[i].messages) collect(message);
+	// Extract from tool calls in messages
+	for (const msg of messages) {
+		extractFileOpsFromMessage(msg, fileOps, fileOperationFor);
 	}
 
 	return fileOps;
@@ -330,7 +331,11 @@ export function estimateTokens(message: AgentMessage): number {
 			}
 			return Math.ceil(chars / 4);
 		}
-		case "custom":
+		case "custom": {
+			// Count the envelope and escaped text, not just the unescaped session entry.
+			chars = estimateTextAndImageContentChars(taskNotificationContent(message) ?? message.content);
+			return Math.ceil(chars / 4);
+		}
 		case "toolResult": {
 			chars = estimateTextAndImageContentChars(message.content);
 			return Math.ceil(chars / 4);
@@ -367,8 +372,6 @@ function isCutPointMessage(message: AgentMessage): boolean {
 }
 
 function isTurnStartMessage(message: AgentMessage): boolean {
-	// An independently delivered result can be kept at a cut, but it is not a new request.
-	if (isBackgroundResult(message)) return false;
 	switch (message.role) {
 		case "user":
 		case "bashExecution":
@@ -594,21 +597,7 @@ export function getSummarizationFailure(response: AssistantMessage, label: strin
 	if (response.stopReason === "length") {
 		return `${label} failed: generation hit the token cap and the summary is incomplete`;
 	}
-	if (response.content.some((block) => block.type === "toolCall")) {
-		return `${label} attempted to call a tool`;
-	}
-	if (!response.content.some((block) => block.type === "text" && block.text.trim())) {
-		return `${label} was empty`;
-	}
 	return undefined;
-}
-
-/** Validate each response before a split-turn heading or file list can mask an empty summary. */
-function compactionSummaryResult(response: AssistantMessage, label: string): { text: string; usage: Usage } {
-	if (response.stopReason === "aborted") throw new Error("Compaction cancelled");
-	const failure = getSummarizationFailure(response, label);
-	if (failure) throw new Error(failure);
-	return { text: contentText(response.content), usage: response.usage };
 }
 
 function createSummarizationOptions(
@@ -735,7 +724,6 @@ export async function generateSummaryWithUsage(
 		basePrompt = `${basePrompt}\n\nAdditional focus: ${customInstructions}`;
 	}
 
-	// Serialize conversation to text so model doesn't try to continue it
 	const conversationText = serializeConversation(currentMessages);
 
 	// Build the prompt with conversation wrapped in tags
@@ -756,7 +744,17 @@ export async function generateSummaryWithUsage(
 		callbacks,
 	);
 
-	return compactionSummaryResult(response, "Summarization");
+	const failure = getSummarizationFailure(response, "Summarization");
+	if (failure) {
+		throw new Error(failure);
+	}
+	if (response.content.some((block) => block.type === "toolCall")) {
+		throw new Error("Summarization attempted to call a tool");
+	}
+
+	const textContent = contentText(response.content);
+
+	return { text: textContent, usage: response.usage };
 }
 
 // ============================================================================
@@ -866,6 +864,7 @@ function findProjectedCutPoint(
 export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: CompactionSettings,
+	fileOperationFor?: FileOperationLookup,
 ): CompactionPreparation | undefined {
 	if (pathEntries.length > 0 && pathEntries[pathEntries.length - 1].type === "compaction") {
 		return undefined;
@@ -873,6 +872,7 @@ export function prepareCompaction(
 
 	const projection = buildSessionProjection(pathEntries);
 	const projectedEntries = projection.entries;
+	const sourceEntries = projectedEntries.map((entry) => entry.sourceEntry);
 	// The newest compaction is projected first. Older compaction entries can still
 	// occur in its retained raw range, but their projected contribution is empty.
 	const prevCompactionIndex = projectedEntries.findIndex(
@@ -906,7 +906,15 @@ export function prepareCompaction(
 
 	if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) return undefined;
 
-	const fileOps = extractFileOperations(projectedEntries, prevCompactionIndex, cutPoint.firstKeptEntryIndex);
+	// Extract file operations from edited model-visible messages and the previous compaction.
+	const fileOps = extractFileOperations(messagesToSummarize, sourceEntries, prevCompactionIndex, fileOperationFor);
+
+	// Also extract file ops from turn prefix if splitting
+	if (cutPoint.isSplitTurn) {
+		for (const msg of turnPrefixMessages) {
+			extractFileOpsFromMessage(msg, fileOps, fileOperationFor);
+		}
+	}
 
 	return {
 		firstKeptEntryId,
@@ -1086,5 +1094,16 @@ async function generateTurnPrefixSummary(
 		callbacks,
 	);
 
-	return compactionSummaryResult(response, "Turn prefix summarization");
+	const failure = getSummarizationFailure(response, "Turn prefix summarization");
+	if (failure) {
+		throw new Error(failure);
+	}
+	if (response.content.some((block) => block.type === "toolCall")) {
+		throw new Error("Turn prefix summarization attempted to call a tool");
+	}
+
+	return {
+		text: contentText(response.content),
+		usage: response.usage,
+	};
 }

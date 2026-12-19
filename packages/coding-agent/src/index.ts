@@ -24,8 +24,6 @@ export {
 	type SessionStats,
 } from "./core/agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
-export type { BackgroundPolicy } from "./core/background-policy.ts";
-export { type BackgroundTaskInfo, isBackgroundReceipt } from "./core/background-tasks.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction
 export {
@@ -39,6 +37,8 @@ export {
 	compact,
 	DEFAULT_COMPACTION_SETTINGS,
 	estimateTokens,
+	type FileOperationHint,
+	type FileOperationLookup,
 	type FileOperations,
 	findCutPoint,
 	findTurnStartIndex,
@@ -65,7 +65,6 @@ export type {
 	AgentToolUpdateCallback,
 	AppKeybinding,
 	AutocompleteProviderFactory,
-	BashToolCallEvent,
 	BeforeAgentStartCustomEvent,
 	BeforeAgentStartEvent,
 	BeforeAgentStartEventResult,
@@ -88,8 +87,6 @@ export type {
 	ContextWithSystemEvent,
 	CustomEntryDraft,
 	CustomMessageEntryDraft,
-	CustomToolCallEvent,
-	EditToolCallEvent,
 	EntryRenderer,
 	EntryRenderOptions,
 	ExecOptions,
@@ -114,8 +111,6 @@ export type {
 	ExtensionUIDialogOptions,
 	ExtensionVirtualModel,
 	ExtensionWidgetOptions,
-	FindToolCallEvent,
-	GrepToolCallEvent,
 	InlineExtension,
 	InputEvent,
 	InputEventResult,
@@ -123,7 +118,6 @@ export type {
 	KeybindingHints,
 	KeybindingsManager,
 	LoadExtensionsResult,
-	LsToolCallEvent,
 	MarkdownMessageType,
 	MarkdownTransformContext,
 	MarkdownTransformer,
@@ -139,7 +133,6 @@ export type {
 	ModelSelectEvent,
 	ModelSelectSource,
 	NormalizedBuildSystemPromptOptions,
-	PowerShellToolCallEvent,
 	ProjectTrustContext,
 	ProjectTrustEvent,
 	ProjectTrustEventDecision,
@@ -148,7 +141,6 @@ export type {
 	ProviderConfig,
 	ProviderModelConfig,
 	ProviderStreamEvent,
-	ReadToolCallEvent,
 	RegisteredCommand,
 	RegisteredTool,
 	ResolvedCommand,
@@ -166,7 +158,6 @@ export type {
 	SessionCompactEvent,
 	SessionCompactFailedEvent,
 	SessionInfoChangedEvent,
-	SessionPreviewOptions,
 	SessionShutdownEvent,
 	SessionStartEvent,
 	SessionTreeEvent,
@@ -179,6 +170,7 @@ export type {
 	ToolCallEvent,
 	ToolCallEventResult,
 	ToolDefinition,
+	ToolExecution,
 	ToolExecutionEndEvent,
 	ToolExecutionMode,
 	ToolExecutionStartEvent,
@@ -193,6 +185,7 @@ export type {
 	ToolRenderResultOptions,
 	ToolResultEvent,
 	ToolResultEventResult,
+	TurnCancelledEvent,
 	TurnEndEvent,
 	TurnEndEventResult,
 	TurnStartEvent,
@@ -204,22 +197,13 @@ export type {
 	UserBashEventResult,
 	WidgetPlacement,
 	WorkingIndicatorOptions,
-	WriteToolCallEvent,
 } from "./core/extensions/index.ts";
 export {
 	createExtensionRuntime,
 	defineTool,
 	discoverAndLoadExtensions,
 	ExtensionRunner,
-	isBashToolResult,
-	isEditToolResult,
-	isFindToolResult,
-	isGrepToolResult,
-	isLsToolResult,
-	isPowerShellToolResult,
-	isReadToolResult,
 	isToolCallEventType,
-	isWriteToolResult,
 	wrapRegisteredTool,
 	wrapRegisteredTools,
 } from "./core/extensions/index.ts";
@@ -340,6 +324,17 @@ export {
 	type SkillFrontmatter,
 } from "./core/skills.ts";
 export { createSyntheticSourceInfo } from "./core/source-info.ts";
+export { createTaskTools } from "./core/tasks/control.ts";
+export type {
+	StartedTask,
+	TaskAction,
+	TaskPolicy,
+	TaskProgress,
+	TaskReply,
+	TaskStarter,
+	TaskWork,
+	ToolTasks,
+} from "./core/tasks/runtime.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {
@@ -420,7 +415,10 @@ export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extens
 export type { CodemodeStoreEntryData, CodemodeToolDetails } from "./extensions/codemode/tool.ts";
 export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } from "./extensions/mcp/config.ts";
 export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
+export { createSubagentExtension } from "./extensions/subagent.ts";
+export { createTaskBashExtension } from "./extensions/task-bash.ts";
 export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
+export { createWebRunExtension } from "./extensions/web-run.ts";
 // Main entry point
 export { type MainOptions, main } from "./main.ts";
 // Run modes for programmatic SDK usage

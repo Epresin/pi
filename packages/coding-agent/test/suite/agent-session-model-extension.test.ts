@@ -53,94 +53,6 @@ describe("AgentSession model and extension characterization", () => {
 		expect(harness.settingsManager.getDefaultModel()).toBeUndefined();
 	});
 
-	it("previews live and model-specific thinking levels without committing a selection", async () => {
-		const harness = await createHarness({
-			models: [
-				{ id: "current", reasoning: true },
-				{ id: "limited", reasoning: true },
-				{ id: "plain", reasoning: false },
-				{ id: "other", reasoning: true },
-			],
-			settings: {
-				defaultThinkingLevel: "medium",
-				modelThinkingLevels: { "faux/current": "low", "faux/limited": "max" },
-			},
-		});
-		harnesses.push(harness);
-		const { session, sessionManager, settingsManager, getModel } = harness;
-
-		expect(session.getThinkingLevelForModel(getModel())).toBe("off");
-		expect(session.getThinkingLevelForModel(getModel("limited")!)).toBe("high");
-		expect(session.getThinkingLevelForModel(getModel("plain")!)).toBe("off");
-		expect(session.getThinkingLevelForModel(getModel("other")!)).toBe("medium");
-		expect(session.model).toBe(getModel());
-		expect(session.thinkingLevel).toBe("off");
-		expect(sessionManager.getEntries()).toEqual([]);
-		expect(harness.events).toEqual([]);
-		expect(settingsManager.getDefaultModel()).toBeUndefined();
-		expect(settingsManager.getModelThinkingLevel("faux", "limited")).toBe("max");
-	});
-
-	it("sets a model and its effective thinking level without emitting the previous override", async () => {
-		const selections: string[] = [];
-		const harness = await createHarness({
-			models: [
-				{ id: "first", reasoning: false },
-				{ id: "next", reasoning: true },
-			],
-			settings: { defaultThinkingLevel: "medium", modelThinkingLevels: { "faux/next": "low" } },
-			extensionFactories: [
-				(pi) => {
-					pi.on("thinking_level_select", (event, ctx) => {
-						selections.push(`${ctx.model?.id}:${event.previousLevel}->${event.level}`);
-					});
-					pi.on("model_select", (event) => {
-						selections.push(`${event.previousModel?.id}->${event.model.id}:${pi.getThinkingLevel()}`);
-					});
-				},
-			],
-		});
-		harnesses.push(harness);
-		const { session, settingsManager, sessionManager } = harness;
-		const next = harness.getModel("next")!;
-
-		await session.setModel(next, { thinkingLevel: "max", persist: true });
-
-		expect(session.model).toBe(next);
-		expect(session.thinkingLevel).toBe("high");
-		expect(selections).toEqual(["next:off->high", "first->next:high"]);
-		expect(harness.eventsOfType("thinking_level_changed")).toEqual([
-			{ type: "thinking_level_changed", level: "high" },
-		]);
-		expect(sessionManager.getEntries()).toMatchObject([
-			{ type: "model_change", modelId: next.id },
-			{ type: "thinking_level_change", thinkingLevel: "high" },
-		]);
-		expect(settingsManager.getDefaultProvider()).toBe(next.provider);
-		expect(settingsManager.getDefaultModel()).toBe(next.id);
-		expect(settingsManager.getAllModelThinkingLevels()).toEqual({ "faux/next": "high" });
-		expect(settingsManager.getDefaultThinkingLevel()).toBe("medium");
-	});
-
-	it("can persist a session-only level on the current model without duplicate transcript entries", async () => {
-		const harness = await createHarness({ models: [{ id: "current", reasoning: true }] });
-		harnesses.push(harness);
-		const { session, settingsManager, sessionManager } = harness;
-		const model = harness.getModel();
-
-		await session.setModel(model, { thinkingLevel: "low" });
-		expect(session.thinkingLevel).toBe("low");
-		expect(settingsManager.getDefaultModel()).toBeUndefined();
-		expect(settingsManager.getAllModelThinkingLevels()).toEqual({});
-
-		await session.setModel(model, { thinkingLevel: "low", persist: true });
-		expect(settingsManager.getDefaultModel()).toBe(model.id);
-		expect(settingsManager.getModelThinkingLevel(model.provider, model.id)).toBe("low");
-		expect(settingsManager.getDefaultThinkingLevel()).toBeUndefined();
-		expect(sessionManager.getEntries()).toMatchObject([{ type: "thinking_level_change", thinkingLevel: "low" }]);
-		expect(harness.eventsOfType("thinking_level_changed")).toHaveLength(1);
-	});
-
 	it("only persists model and thinking defaults when requested", async () => {
 		const harness = await createHarness({
 			models: [
@@ -161,7 +73,6 @@ describe("AgentSession model and extension characterization", () => {
 		await harness.session.setModel(nextModel, { persist: true });
 		expect(harness.settingsManager.getDefaultProvider()).toBe(nextModel.provider);
 		expect(harness.settingsManager.getDefaultModel()).toBe(nextModel.id);
-		expect(harness.settingsManager.getAllModelThinkingLevels()).toEqual({});
 
 		harness.session.setThinkingLevel("high", { persist: true });
 		expect(harness.settingsManager.getDefaultThinkingLevel()).toBe("high");
@@ -359,31 +270,6 @@ describe("AgentSession model and extension characterization", () => {
 		);
 	});
 
-	it("rejects an unauthenticated model and level together, even on the current model", async () => {
-		const harness = await createHarness({
-			models: [
-				{ id: "current", reasoning: true },
-				{ id: "other", reasoning: true },
-			],
-			withConfiguredAuth: false,
-		});
-		harnesses.push(harness);
-		const { session, settingsManager, sessionManager } = harness;
-
-		for (const model of harness.models) {
-			await expect(session.setModel(model, { thinkingLevel: "high", persist: true })).rejects.toThrow(
-				`No API key for ${model.provider}/${model.id}`,
-			);
-		}
-		expect(session.model).toBe(harness.getModel());
-		expect(session.thinkingLevel).toBe("off");
-		expect(sessionManager.getEntries()).toEqual([]);
-		expect(harness.events).toEqual([]);
-		expect(settingsManager.getDefaultModel()).toBeUndefined();
-		expect(settingsManager.getDefaultProvider()).toBeUndefined();
-		expect(settingsManager.getAllModelThinkingLevels()).toEqual({});
-	});
-
 	it("allows extension tool_call handlers to block tool execution", async () => {
 		const echoTool: AgentTool = {
 			name: "echo",
@@ -449,7 +335,7 @@ describe("AgentSession model and extension characterization", () => {
 			label: "Echo",
 			description: "Echo text back",
 			parameters: Type.Object({ text: Type.String() }),
-			execute: async (_toolCallId, params) => {
+			execute: async (params) => {
 				const text = typeof params === "object" && params !== null && "text" in params ? String(params.text) : "";
 				return { content: [{ type: "text", text }], details: { text }, usage: toolUsage };
 			},
@@ -604,7 +490,7 @@ describe("AgentSession model and extension characterization", () => {
 		expect(seenOptions).toHaveLength(2);
 		expect(seenOptions[0]).toBe(seenOptions[1]);
 		expect(seenOptions[0]?.cwd).toBe(harness.tempDir);
-		expect(seenOptions[0]?.selectedTools).toContain("read");
+		expect(seenOptions[0]?.selectedTools).toEqual(expect.arrayContaining(["wait", "cancel"]));
 		expect(seenOptions[1]?.selectedTools).toContain("mutated_tool");
 	});
 

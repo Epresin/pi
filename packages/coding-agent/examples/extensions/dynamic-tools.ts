@@ -37,7 +37,7 @@ export default function dynamicToolsExtension(pi: ExtensionAPI) {
 			promptSnippet: `Echo back user-provided text with ${prefix.trim()} prefix`,
 			promptGuidelines: ["Use echo_session when the user asks for exact echo output."],
 			parameters: ECHO_PARAMS,
-			async execute(_toolCallId, params) {
+			async execute(params) {
 				return {
 					content: [{ type: "text", text: `${prefix}${params.message}` }],
 					details: { tool: name, prefix },

@@ -2,18 +2,13 @@
  * Codemode source format: JavaScript, optionally preceded by one options line.
  *
  * ```js
- * // @options: {"max_output_tokens": 2000, "timeout_ms": 30000}
- * const text = await tools.read({ path: "package.json" });
- * text(JSON.parse(text).name);
+ * // @options: {"max_output_tokens": 2000}
+ * const result = await tools.bash({ command: "pwd" });
+ * text(result.output);
  * ```
  */
 
 export const CODEMODE_OPTIONS_PREFIX = "// @options:";
-
-const SUPPORTED_FIELDS = ["max_output_tokens", "timeout_ms"] as const;
-const SUPPORTED_FIELDS_TEXT = "`max_output_tokens` and `timeout_ms`";
-/** Largest delay `setTimeout` supports, which bounds `timeout_ms`. */
-const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * Lark grammar for providers with grammar-constrained tool input. It only fixes the shape of the
@@ -32,8 +27,6 @@ SOURCE: /[\s\S]+/
 export interface CodemodeSourceOptions {
 	/** Token budget for the script's output. */
 	maxOutputTokens?: number;
-	/** Hard deadline for the whole script in milliseconds, including tool calls. */
-	timeoutMs?: number;
 }
 
 export interface ParsedCodemodeSource {
@@ -49,48 +42,31 @@ export class CodemodeSourceError extends Error {
 	}
 }
 
-function isSafeInteger(value: unknown): value is number {
-	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
 function parseOptions(directive: string): CodemodeSourceOptions {
-	if (directive === "") {
-		throw new CodemodeSourceError(`@options must be a JSON object with supported fields ${SUPPORTED_FIELDS_TEXT}`);
-	}
+	const expected = "@options must be a JSON object with optional field `max_output_tokens`";
+	if (directive === "") throw new CodemodeSourceError(expected);
 	let value: unknown;
 	try {
 		value = JSON.parse(directive);
 	} catch (error) {
 		throw new CodemodeSourceError(
-			`@options must be valid JSON with supported fields ${SUPPORTED_FIELDS_TEXT}: ${error instanceof Error ? error.message : String(error)}`,
+			`@options must be valid JSON: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		throw new CodemodeSourceError(`@options must be a JSON object with supported fields ${SUPPORTED_FIELDS_TEXT}`);
+		throw new CodemodeSourceError(expected);
 	}
-	const fields = value as Record<string, unknown>;
-	for (const key of Object.keys(fields)) {
-		if (!(SUPPORTED_FIELDS as readonly string[]).includes(key)) {
-			throw new CodemodeSourceError(`@options only supports ${SUPPORTED_FIELDS_TEXT}; got \`${key}\``);
+	for (const key of Object.keys(value)) {
+		if (key !== "max_output_tokens") {
+			throw new CodemodeSourceError(`@options only supports \`max_output_tokens\`; got \`${key}\``);
 		}
 	}
-	const options: CodemodeSourceOptions = {};
-	const { max_output_tokens, timeout_ms } = fields;
-	if (max_output_tokens !== undefined) {
-		if (!isSafeInteger(max_output_tokens)) {
-			throw new CodemodeSourceError("@options field `max_output_tokens` must be a non-negative safe integer");
-		}
-		options.maxOutputTokens = max_output_tokens;
+	const maxOutputTokens = (value as Record<string, unknown>).max_output_tokens;
+	if (maxOutputTokens === undefined) return {};
+	if (typeof maxOutputTokens !== "number" || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 0) {
+		throw new CodemodeSourceError("@options field `max_output_tokens` must be a non-negative safe integer");
 	}
-	if (timeout_ms !== undefined) {
-		if (!isSafeInteger(timeout_ms) || timeout_ms === 0 || timeout_ms > MAX_TIMEOUT_MS) {
-			throw new CodemodeSourceError(
-				`@options field \`timeout_ms\` must be a positive integer up to ${MAX_TIMEOUT_MS}`,
-			);
-		}
-		options.timeoutMs = timeout_ms;
-	}
-	return options;
+	return { maxOutputTokens };
 }
 
 /**

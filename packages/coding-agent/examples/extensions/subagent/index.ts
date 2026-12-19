@@ -366,7 +366,7 @@ async function runSingleAgent(
 	task: string,
 	step: number | undefined,
 	signal: AbortSignal | undefined,
-	onUpdate: OnUpdateCallback | undefined,
+	onUpdate: OnUpdateCallback,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 ): Promise<SingleResult> {
 	if (signal?.aborted) {
@@ -411,7 +411,7 @@ async function runSingleAgent(
 	};
 
 	const emitUpdate = () => {
-		onUpdate?.({
+		onUpdate({
 			content: [{ type: "text", text: getFinalOutput(currentResult.messages) || "(running...)" }],
 			details: makeDetails([currentResult]),
 		});
@@ -625,7 +625,8 @@ export default function (pi: ExtensionAPI) {
 		].join(" "),
 		parameters: SubagentParams,
 
-		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+		async execute(params, ctx) {
+			const { signal, update: onUpdate } = ctx.execution;
 			const agentScope: AgentScope = params.agentScope ?? "user";
 			const dispatchDefaults: DispatchDefaults = {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -713,19 +714,17 @@ export default function (pi: ExtensionAPI) {
 					const taskWithContext = step.task.replace(/\{previous\}/g, previousOutput);
 
 					// Create update callback that includes all previous results
-					const chainUpdate: OnUpdateCallback | undefined = onUpdate
-						? (partial) => {
-								// Combine completed results with current streaming result
-								const currentResult = partial.details?.results[0];
-								if (currentResult) {
-									const allResults = [...results, currentResult];
-									onUpdate({
-										content: partial.content,
-										details: makeDetails("chain")(allResults),
-									});
-								}
-							}
-						: undefined;
+					const chainUpdate: OnUpdateCallback = (partial) => {
+						// Combine completed results with current streaming result
+						const currentResult = partial.details?.results[0];
+						if (currentResult) {
+							const allResults = [...results, currentResult];
+							onUpdate({
+								content: partial.content,
+								details: makeDetails("chain")(allResults),
+							});
+						}
+					};
 
 					const result = await runSingleAgent(
 						dispatchDefaults,
@@ -795,20 +794,18 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				const emitParallelUpdate = () => {
-					if (onUpdate) {
-						const running = allResults.filter((result) => result.status === "running").length;
-						const pending = allResults.filter((result) => result.status === "pending").length;
-						const done = allResults.length - running - pending;
-						onUpdate({
-							content: [
-								{
-									type: "text",
-									text: `Parallel: ${done}/${allResults.length} done, ${running} running, ${pending} pending...`,
-								},
-							],
-							details: makeDetails("parallel")([...allResults]),
-						});
-					}
+					const running = allResults.filter((result) => result.status === "running").length;
+					const pending = allResults.filter((result) => result.status === "pending").length;
+					const done = allResults.length - running - pending;
+					onUpdate({
+						content: [
+							{
+								type: "text",
+								text: `Parallel: ${done}/${allResults.length} done, ${running} running, ${pending} pending...`,
+							},
+						],
+						details: makeDetails("parallel")([...allResults]),
+					});
 				};
 
 				const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (t, index) => {

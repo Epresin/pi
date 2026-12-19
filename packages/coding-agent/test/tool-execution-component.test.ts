@@ -1,12 +1,6 @@
 import { join, resolve } from "node:path";
-import {
-	resetCapabilitiesCache,
-	setCapabilities,
-	Text,
-	type TUI,
-	type TuiMouseEvent,
-	visibleWidth,
-} from "@earendil-works/pi-tui";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
+import { resetCapabilitiesCache, setCapabilities, Text, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
@@ -31,12 +25,6 @@ function createBaseToolDefinition(name = "custom_tool"): ToolDefinition {
 			details: {},
 		}),
 	};
-}
-
-function createNativeReadDefinition() {
-	const read = createReadToolDefinition(process.cwd());
-	read.renderShell = "self";
-	return read;
 }
 
 // Small 2x2 blue JPEG image
@@ -78,10 +66,10 @@ describe("ToolExecutionComponent parity", () => {
 		expect(component.render(120).join("\n")).toBe(rendered);
 	});
 
-	test("keeps both native slots and all their lines in the collapsed shell", () => {
+	test("stacks custom call and result renderers like the old implementation", () => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),
-			renderCall: () => new Text("custom call\ncall details", 0, 0),
+			renderCall: () => new Text("custom call", 0, 0),
 			renderResult: () => new Text("custom result", 0, 0),
 		};
 
@@ -105,99 +93,15 @@ describe("ToolExecutionComponent parity", () => {
 			false,
 		);
 
-		expect(component.render(120).map((line) => stripAnsi(line).trimEnd())).toEqual([
-			"",
-			" • custom call",
-			"   call details",
-			"   custom result",
-		]);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("custom call");
-		expect(rendered).toContain("call details");
 		expect(rendered).toContain("custom result");
 	});
 
-	test("blinks without invoking the tool renderers again", () => {
-		vi.useFakeTimers();
-		const requestRender = vi.fn();
-		const renderCall = vi.fn(() => new Text("tool header", 0, 0));
-		const renderResult = vi.fn(() => new Text("tool output", 0, 0));
-		const tool = new ToolExecutionComponent(
-			"read",
-			"test",
-			{ path: "not-shown" },
-			{},
-			{ renderCall, renderResult },
-			{ requestRender } as unknown as TUI,
-			"/",
-		);
-		tool.updateResult({ content: [], isError: false }, true);
-		expect(stripAnsi(tool.render(40).join("\n"))).toContain("• tool header");
-		renderCall.mockClear();
-		renderResult.mockClear();
-		vi.advanceTimersByTime(500);
-		expect(requestRender).toHaveBeenCalledOnce();
-		expect(stripAnsi(tool.render(40).join("\n"))).toContain("◦ tool header");
-		expect(renderCall).not.toHaveBeenCalled();
-		expect(renderResult).not.toHaveBeenCalled();
-		tool.updateResult({ content: [], isError: true });
-		const lines = tool.render(40);
-		expect(lines[1]).toContain(theme.fg("error", theme.bold("•")));
-		expect(stripAnsi(lines[2])).toContain("tool output");
-		expect(tool.render(40)).toBe(lines);
-		expect(vi.getTimerCount()).toBe(0);
-	});
-
-	test("passes the real content width and local coordinates to interactive native renderers", () => {
-		const handleMouse = vi.fn(() => ({ handled: true }));
-		const label = new Text("abcdefghijk", 0, 0);
-		const render = vi.fn((width: number) => label.render(width));
-		const tool = new ToolExecutionComponent(
-			"custom",
-			"test",
-			{},
-			{ leadingSpacer: false },
-			{
-				renderCall: () => ({ render, invalidate: () => label.invalidate(), handleMouse }),
-				renderResult: (_, opts) => new Text(opts.expanded ? "expanded" : "preview", 0, 0),
-			},
-			createFakeTui(),
-			"/",
-		);
-		tool.updateResult({ content: [], isError: false });
-		expect(render).not.toHaveBeenCalled();
-		const lines = tool.render(12);
-		expect(render).toHaveBeenCalledExactlyOnceWith(8);
-		expect(lines.map((line) => stripAnsi(line).trimEnd())).toEqual([" • abcdefgh", "   ijk", "   preview"]);
-		const event: TuiMouseEvent = {
-			type: "click",
-			button: "left",
-			x: 4,
-			y: 1,
-			screenX: 4,
-			screenY: 1,
-			width: 12,
-			height: lines.length,
-			shift: false,
-			alt: false,
-			ctrl: false,
-			clickCount: 1,
-		};
-		expect(tool.handleMouse(event)?.handled).toBe(true);
-		expect(handleMouse).toHaveBeenCalledWith(expect.objectContaining({ x: 1, y: 1, width: 8, height: 2 }));
-		expect(stripAnsi(tool.render(12).join("\n"))).toContain("preview");
-		expect(tool.handleMouse({ ...event, y: 2, screenY: 2 })?.handled).toBe(true);
-		expect(stripAnsi(tool.render(12).join("\n"))).toContain("expanded");
-		for (const width of [1, 2, 3, 4, 5, 3, 10, 40]) {
-			expect(tool.render(width).every((line) => visibleWidth(line) <= width)).toBe(true);
-		}
-	});
-
-	test.each(["default", "self"] as const)("empty %s tool rows take no layout space", (renderShell) => {
+	test("self-rendered empty tool rows take no layout space", () => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),
-			renderShell,
+			renderShell: "self",
 			renderCall: () => new Text("", 0, 0),
 			renderResult: () => new Text("", 0, 0),
 		};
@@ -240,13 +144,6 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [], details: { diff: "+1 after", firstChangedLine: 1 }, isError: false });
-		expect(component.render(120).map((line) => stripAnsi(line).trimEnd())).toEqual([
-			"",
-			" • edit README.md",
-			"",
-			"   +1 after",
-		]);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("edit");
 		expect(rendered).toContain("README.md");
@@ -259,12 +156,10 @@ describe("ToolExecutionComponent parity", () => {
 			"tool-3",
 			{ file_path: "README.md" },
 			{},
-			withBuiltInRenderers("read", undefined),
+			undefined,
 			createFakeTui(),
 			process.cwd(),
 		);
-		expect(stripAnsi(component.render(120).join("\n")).trim()).toMatch(/^• read docs README[.]md .*to expand[)]$/);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("read");
 		expect(rendered).toContain("README.md");
@@ -279,13 +174,7 @@ describe("ToolExecutionComponent parity", () => {
 			},
 		};
 		const tool = createBashToolDefinition(process.cwd(), { operations, exposeSessionEnvironment: false });
-		const promise = tool.execute(
-			"tool-bash-1",
-			{ command: "sleep 10" },
-			undefined,
-			(update) => updates.push(update as { content: Array<{ type: string; text?: string }>; details?: unknown }),
-			{} as never,
-		);
+		const promise = executeToolDirect(tool, { command: "sleep 10" }, { onUpdate: (update) => updates.push(update) });
 		expect(updates).toEqual([{ content: [], details: undefined }]);
 		await promise;
 	});
@@ -300,13 +189,7 @@ describe("ToolExecutionComponent parity", () => {
 			},
 		};
 		const tool = createBashToolDefinition(process.cwd(), { operations, exposeSessionEnvironment: false });
-		const result = await tool.execute(
-			"tool-bash-1b",
-			{ command: "generate output" },
-			undefined,
-			undefined,
-			{} as never,
-		);
+		const result = await executeToolDirect(tool, { command: "generate output" }, { toolCallId: "tool-bash-1b" });
 		const component = new ToolExecutionComponent(
 			"bash",
 			"tool-bash-1b",
@@ -321,8 +204,8 @@ describe("ToolExecutionComponent parity", () => {
 
 		const rendered = stripAnsi(component.render(200).join("\n"));
 		expect(rendered.match(/Full output:/g)?.length ?? 0).toBe(1);
-		expect(rendered).toMatch(/line-4000[^\n]*\n[^\S\n]*\n {3}\[Full output:/);
-		expect(rendered).not.toMatch(/line-4000[^\n]*\n[^\S\n]*\n[^\S\n]*\n {3}\[Full output:/);
+		expect(rendered).toMatch(/line-4000[^\n]*\n[^\S\n]*\n \[Full output:/);
+		expect(rendered).not.toMatch(/line-4000[^\n]*\n[^\S\n]*\n[^\S\n]*\n \[Full output:/);
 		expect(rendered).toContain("Truncated: showing 2000 of 4000 lines");
 		expect(rendered).not.toContain("[Showing lines 2001-4000 of 4000. Full output:");
 	});
@@ -353,13 +236,6 @@ describe("ToolExecutionComponent parity", () => {
 		);
 		component.markExecutionStarted();
 		component.updateResult({ content: [], isError: false }, true);
-		expect(component.render(120).map((line) => stripAnsi(line).trimEnd())).toEqual([
-			"",
-			" • $ long-running-command",
-			"",
-			"   Elapsed 0.0s",
-		]);
-		component.setExpanded(true);
 
 		vi.advanceTimersByTime(ms);
 		component.invalidate();
@@ -373,64 +249,6 @@ describe("ToolExecutionComponent parity", () => {
 		expect(stripAnsi(component.render(120).join("\n"))).toBe(completed);
 		expect(running).toContain(`Elapsed ${formatted}`);
 		expect(completed).toContain(`Took ${formatted}`);
-	});
-
-	test("previews the last five bash lines before and after completion", () => {
-		vi.useFakeTimers();
-		const tool = new ToolExecutionComponent(
-			"bash",
-			"test",
-			{ command: "check" },
-			{},
-			withBuiltInRenderers("bash", undefined),
-			createFakeTui(),
-			"/",
-		);
-		tool.markExecutionStarted();
-		const result = { content: [{ type: "text", text: "one\ntwo\nthree\nfour\nfive\nsix" }], isError: false };
-		for (const partial of [true, false]) {
-			tool.updateResult(result, partial);
-			const text = stripAnsi(tool.render(80).join("\n"));
-			expect(text).toContain("• $ check");
-			expect(text).toContain("1 earlier lines");
-			expect(text).not.toContain("one");
-			expect(text).toContain("two");
-			expect(text).toContain("six");
-			expect(text).toContain(partial ? "Elapsed" : "Took");
-		}
-		tool.setExpanded(true);
-		expect(stripAnsi(tool.render(80).join("\n"))).toContain("one");
-	});
-
-	test("stops both the native timer and the blinking bullet when bash finishes collapsed", () => {
-		vi.useFakeTimers();
-		const component = new ToolExecutionComponent(
-			"bash",
-			"timed",
-			{ command: "slow" },
-			{},
-			createBashToolDefinition(process.cwd(), { exposeSessionEnvironment: false }),
-			createFakeTui(),
-			process.cwd(),
-		);
-		component.markExecutionStarted();
-		component.updateResult({ content: [], isError: false }, true);
-		vi.advanceTimersByTime(2_000);
-		component.setExpanded(true);
-		expect(stripAnsi(component.render(120).join("\n"))).toContain("Elapsed 2.0s");
-		component.setExpanded(false);
-		vi.advanceTimersByTime(1_000);
-		component.updateResult({ content: [], isError: false });
-		expect(vi.getTimerCount()).toBe(0);
-		expect(component.render(120).map((line) => stripAnsi(line).trimEnd())).toEqual([
-			"",
-			" • $ slow",
-			"",
-			"   Took 3.0s",
-		]);
-		vi.advanceTimersByTime(1_000);
-		component.setExpanded(true);
-		expect(stripAnsi(component.render(120).join("\n"))).toContain("Took 3.0s");
 	});
 
 	// #10549
@@ -454,7 +272,6 @@ describe("ToolExecutionComponent parity", () => {
 				vi.advanceTimersByTime(3_600_000);
 			}
 			component.updateResult({ content: [], isError: false, durationMs: 4_200 }, false);
-			component.setExpanded(true);
 			return stripAnsi(component.render(120).join("\n"));
 		};
 		expect(render(true)).toContain("Took 4.2s");
@@ -472,8 +289,6 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "hello" }], details: undefined, isError: false }, false);
-		expect(stripAnsi(component.render(120).join("\n")).trim()).toMatch(/^• read docs README[.]md .*to expand[)]$/);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered.match(/\bread\b/g)?.length ?? 0).toBe(1);
 	});
@@ -489,8 +304,6 @@ describe("ToolExecutionComponent parity", () => {
 			createFakeTui(),
 			process.cwd(),
 		);
-		expect(stripAnsi(component.render(120).join("\n")).trim()).toBe("• read src/example.ts");
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("read src/example.ts");
 		expect(rendered).not.toContain("src/example.ts:");
@@ -534,7 +347,6 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "hello" }], details: undefined, isError: false }, false);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("read");
 		expect(rendered).toContain("README.md");
@@ -557,7 +369,6 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "hello" }], details: undefined, isError: false }, false);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("override call");
 		expect(rendered).toContain("override result");
@@ -581,7 +392,6 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "hello" }], details: undefined, isError: false }, false);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("wrapped override call");
 		expect(rendered).toContain("wrapped override result");
@@ -610,7 +420,6 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "done" }], details: {}, isError: false }, false);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("custom call shared-token");
 		expect(rendered).toContain("custom result shared-token");
@@ -634,26 +443,24 @@ describe("ToolExecutionComponent parity", () => {
 			process.cwd(),
 		);
 		component.updateResult({ content: [{ type: "text", text: "done" }], details: {}, isError: false }, false);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("arg:bar");
 	});
 
-	test.each(["default", "self"] as const)("shows fallback call arguments in the %s shell", (renderShell) => {
+	test("shows arguments in the fallback call header", () => {
 		const longValue = "x".repeat(200);
 		const component = new ToolExecutionComponent(
 			"custom_tool",
 			"tool-args",
 			{ query: "pi", long: longValue, text: "line one\nline two" },
 			{},
-			{ ...createBaseToolDefinition(), renderShell },
+			createBaseToolDefinition(),
 			createFakeTui(),
 			process.cwd(),
 		);
 
 		const collapsed = stripAnsi(component.render(300).join("\n"));
-		const prefix = renderShell === "self" ? "" : " • ";
-		expect(collapsed).toContain(`${prefix}custom_tool query="pi" long="xxx`);
+		expect(collapsed).toContain('custom_tool query="pi" long="xxx');
 		expect(collapsed).toContain("...");
 		expect(collapsed).not.toContain(longValue);
 
@@ -664,14 +471,12 @@ describe("ToolExecutionComponent parity", () => {
 		const expandedLines = expanded.split("\n").map((line) => line.trimEnd());
 		const textLine = expandedLines.findIndex((line) => line.endsWith("  text: line one"));
 		expect(textLine).toBeGreaterThan(-1);
-		const padding = renderShell === "self" ? "" : "   ";
-		expect(expandedLines[textLine + 1]).toBe(`${padding}    line two`);
+		expect(expandedLines[textLine + 1]).toMatch(/^\s+ {4}line two$/);
 	});
 
-	test.each(["default", "self"] as const)("collapses fallback results in the %s shell", (renderShell) => {
+	test("collapses fallback results until expanded", () => {
 		const toolDefinition: ToolDefinition = {
 			...createBaseToolDefinition(),
-			renderShell,
 		};
 
 		const component = new ToolExecutionComponent(
@@ -688,16 +493,13 @@ describe("ToolExecutionComponent parity", () => {
 
 		const collapsed = stripAnsi(component.render(120).join("\n"));
 		expect(collapsed).toContain("custom_tool");
-		expect(collapsed).not.toContain("line-11");
 		expect(collapsed).toContain("line-10");
+		expect(collapsed).not.toContain("line-11");
 		expect(collapsed).toContain("5 more lines");
 		expect(collapsed).toContain("to expand");
-		expect(collapsed.includes("• custom_tool")).toBe(renderShell === "default");
 
 		component.setExpanded(true);
 		const expanded = stripAnsi(component.render(120).join("\n"));
-		expect(expanded.match(/custom_tool/g)).toHaveLength(1);
-		expect(expanded).toContain("  foo: bar");
 		expect(expanded).toContain("line-15");
 		expect(expanded).not.toContain("more lines");
 	});
@@ -712,14 +514,6 @@ describe("ToolExecutionComponent parity", () => {
 			createFakeTui(),
 			process.cwd(),
 		);
-		expect(component.render(120).map((line) => stripAnsi(line).trimEnd())).toEqual([
-			"",
-			" • write README.md",
-			"",
-			"   one",
-			"   two",
-		]);
-		component.setExpanded(true);
 		const rendered = stripAnsi(component.render(120).join("\n"));
 		expect(rendered).toContain("one");
 		expect(rendered).toContain("two");
@@ -813,13 +607,6 @@ describe("ToolExecutionComponent parity", () => {
 		const error = "Offset 120 is beyond end of file (96 lines total)";
 		component.updateResult({ content: [{ type: "text", text: error }], details: undefined, isError: true }, false);
 
-		expect(component.render(120).map((line) => stripAnsi(line).trimEnd())).toEqual([
-			"",
-			" • read config.exs:120-249",
-			"",
-			`   ${error}`,
-		]);
-		component.setExpanded(true);
 		const rendered = component.render(120).join("\n");
 		expect(stripAnsi(rendered)).toContain(error);
 		expect(rendered).toContain(theme.fg("toolOutput", error));
@@ -877,12 +664,12 @@ describe("ToolExecutionComponent parity", () => {
 		);
 
 		const collapsed = stripAnsi(component.render(120).join("\n"));
-		expect(collapsed.trim()).toBe("• read notes.txt");
+		expect(collapsed).toContain("read");
+		expect(collapsed).toContain("notes.txt");
 		expect(collapsed).not.toContain("hidden content");
 
 		component.setExpanded(true);
 		const expanded = stripAnsi(component.render(120).join("\n"));
-		expect(expanded).toContain("read notes.txt");
 		expect(expanded).toContain("hidden content");
 	});
 
@@ -928,13 +715,13 @@ describe("ToolExecutionComponent parity", () => {
 			absent: undefined,
 		},
 	] as const) {
-		test(`the native renderer shows ${scenario.title} read results compactly until expanded`, () => {
+		test(`renders ${scenario.title} read results compactly until expanded`, () => {
 			const component = new ToolExecutionComponent(
 				"read",
 				`tool-compact-${scenario.title}`,
 				{ path: scenario.path },
 				{},
-				createNativeReadDefinition(),
+				createReadToolDefinition(process.cwd()),
 				createFakeTui(),
 				process.cwd(),
 			);
@@ -966,7 +753,7 @@ describe("ToolExecutionComponent parity", () => {
 				`tool-compact-range-${scenario.title}`,
 				{ path: scenario.path, offset: 120, limit: 210 },
 				{},
-				createNativeReadDefinition(),
+				createReadToolDefinition(process.cwd()),
 				createFakeTui(),
 				process.cwd(),
 			);

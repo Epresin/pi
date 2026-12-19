@@ -27,25 +27,6 @@ describe("SettingsManager", () => {
 	});
 
 	describe("preserves externally added settings", () => {
-		it("merges model efforts saved or cleared from independent sessions", async () => {
-			const first = SettingsManager.create(projectDir, agentDir);
-			const second = SettingsManager.create(projectDir, agentDir);
-			first.setModelThinkingLevel("p", "one", "high");
-			await first.flush();
-			second.setDefaultModelAndProvider("p", "two", "low");
-			await second.flush();
-			const saved = SettingsManager.create(projectDir, agentDir);
-			expect(saved.getDefaultModel()).toBe("two");
-			expect(saved.getDefaultProvider()).toBe("p");
-			expect(saved.getAllModelThinkingLevels()).toEqual({ "p/one": "high", "p/two": "low" });
-
-			// This is the last local override, but not the last one on disk.
-			first.removeModelThinkingLevel("p", "one");
-			await first.flush();
-			await saved.reload();
-			expect(saved.getAllModelThinkingLevels()).toEqual({ "p/two": "low" });
-		});
-
 		it("should preserve enabledModels when changing thinking level", async () => {
 			// Create initial settings file
 			const settingsPath = join(agentDir, "settings.json");
@@ -371,22 +352,21 @@ describe("SettingsManager", () => {
 			expect(JSON.parse(readFileSync(projectSettingsPath, "utf-8"))).toEqual({ packages: ["npm:existing"] });
 		});
 
-		it.each([
-			["always", "never"],
-			["ask", "always"],
-			["never", "always"],
-		])("should use global project trust %s and ignore the project's %s", (globalTrust, projectTrust) => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: globalTrust }));
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultProjectTrust: projectTrust }));
+		it("should read default project trust from global settings only", () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultProjectTrust: "never" }));
 
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultProjectTrust()).toBe(globalTrust);
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getDefaultProjectTrust()).toBe("always");
 		});
 
-		it("should default missing or invalid project trust settings to always", () => {
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultProjectTrust()).toBe("always");
-
+		it("should default invalid project trust settings to ask", () => {
 			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "sometimes" }));
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultProjectTrust()).toBe("always");
+
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getDefaultProjectTrust()).toBe("ask");
 		});
 	});
 
@@ -659,29 +639,6 @@ describe("SettingsManager", () => {
 		});
 	});
 
-	describe("transcript.maxMessages", () => {
-		it("defaults to 3000 and falls back to it for invalid limits", () => {
-			expect(SettingsManager.create(projectDir, agentDir).getTranscriptMaxMessages()).toBe(3000);
-			for (const maxMessages of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "5000", null, true]) {
-				writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ transcript: { maxMessages } }));
-				const manager = SettingsManager.create(projectDir, agentDir);
-				expect(manager.getTranscriptMaxMessages(), String(maxMessages)).toBe(3000);
-			}
-		});
-
-		it("accepts positive safe integers and lets a trusted project override the global limit", () => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ transcript: { maxMessages: 1 } }));
-			writeFileSync(
-				join(projectDir, ".pi", "settings.json"),
-				JSON.stringify({ transcript: { maxMessages: Number.MAX_SAFE_INTEGER } }),
-			);
-			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: false });
-			expect(manager.getTranscriptMaxMessages()).toBe(1);
-			manager.setProjectTrusted(true);
-			expect(manager.getTranscriptMaxMessages()).toBe(Number.MAX_SAFE_INTEGER);
-		});
-	});
-
 	describe("markdown.mermaid", () => {
 		it("defaults to streaming and persists rendering modes", async () => {
 			const manager = SettingsManager.create(projectDir, agentDir);
@@ -753,10 +710,8 @@ describe("SettingsManager", () => {
 		});
 
 		it("applies +name and -name to the default selection", () => {
-			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-write"] }).getDefaultTools()).toEqual([
-				"read",
-				"bash",
-				"edit",
+			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-cancel"] }).getDefaultTools()).toEqual([
+				"wait",
 				"codemode",
 			]);
 			expect(SettingsManager.inMemory({ defaultTools: ["read", "+grep", "+read"] }).getDefaultTools()).toEqual([
@@ -785,13 +740,7 @@ describe("SettingsManager", () => {
 		it("applies project modifiers to the built-in defaults without a global setting", () => {
 			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
 
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual([
-				"read",
-				"bash",
-				"edit",
-				"write",
-				"codemode",
-			]);
+			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual(["wait", "cancel", "codemode"]);
 		});
 	});
 

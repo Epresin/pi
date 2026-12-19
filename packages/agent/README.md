@@ -117,9 +117,19 @@ The mode can be set globally via `toolExecution` in the agent config, or per-too
 
 The `beforeToolCall` hook runs after `tool_execution_start` and validated argument parsing. It can block execution and attach `terminate: true` to the blocked result. The `afterToolCall` hook runs after tool execution finishes and before `tool_execution_end` and final tool result message events are emitted.
 
+A host can attach transcript metadata in `prepareToolResultMessage(execution, message)`. The loop calls it in source order just before `message_start`, after `tool_execution_end`. It skips calls rejected during preflight. Each message gets the exact execution that produced it, even when provider IDs repeat. Do not store the execution itself on the message.
+
 Tools, blocked `beforeToolCall` results, and `afterToolCall` overrides can return `terminate: true` to hint that the automatic follow-up LLM call should be skipped. The loop only stops early when every finalized tool result in that batch sets `terminate: true`. Mixed batches continue normally.
 
-When you use the `Agent` class, assistant `message_end` processing is treated as a barrier before tool preflight begins. That means `beforeToolCall` sees agent state that already includes the assistant message that requested the tool call.
+### Transcript commits
+
+An `Agent` keeps its transcript in memory by default. A host that needs to transform or store messages can provide `host.commitMessage(draft)`. Return the accepted message with the same role. The loop uses that value for tool selection, turn events and subsequent requests. For example, tool preflight starts only after the assistant message has been accepted and its `message_end` subscribers have finished.
+
+`tool_execution_end` means the tool returned, not that its result is in history. A failed commit rejects `prompt()` or `continue()` without publishing `message_end` for that draft or trying to record a provider failure through the same host. Earlier commits stand; do not replay tools to repair a failed write.
+
+If a required host event fails during a tool batch, the agent stops admitting work and lets running calls finish their result hooks. With a working store it records finalized results in request order, marks undispatched calls as not started, and reports possible side effects when a result cannot safely be recorded. Then the run rejects. A rejected transcript write stops this recovery immediately: the write may already have taken effect.
+
+The optional `host.onEvent` is for required host work before observers, not for writing messages. The promise-based `runAgentLoop` and `runAgentLoopContinue` also accept a final `commit` callback when used without `Agent`.
 
 ### Request preparation and turn finalization
 
@@ -190,6 +200,7 @@ await agent.continue(); // Uses the queued message only because the tail is assi
 | `agent_end` | Final event for the run. Awaited subscribers for this event still count toward settlement |
 | `turn_start` | New turn begins (one LLM call + tool executions) |
 | `turn_end` | Turn completes with assistant message and tool results |
+| `turn_cancelled` | A started turn lost its input before the request. No assistant message or `turn_end` is fabricated. |
 | `message_start` | Any message begins (user, assistant, toolResult) |
 | `message_update` | **Assistant only.** Includes `assistantMessageEvent` with delta |
 | `message_end` | Message completes |
@@ -197,7 +208,7 @@ await agent.continue(); // Uses the queued message only because the tail is assi
 | `tool_execution_update` | Tool streams progress |
 | `tool_execution_end` | Tool completes |
 
-`Agent.subscribe()` listeners are awaited in registration order. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish.
+`Agent.subscribe()` listeners observe shared, read-only data. They are awaited in registration order. A throw or rejection is logged and does not prevent other observers from running or change a tool's result. `agent_end` means no more loop events will be emitted, but `await agent.waitForIdle()` and `await agent.prompt(...)` only settle after awaited `agent_end` listeners finish.
 
 ## Agent Options
 
@@ -417,7 +428,11 @@ agent.clearFollowUpQueue();
 agent.clearAllQueues();
 ```
 
-Use clearSteeringQueue, clearFollowUpQueue, or clearAllQueues to drop queued messages.
+Use `clearSteeringQueue()`, `clearFollowUpQueue()` or `clearAllQueues()` to drop queued messages. The agent selects input after next-turn preparation. A message can be withdrawn until its `message_start` and leaves the queue on commit. If preparation fails, no input is consumed. If only part of an `all` batch commits, its unaccepted suffix stays queued.
+
+A new explicit user prompt includes **all** steering still pending at the end of the previous run before the new instruction. This preserves chronology even in `one-at-a-time` mode. New steering during startup follows the prompt in the usual queue mode. Follow-ups still wait for a natural stop.
+
+Aborting does not start another provider request. A tool batch still answers the calls already in the transcript. When a terminal aborted response is needed after the results, the loop records it locally.
 
 When steering messages are detected after a turn completes:
 1. All tool calls from the current assistant message have already finished
@@ -458,6 +473,8 @@ const agent = new Agent({
 Define tools using `AgentTool`. `parameters` is any JSON Schema object; built with `@earendil-works/pi-schema`'s builders, it also types `params` (other schemas give `unknown`, `AgentTool<any>` gives `any`):
 
 ```typescript
+import { readFile } from "node:fs/promises";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { obj, str } from "@earendil-works/pi-schema";
 
 const readFileParameters = obj({
@@ -474,11 +491,9 @@ const readFileTool: AgentTool<typeof readFileParameters> = {
   // "parallel" allows concurrent execution with other tool calls.
   // If omitted, the global toolExecution config applies.
   executionMode: "sequential",
-  execute: async (toolCallId, params, signal, onUpdate) => {
-    const content = await fs.readFile(params.path, "utf-8");
-
-    // Optional: stream progress
-    onUpdate?.({ content: [{ type: "text", text: "Reading..." }], details: {} });
+  execute: async (params, ctx) => {
+    ctx.execution.update({ content: [{ type: "text", text: "Reading..." }], details: {} });
+    const content = await readFile(params.path, { encoding: "utf8", signal: ctx.execution.signal });
 
     // Optional: add `terminate: true` here to skip the automatic follow-up LLM call
     // when every finalized tool result in the batch does the same.
@@ -492,17 +507,37 @@ const readFileTool: AgentTool<typeof readFileParameters> = {
 agent.state.tools = [readFileTool];
 ```
 
+### Tool Execution Context
+
+**Breaking change:** `AgentTool.execute(params, ctx: AgentToolContext<TDetails>)` replaces the positional arguments. `ctx.execution` is required. Read `toolCallId` and `signal` (`AbortSignal | undefined`) from it and replace `onUpdate?.(partial)` with `ctx.execution.update(partial)`. Check `ctx.execution.hasUpdateListener` before building expensive updates.
+
+The agent loop and `runToolCall()` give `beforeToolCall` and `afterToolCall` a read-only `ToolExecution` view of the same object the tool receives. `beforeToolCall` sees `phase: "preparing"`, the approved call becomes `prepared`, and `execute()` runs in `running`. `afterToolCall` sees `finalizing` and `durationMs` measures only `execute()`. The execution object is runtime-only: it is not part of events, transcript history, or model input or output.
+
+`aborted` means the call was cancelled before dispatch. Once `running`, the final outcome determines `completed` or `failed`. An aborted signal means cancellation was requested, not that the tool or work it started actually stopped. Blocked calls end in `failed`.
+
+Only the tool can send progress, and only while `execute()` runs. If an `onUpdate` listener throws or returns a rejected promise, `update()` does not throw into the tool. `runToolCall()` and `executeToolDirect()` wait for the tool and all pending progress callbacks for that invocation to settle, then reject with the listener error instead of reporting a tool error or running `afterToolCall`.
+
+To delegate within the same invocation, call `tool.execute(params, ctx)`. For a separate nested call with validation and hooks, use `runToolCall(call, { ...options, parent: ctx.execution, signal: ctx.execution.signal })`. The parent supplies identity only; pass the desired abort signal explicitly. `runToolCall()` returns an outcome without emitting events or appending messages.
+
+Outside a tool, use `executeToolDirect()` to create a standalone execution. It skips validation and hooks. If the tool throws, the promise rejects with the original error. The third argument and each of its fields (`toolCallId`, `signal`, `onUpdate`) are optional.
+
+```typescript
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
+
+const result = await executeToolDirect(readFileTool, { path: "config.json" });
+```
+
 ### Error Handling
 
 **Throw an error** when a tool fails. Do not return error messages as content.
 
 ```typescript
-execute: async (toolCallId, params, signal, onUpdate) => {
+execute: async (params, ctx) => {
   if (!fs.existsSync(params.path)) {
     throw new Error(`File not found: ${params.path}`);
   }
   // Return content only on success
-  return { content: [{ type: "text", text: "..." }] };
+  return { content: [{ type: "text", text: "..." }], details: undefined };
 }
 ```
 
@@ -563,6 +598,8 @@ for await (const event of agentLoopContinue(context, config, undefined, streamFn
   console.log(event.type);
 }
 ```
+
+If the producer throws, `agentLoop()` and `agentLoopContinue()` finish iteration and `result()` with a terminal response instead of leaving the stream open. The promise-based runners propagate exceptions to the caller. For retractable input, provide `selectQueue` instead of the pull callbacks: the loop previews a batch, checks each original item before starting it and acknowledges it after acceptance. A pull callback that removes a message when polled owns its own recovery.
 
 These low-level streams are observational. They preserve event order, but they do not wait for your async event handling to settle before later producer phases continue. If you need message processing to act as a barrier before tool preflight, use the `Agent` class instead of raw `agentLoop()` or `agentLoopContinue()`.
 

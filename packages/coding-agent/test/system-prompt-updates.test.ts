@@ -45,8 +45,8 @@ describe("system prompt updates", () => {
 			const head = harness.session.messages[0];
 			if (head?.role !== "system") throw new Error("expected system message");
 			expect(head.content).toBe("");
-			expect(Object.keys(head.sections ?? {})).toEqual(["preamble", "tools", "rules", "docs", "cwd"]);
-			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual(["read", "bash", "edit", "write"]);
+			expect(Object.keys(head.sections ?? {})).toEqual(["preamble", "tools", "rules", "cwd"]);
+			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual(["wait", "cancel"]);
 			expect(getSystemMessageText(head)).toBe(harness.session.systemPrompt);
 		} finally {
 			harness.cleanup();
@@ -55,7 +55,19 @@ describe("system prompt updates", () => {
 
 	// #11495
 	test("does not patch the prompt when the active tools are only reordered", async () => {
-		const harness = await createHarness();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.registerTool({
+						name: "extra",
+						label: "Extra",
+						description: "Extra",
+						parameters: Type.Object({}),
+						execute: async () => ({ content: [], details: {} }),
+					});
+				},
+			],
+		});
 		try {
 			harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
 			await harness.session.prompt("one");

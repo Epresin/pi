@@ -1,78 +1,92 @@
-// Recreate the parent's resources and restrictions, not its active conversation or extension instances.
+// A child borrows the parent's selected resources, not its conversation or mutable extension instances.
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import { getAgentDir } from "../../config.ts";
-import { DefaultResourceLoader } from "../resource-loader.ts";
+import type { AgentSession } from "../agent-session.ts";
+import { createEventBus } from "../event-bus.ts";
+import { createChildExtension, createExtensionRuntime } from "../extensions/loader.ts";
+import type { LoadExtensionsResult } from "../extensions/types.ts";
+import type { ResourceLoader } from "../resource-loader.ts";
 import { createSubagentSession } from "../sdk.ts";
-import type { SessionManager } from "../session-manager.ts";
-import { DEFAULT_TOOL_NAMES, InMemorySettingsStorage, SettingsManager } from "../settings-manager.ts";
-import type { SubagentHost } from "./binding.ts";
+import { type FileEntry, SessionManager } from "../session-manager.ts";
+import { SettingsManager } from "../settings-manager.ts";
+import { BUILTIN_PATH_PREFIX } from "../source-info.ts";
+import { SUBAGENT_TOOL_NAME, subagentBindings } from "./binding.ts";
 
-function childTools(host: SubagentHost) {
-	const active = new Set(host.session.getActiveToolNames());
-	const excluded = new Set([...(host.excludedToolNames ?? []), "agent", "agent_control"]);
-	for (const name of DEFAULT_TOOL_NAMES) if (!active.has(name)) excluded.add(name);
-	for (const tool of host.session.getAllTools()) {
-		if ((tool.exposure === "direct" || tool.exposure === "model-only") && !active.has(tool.name))
-			excluded.add(tool.name);
-	}
-	return {
-		tools: host.allowedToolNames ?? Array.from(active, (name) => `+${name}`),
-		excludeTools: [...excluded],
-	};
+export interface Child {
+	readonly provider: string;
+	readonly model: string;
+	readonly thinkingLevel: ThinkingLevel;
+	history?: readonly FileEntry[];
 }
 
+const extensionPath = `${BUILTIN_PATH_PREFIX}${SUBAGENT_TOOL_NAME}`;
+
+/** Restore a private, appendable copy of the last committed branch without re-selecting a model. */
 export async function openChild(
-	host: SubagentHost,
-	sessionManager: SessionManager,
-	name: string,
-	model: Model<Api>,
-	thinkingLevel: ThinkingLevel,
+	parent: AgentSession,
+	child: Child,
+	cwd: string,
 	signal: AbortSignal,
-) {
-	const parent = host.session;
-	const settings = parent.settingsManager;
-	const storage = new InMemorySettingsStorage();
-	storage.withLock("global", () => JSON.stringify(settings.getGlobalSettings()));
-	storage.withLock("project", () => JSON.stringify(settings.getProjectSettings()));
-	const settingsManager = SettingsManager.fromStorage(storage, { projectTrusted: settings.isProjectTrusted() });
-	const options = parent.resourceLoader.getChildOptions?.();
-	const agentDir = host.agentDir ?? options?.agentDir ?? getAgentDir();
-	const resourceLoader = new DefaultResourceLoader({
-		...(options ?? { noExtensions: true, noSkills: true, noContextFiles: true }),
-		cwd: host.cwd,
-		agentDir,
-		settingsManager,
-		disabledBuiltinExtensions: [...(options?.disabledBuiltinExtensions ?? []), "subagents"],
-		noPromptTemplates: true,
-		noThemes: true,
-		appendSystemPromptOverride: (items) => [
-			...(options?.appendSystemPromptOverride?.(items) ?? items),
-			`You are subagent ${name} working in an independent conversation. Your final answer goes to the calling agent.`,
-		],
+): Promise<AgentSession> {
+	const model = parent.modelRuntime.getModel(child.provider, child.model);
+	if (!model) throw new Error(`Subagent model unavailable: ${child.provider}/${child.model}`);
+	const settingsManager = SettingsManager.inMemory(parent.settingsManager.getSettings(), {
+		projectTrusted: parent.settingsManager.isProjectTrusted(),
 	});
-	await resourceLoader.reload();
-	const extensions = resourceLoader.getExtensions();
+	// SessionManager appends to the supplied array. Failed runs must not modify the saved one.
+	const sessionManager = SessionManager.inMemory(cwd, undefined, child.history?.slice());
+	const runtime = createExtensionRuntime();
+	const extensions: LoadExtensionsResult = { extensions: [], errors: [], runtime };
+	const bus = createEventBus();
+	const resources = parent.resourceLoader;
 	try {
+		runtime.flagValues = parent.extensionRunner.getFlagValues();
+		for (const source of resources.getExtensions().extensions) {
+			const delegation = source.tools.get(SUBAGENT_TOOL_NAME);
+			if (source.path === extensionPath || (delegation && subagentBindings.has(delegation.definition))) continue;
+			signal.throwIfAborted();
+			extensions.extensions.push(await createChildExtension(source, cwd, bus, runtime));
+		}
 		signal.throwIfAborted();
-		if (extensions.errors.length) throw new Error(extensions.errors.map((e) => `${e.path}: ${e.error}`).join("\n"));
-		settingsManager.applyOverrides(settings.getSettings());
-		for (const [key, value] of parent.extensionRunner.getFlagValues()) extensions.runtime.flagValues.set(key, value);
-		const { session } = await createSubagentSession({
-			...childTools(host),
-			cwd: host.cwd,
-			agentDir,
+		const { session } = await createSubagentSession(parent, {
+			cwd,
 			model,
-			thinkingLevel,
-			modelRuntime: parent.modelRuntime,
-			resourceLoader,
+			thinkingLevel: child.thinkingLevel,
 			settingsManager,
 			sessionManager,
-			customTools: host.customTools,
+			resourceLoader: childResources(resources, extensions),
 		});
 		return session;
 	} catch (error) {
-		extensions.runtime.invalidate();
-		throw error;
+		runtime.invalidate();
+		signal.throwIfAborted();
+		// Preserve the diagnostic for the host, never expose an extension's raw exception as tool output.
+		parent.extensionRunner.emitError({
+			extensionPath,
+			event: "subagent_start",
+			error: error instanceof Error ? error.message : String(error),
+		});
+		throw new Error("Subagent initialization failed.", { cause: error });
 	}
+}
+
+const instruction =
+	"You are a subagent in a separate conversation in the same working directory. Your final answer goes to the parent agent. Finish any work needed for your answer before replying. Remaining background tasks are cancelled when you finish. Tasks from previous runs are no longer active.";
+
+/** Discovery and project trust have already run in the parent. Never install or discover packages on delegation. */
+function childResources(parent: ResourceLoader, extensions: LoadExtensionsResult): ResourceLoader {
+	return {
+		getExtensions: () => extensions,
+		getSkills: () => parent.getSkills(),
+		getAgentsFiles: () => parent.getAgentsFiles(),
+		getSystemPrompt: () => parent.getSystemPrompt(),
+		getSystemPromptSource: () => parent.getSystemPromptSource(),
+		getAppendSystemPrompt: () => [...parent.getAppendSystemPrompt(), instruction],
+		getAppendSystemPromptSources: () => parent.getAppendSystemPromptSources(),
+		getPrompts: () => ({ prompts: [], diagnostics: [] }),
+		getThemes: () => ({ themes: [], diagnostics: [] }),
+		extendResources() {},
+		async reload() {
+			throw new Error("Only the parent session can reload resources");
+		},
+	};
 }

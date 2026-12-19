@@ -100,8 +100,8 @@ export function parseJsonWithRepair<T>(json: string): T {
  *
  * Unlike {@link parseStreamingJson}, this never keeps a partially parsed prefix: once the call is
  * finished, text that is not a valid JSON object means the model sent malformed arguments. In that
- * case `arguments` is `{}` and `argumentsError` describes the problem, including the text the
- * model sent, so tool validation can report it back to the model.
+ * case `arguments` is `{}` and `argumentsError` retains the original text for the transcript.
+ * Tool validation only returns the diagnostic and expected signature to the model.
  */
 export function parseToolCallArguments(json: string | undefined): Pick<ToolCall, "arguments" | "argumentsError"> {
 	if (!json?.trim()) return { arguments: {} };

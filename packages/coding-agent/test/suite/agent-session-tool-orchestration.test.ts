@@ -17,7 +17,7 @@ function orchestratorExtension(pi: ExtensionAPI): void {
 		label: "echo",
 		description: "Echo text.",
 		parameters: Type.Object({ text: Type.String() }),
-		execute: async (_id, { text }) => ({ content: [{ type: "text", text: `echo: ${text}` }], details: {} }),
+		execute: async ({ text }) => ({ content: [{ type: "text", text: `echo: ${text}` }], details: {} }),
 	});
 	pi.registerTool({
 		name: "helper",
@@ -40,7 +40,7 @@ function orchestratorExtension(pi: ExtensionAPI): void {
 			},
 			hiddenDeclarations: ["echo"],
 		}),
-		execute: async (_id, _params, _signal, _onUpdate, ctx) => {
+		execute: async (_params, ctx) => {
 			const helper = await ctx.executeTool("helper", {});
 			const echo = await ctx.executeTool("echo", { text: "hi" });
 			const self = await ctx.executeTool("run_tools", {});
@@ -112,26 +112,22 @@ describe("AgentSession tool orchestration", () => {
 		expect(persisted?.type === "message" && persisted.message).toMatchObject({ nestedCalls: result.nestedCalls });
 	});
 
-	it("activates codemode by default and keeps tool_search opt-in", async () => {
+	it("registers codemode and tool_search inactive until they are named", async () => {
 		const extensionFactories = [createCodemodeExtension(), createToolSearchExtension()];
 		const plain = await createHarness({ extensionFactories });
 		harnesses.push(plain);
 		expect(plain.session.getAllTools().map((tool) => tool.name)).toEqual(
 			expect.arrayContaining(["codemode", "tool_search"]),
 		);
-		expect(plain.session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write", "codemode"]);
+		expect(plain.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
 
 		// --tools and the defaultTools setting name them explicitly.
-		const allowed = await createHarness({ allowedToolNames: ["read", "codemode"], extensionFactories });
+		const allowed = await createHarness({ allowedToolNames: ["wait", "codemode"], extensionFactories });
 		harnesses.push(allowed);
-		expect(allowed.session.getActiveToolNames()).toEqual(["read", "codemode"]);
+		expect(allowed.session.getActiveToolNames()).toEqual(["wait", "codemode"]);
 		const initial = await createHarness({ initialActiveToolNames: ["tool_search"], extensionFactories });
 		harnesses.push(initial);
-		expect(initial.session.getActiveToolNames()).toEqual(["tool_search", "codemode"]);
-
-		const excluded = await createHarness({ excludedToolNames: ["codemode"], extensionFactories });
-		harnesses.push(excluded);
-		expect(excluded.session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
+		expect(initial.session.getActiveToolNames()).toEqual(["tool_search"]);
 	});
 
 	it("leaves results without nested calls unchanged", async () => {

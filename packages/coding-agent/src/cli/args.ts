@@ -311,7 +311,7 @@ export function parseArgs(args: string[]): Args {
 		}
 
 		// As typed, with the value the branch above consumed: a terminal compares the resume command with pi's
-		// command line, so `-t read` must stay `-t read` and `./ext.ts` must stay relative (Rex does).
+		// command line, so `-t wait` must stay `-t wait` and `./ext.ts` must stay relative (Rex does).
 		if (RESUME_FLAGS.has(arg)) {
 			result.resumeFlags.push(...args.slice(flagStart, i + 1));
 		}
@@ -331,7 +331,7 @@ export function printHelp(extensionFlags?: ExtensionFlag[]): void {
 					})
 					.join("\n")}\n`
 			: "";
-	console.log(`${chalk.bold(APP_NAME)} - AI coding assistant with read, bash, edit, write tools
+	console.log(`${chalk.bold(APP_NAME)} - AI coding assistant with session tasks and extension tools
 
 ${chalk.bold("Usage:")}
   ${APP_NAME} [options] [--] [@files...] [messages...]
@@ -368,7 +368,7 @@ ${chalk.bold("Options:")}
                                  Supports globs (anthropic/*, *sonnet*) and fuzzy matching
   --no-tools, -nt                Disable all tools by default (built-in and extension)
   --no-builtin-tools, -nbt       Disable built-in tools by default but keep extension/custom tools enabled
-  --tools, -t <tools>            Comma-separated allowlist of tool names or patterns (*) to enable
+  --tools, -t <tools>            Comma-separated allowlist of registered tool names or patterns (*)
                                  Keeps MCP tools unless an entry starts with mcp__
                                  Only +name/-name entries add to or remove from the defaults
   --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable
@@ -409,19 +409,19 @@ ${chalk.bold("Examples:")}
   ${APP_NAME}
 
   # Interactive mode with initial prompt
-  ${APP_NAME} "List all .ts files in src/"
+  ${APP_NAME} "What tools can you use?"
 
   # Include files in initial message
   ${APP_NAME} @prompt.md @image.png "What color is the sky?"
 
   # Non-interactive mode (process and exit)
-  ${APP_NAME} -p "List all .ts files in src/"
+  ${APP_NAME} @package.json -p "Summarize this package"
 
   # Prompt beginning with a dash
   ${APP_NAME} -p -- "- Summarize these points"
 
   # Multiple messages (interactive)
-  ${APP_NAME} "Read package.json" "What dependencies do we have?"
+  ${APP_NAME} @package.json "Summarize this package" "What dependencies do we have?"
 
   # Continue previous session
   ${APP_NAME} --continue "What did we discuss?"
@@ -450,14 +450,17 @@ ${chalk.bold("Examples:")}
   # Start with a specific thinking level
   ${APP_NAME} --thinking high "Solve this complex problem"
 
-  # Read-only mode (no file modifications possible)
-  ${APP_NAME} --tools read,grep,find,ls -p "Review the code in src/"
+  # Review an attached file without any model tools
+  ${APP_NAME} --no-tools @src/index.ts -p "Review this code"
 
   # Add codemode to the default tools
   ${APP_NAME} --tools +codemode
 
+  # Use the file, shell, script, web, delegation and task tools
+  ${APP_NAME} --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
+
   # Codemode with only the tools of one MCP server
-  ${APP_NAME} --tools read,bash,codemode,'mcp__radius__*'
+  ${APP_NAME} --tools codemode,'mcp__radius__*'
 
   # Disable one tool while keeping the rest available
   ${APP_NAME} --exclude-tools ask_question
@@ -519,14 +522,18 @@ ${chalk.bold("Environment Variables:")}
   PI_SELF_UPDATE_COMMAND           - Command pi update runs to update pi itself ({packageName}, {version}, {installSpec})
   PI_SHARE_VIEWER_URL              - Base URL for /share command (default: https://pi.dev/session/)
 
-${chalk.bold("Built-in Tool Names:")}
-  read       - Read file contents
-  bash       - Execute bash commands
-  powershell - Execute PowerShell commands on Windows
-  edit       - Edit files with find/replace
-  write      - Write files (creates/overwrites)
-  grep       - Search file contents (read-only, off by default)
-  find       - Find files by glob pattern (read-only, off by default)
-  ls         - List directory contents (read-only, off by default)
+${chalk.bold("Session Tools:")}
+  wait           - Wait for a task event or return progress on timeout (enabled by default)
+  cancel         - Cancel a task and wait for cleanup (enabled by default)
+  read           - Read text files and images (initially inactive)
+  edit           - Replace matching text in a file (initially inactive)
+  write          - Create or overwrite a file (initially inactive)
+  bash           - Run a non-interactive command (built-in extension, initially inactive)
+  codemode       - Run scripts against callable tools (built-in extension, initially inactive)
+  web_run        - Search the web and read pages (built-in extension, initially inactive)
+  subagent       - Delegate work or follow up with a subagent (built-in extension, initially inactive)
+  tool_search    - Discover and load tools (built-in extension, initially inactive)
+
+Enable Bash with --tools +bash. User commands (! and !!) are independent.
 `);
 }

@@ -58,16 +58,6 @@ afterEach(() => {
 });
 
 describe("InteractiveThemeController", () => {
-	it("uses the codex theme by default even when the terminal reports light colors", async () => {
-		const { ui, queryTerminalColors } = createUi();
-		queryTerminalColors.mockResolvedValue(LIGHT);
-		const controller = createController(ui, () => SettingsManager.inMemory());
-		controller.applyFromSettings();
-		await controller.waitForTerminalColors();
-		expect(controller.getThemeSelection()).toBe("codex");
-		expect(theme.name).toBe("codex");
-	});
-
 	it("uses the initial theme without persisting it", async () => {
 		const { ui, queryTerminalColors } = createUi();
 		const manager = SettingsManager.inMemory({ theme: "dark" });
@@ -93,7 +83,7 @@ describe("InteractiveThemeController", () => {
 				answer = resolve;
 			}),
 		);
-		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "system" }));
+		const controller = createController(ui, () => SettingsManager.inMemory());
 		controller.applyFromSettings();
 
 		// Grayscale until the terminal answers.
@@ -112,7 +102,7 @@ describe("InteractiveThemeController", () => {
 			lateReply = options.onLateReply!;
 			return {};
 		});
-		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "system" }));
+		const controller = createController(ui, () => SettingsManager.inMemory());
 		controller.applyFromSettings();
 		await flush();
 		expect(theme.getFgAnsi("error")).toBe("\x1b[38;5;1m");
@@ -140,7 +130,7 @@ describe("InteractiveThemeController", () => {
 	it("uses the reported scheme for the system theme when the terminal reports no colors", async () => {
 		vi.stubEnv("COLORFGBG", "");
 		const { ui, emitTerminalColorScheme } = createUi();
-		const controller = createController(ui, () => SettingsManager.inMemory({ theme: "system" }));
+		const controller = createController(ui, () => SettingsManager.inMemory());
 		controller.applyFromSettings();
 		await flush();
 		expect(theme.appearance).toBe("dark");

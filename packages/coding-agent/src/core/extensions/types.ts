@@ -12,9 +12,11 @@ import type {
 	AgentMessage,
 	AgentTool,
 	AgentToolCallOutcome,
+	AgentToolContext,
 	AgentToolResult,
 	AgentToolUpdateCallback,
 	ThinkingLevel,
+	ToolExecution,
 	ToolExecutionMode,
 } from "@earendil-works/pi-agent-core";
 import type {
@@ -57,10 +59,9 @@ import type {
 } from "@earendil-works/pi-tui";
 import type { Static, TSchema } from "typebox";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
-import type { BackgroundPolicy } from "../background-policy.ts";
 import type { BashResult } from "../bash-executor.ts";
 import type { CacheWarmingDecisionEvent, CacheWarmingDecisionEventResult } from "../cache-warmer.ts";
-import type { CompactionPreparation, CompactionResult } from "../compaction/index.ts";
+import type { CompactionPreparation, CompactionResult, FileOperationHint } from "../compaction/index.ts";
 import type { EventBus } from "../event-bus.ts";
 import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
@@ -85,29 +86,13 @@ import type { Settings } from "../settings-manager.ts";
 import type { SlashCommandInfo } from "../slash-commands.ts";
 import type { SourceInfo } from "../source-info.ts";
 import type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
+import type { ToolTasks } from "../tasks/runtime.ts";
 import type { BashOperations } from "../tools/bash.ts";
-import type { EditToolDetails } from "../tools/edit.ts";
-import type {
-	BashToolDetails,
-	BashToolInput,
-	EditToolInput,
-	FindToolDetails,
-	FindToolInput,
-	GrepToolDetails,
-	GrepToolInput,
-	LsToolDetails,
-	LsToolInput,
-	PowerShellToolDetails,
-	PowerShellToolInput,
-	ReadToolDetails,
-	ReadToolInput,
-	WriteToolInput,
-} from "../tools/index.ts";
 import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
 export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
-export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
+export type { AgentToolResult, AgentToolUpdateCallback, ToolExecution, ToolExecutionMode };
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.ts";
 
 // ============================================================================
@@ -162,21 +147,6 @@ export interface KeybindingHints {
 
 	/** Configured keys followed by a description, styled as a hint, for example `"ctrl+o to expand"`. */
 	keyHint(keybinding: Keybinding, description: string): string;
-}
-
-export interface SessionPreviewOptions {
-	/** Short label shown in the bottom read-only bar (e.g. "/root/sol_4 (gpt-6.2-sol)"). */
-	label?: string;
-	/** Working directory used by tool renderers when formatting paths. */
-	cwd?: string;
-	/** Initial session messages (from an active AgentSession or persisted .jsonl). */
-	messages: readonly unknown[];
-	/** Optional live session event stream for an active agent. */
-	subscribe?: (listener: (event: { type: string; [key: string]: any }) => void) => () => void;
-	/** Optional callback invoked when the user presses `x` to interrupt the previewed agent. */
-	onInterrupt?: () => void | Promise<void>;
-	/** Optional predicate indicating whether the previewed agent is currently running. */
-	isRunning?: () => boolean;
 }
 
 /**
@@ -269,12 +239,6 @@ export interface ExtensionUIContext {
 			blocked?: { kind: NonNullable<ProgramStatus["kind"]>; message: string };
 		},
 	): Promise<T>;
-
-	/**
-	 * Temporarily switch the main document view to a native read-only preview of another session
-	 * (e.g. a subagent) without interrupting the active root agent. Resolves when the user exits.
-	 */
-	previewSession(options: SessionPreviewOptions): Promise<void>;
 
 	/** Paste text into the editor, triggering paste handling (collapse for large content). */
 	pasteToEditor(text: string): void;
@@ -397,11 +361,13 @@ export interface ExtensionContext {
 	isIdle(): boolean;
 	/** Whether project-local trust is active for this context. */
 	isProjectTrusted(): boolean;
-	/**
-	 * In a tool's `execute`, the call's own abort signal takes precedence and may outlive the agent run.
-	 * Otherwise this is the current agent signal, or undefined when idle.
-	 */
+	/** The current abort signal, or undefined when the agent is not streaming. */
 	signal: AbortSignal | undefined;
+	/**
+	 * The current tool execution, shared by `tool_call`, the tool's `execute()`, and `tool_result`.
+	 * Absent in other contexts. Its token identifies this call in memory only; do not persist it.
+	 */
+	readonly execution?: ToolExecution;
 	/** Abort the current agent operation */
 	abort(): void;
 	/** Whether there are queued messages waiting */
@@ -418,7 +384,7 @@ export interface ExtensionContext {
 
 /** Options for {@link ExtensionToolContext.executeTool}. */
 export interface ExecuteToolOptions {
-	/** Additional abort signal. Aborting either this signal or the calling tool's signal cancels the nested call. */
+	/** Defaults to the calling tool's signal. */
 	signal?: AbortSignal;
 	/** Receives partial results of the nested tool, in addition to `tool_execution_update` events. */
 	onUpdate?: AgentToolUpdateCallback;
@@ -429,10 +395,13 @@ export interface ExecuteToolOptions {
  * for running other tools through the same validation, hooks, and permission checks as
  * model-issued calls.
  *
- * A tool wrapped with `wrapToolDefinition()` without a context factory, such as a built-in tool
- * created with `createBashTool()` and run in a plain `Agent` or called directly, gets no context.
+ * A standalone built-in receives just the core execution context, not the session services.
  */
-export interface ExtensionToolContext extends ExtensionContext {
+export interface ExtensionToolContext<TDetails = unknown> extends ExtensionContext {
+	/** The same execution seen by the hooks, with progress reporting scoped to the tool body. */
+	readonly execution: AgentToolContext<TDetails>["execution"];
+	/** Start or control session-owned work from the currently executing operation. */
+	readonly tasks: ToolTasks<TDetails>;
 	/** Tools {@link executeTool} can call. */
 	readonly tools: readonly AgentTool[];
 	/**
@@ -618,6 +587,8 @@ export interface ToolLoadout {
 export interface ToolLoadoutChanges {
 	/** Model-facing descriptions of declared tools, by tool name. */
 	descriptions?: Readonly<Record<string, string>>;
+	/** Model-facing descriptions of existing top-level parameters, keyed by tool name then parameter name. */
+	parameterDescriptions?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 	/**
 	 * Declared tools whose declarations requests leave out. They stay active and callable, and the
 	 * transcript still declares them, so the active set survives `/tree` and resume.
@@ -628,7 +599,12 @@ export interface ToolLoadoutChanges {
 /**
  * Tool definition for registerTool().
  */
-export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = unknown, TState = any> {
+export interface ToolDefinition<
+	TParams extends TSchema = TSchema,
+	TDetails = unknown,
+	TState = any,
+	TContext extends AgentToolContext<TDetails> = ExtensionToolContext<TDetails>,
+> {
 	/** Tool name (used in LLM tool calls) */
 	name: string;
 	/** Human-readable label for UI */
@@ -639,6 +615,10 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	promptSnippet?: string;
 	/** Optional guideline bullets appended to the default system prompt Guidelines section when this tool is active. */
 	promptGuidelines?: string[];
+	/** This tool can load a local SKILL.md by absolute path. Never inferred from the tool name. */
+	readsSkillFiles?: boolean;
+	/** Optional file operation to include in compaction and branch summaries. */
+	fileOperation?: FileOperationHint;
 	/** Parameter schema (TypeBox) */
 	parameters: TParams;
 	/** Optional provider-side constrained sampling request for this tool. Set false to explicitly disable it, equivalent to leaving it undefined. */
@@ -654,6 +634,10 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 * set `structuredContent`; codemode scripts then receive it instead of the text content.
 	 */
 	outputSchema?: TSchema;
+	/** A narrower declaration for nested callers. The same implementation and binding handle both. */
+	nested?: { description: string; parameters: TSchema };
+	/** Delegate individual task actions to these exact registered definitions. Other actions stay with the starter. */
+	taskControls?: Readonly<Record<string, AnyToolDefinition>>;
 
 	/**
 	 * How the model reaches the tool. Default: `"direct"`. See {@link ToolExposure}.
@@ -698,20 +682,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 */
 	executionMode?: ToolExecutionMode;
 
-	/** When a top-level call may return a task handle instead of waiting for completion. Default: disabled. */
-	background?: BackgroundPolicy;
-
-	/** Short public label for a yielded call. Omit private arguments; labels appear in messages and history. */
-	backgroundLabel?(params: Static<TParams>): string | undefined;
-
 	/** Execute the tool. */
-	execute(
-		toolCallId: string,
-		params: Static<TParams>,
-		signal: AbortSignal | undefined,
-		onUpdate: AgentToolUpdateCallback<TDetails> | undefined,
-		ctx: ExtensionToolContext,
-	): Promise<AgentToolResult<TDetails>>;
+	execute(params: Static<TParams>, ctx: TContext): Promise<AgentToolResult<TDetails>>;
 
 	/** Custom rendering for tool call display */
 	renderCall?: (args: Static<TParams>, theme: Theme, context: ToolRenderContext<TState, Static<TParams>>) => Component;
@@ -724,16 +696,6 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 		context: ToolRenderContext<TState, Static<TParams>>,
 	) => Component;
 }
-
-/**
- * Built-ins, including built-in extensions, must choose a policy. Like `defineTool`, retain the
- * erased renderer signatures so the UI can collect tools with different argument schemas.
- */
-export type BuiltinToolDefinition<
-	TParams extends TSchema = TSchema,
-	TDetails = unknown,
-	TState = unknown,
-> = ToolDefinition<TParams, TDetails, TState> & ToolRenderers & { background: BackgroundPolicy };
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;
 
@@ -1132,6 +1094,12 @@ export interface TurnStartEvent {
 	timestamp: number;
 }
 
+/** A turn lost its queued input before any request. There is no assistant entry. */
+export interface TurnCancelledEvent {
+	type: "turn_cancelled";
+	turnIndex: number;
+}
+
 /** Fired at the end of each turn */
 export interface TurnEndEvent extends BoundaryState {
 	type: "turn_end";
@@ -1261,7 +1229,11 @@ export type InputEventResult =
 // Tool Events
 // ============================================================================
 
-interface ToolCallEventBase {
+/**
+ * Fired before a tool executes. Handlers can block or patch `input` in place. Later handlers
+ * see the changes; arguments are not revalidated after mutation.
+ */
+export interface ToolCallEvent {
 	type: "tool_call";
 	/**
 	 * The call's id. For calls another tool made (with `parentToolCallId` set), pi assigns
@@ -1271,78 +1243,21 @@ interface ToolCallEventBase {
 	toolCallId: string;
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
-}
-
-export interface BashToolCallEvent extends ToolCallEventBase {
-	toolName: "bash";
-	input: BashToolInput;
-}
-
-export interface PowerShellToolCallEvent extends ToolCallEventBase {
-	toolName: "powershell";
-	input: PowerShellToolInput;
-}
-
-export interface ReadToolCallEvent extends ToolCallEventBase {
-	toolName: "read";
-	input: ReadToolInput;
-}
-
-export interface EditToolCallEvent extends ToolCallEventBase {
-	toolName: "edit";
-	input: EditToolInput;
-}
-
-export interface WriteToolCallEvent extends ToolCallEventBase {
-	toolName: "write";
-	input: WriteToolInput;
-}
-
-export interface GrepToolCallEvent extends ToolCallEventBase {
-	toolName: "grep";
-	input: GrepToolInput;
-}
-
-export interface FindToolCallEvent extends ToolCallEventBase {
-	toolName: "find";
-	input: FindToolInput;
-}
-
-export interface LsToolCallEvent extends ToolCallEventBase {
-	toolName: "ls";
-	input: LsToolInput;
-}
-
-export interface CustomToolCallEvent extends ToolCallEventBase {
 	toolName: string;
 	input: Record<string, unknown>;
 }
 
-/**
- * Fired before a tool executes. Can block.
- *
- * `event.input` is mutable. Mutate it in place to patch tool arguments before execution.
- * Later `tool_call` handlers see earlier mutations. No re-validation is performed after mutation.
- */
-export type ToolCallEvent =
-	| BashToolCallEvent
-	| PowerShellToolCallEvent
-	| ReadToolCallEvent
-	| EditToolCallEvent
-	| WriteToolCallEvent
-	| GrepToolCallEvent
-	| FindToolCallEvent
-	| LsToolCallEvent
-	| CustomToolCallEvent;
-
-interface ToolResultEventBase {
+/** Fired after a tool executes. Handlers can modify the result. */
+export interface ToolResultEvent {
 	type: "tool_result";
 	/** The call's id; `<parent id>/<n>` for nested calls, see `ToolCallEvent`. */
 	toolCallId: string;
 	/** Set when another tool (for example a codemode script) issued this call. */
 	parentToolCallId?: string;
+	toolName: string;
 	input: Record<string, unknown>;
 	content: (TextContent | ImageContent)[];
+	details: unknown;
 	/**
 	 * Machine-readable result for tools that declare an `outputSchema`. Handlers that redact
 	 * `content` should also replace this; replacing `content` alone drops it.
@@ -1353,122 +1268,11 @@ interface ToolResultEventBase {
 	usage?: Usage;
 }
 
-export interface BashToolResultEvent extends ToolResultEventBase {
-	toolName: "bash";
-	details: BashToolDetails | undefined;
-}
-
-export interface PowerShellToolResultEvent extends ToolResultEventBase {
-	toolName: "powershell";
-	details: PowerShellToolDetails | undefined;
-}
-
-export interface ReadToolResultEvent extends ToolResultEventBase {
-	toolName: "read";
-	details: ReadToolDetails | undefined;
-}
-
-export interface EditToolResultEvent extends ToolResultEventBase {
-	toolName: "edit";
-	details: EditToolDetails | undefined;
-}
-
-export interface WriteToolResultEvent extends ToolResultEventBase {
-	toolName: "write";
-	details: undefined;
-}
-
-export interface GrepToolResultEvent extends ToolResultEventBase {
-	toolName: "grep";
-	details: GrepToolDetails | undefined;
-}
-
-export interface FindToolResultEvent extends ToolResultEventBase {
-	toolName: "find";
-	details: FindToolDetails | undefined;
-}
-
-export interface LsToolResultEvent extends ToolResultEventBase {
-	toolName: "ls";
-	details: LsToolDetails | undefined;
-}
-
-export interface CustomToolResultEvent extends ToolResultEventBase {
-	toolName: string;
-	details: unknown;
-}
-
-/** Fired after a tool executes. Can modify result. */
-export type ToolResultEvent =
-	| BashToolResultEvent
-	| PowerShellToolResultEvent
-	| ReadToolResultEvent
-	| EditToolResultEvent
-	| WriteToolResultEvent
-	| GrepToolResultEvent
-	| FindToolResultEvent
-	| LsToolResultEvent
-	| CustomToolResultEvent;
-
-// Type guards for ToolResultEvent
-export function isBashToolResult(e: ToolResultEvent): e is BashToolResultEvent {
-	return e.toolName === "bash";
-}
-export function isPowerShellToolResult(e: ToolResultEvent): e is PowerShellToolResultEvent {
-	return e.toolName === "powershell";
-}
-export function isReadToolResult(e: ToolResultEvent): e is ReadToolResultEvent {
-	return e.toolName === "read";
-}
-export function isEditToolResult(e: ToolResultEvent): e is EditToolResultEvent {
-	return e.toolName === "edit";
-}
-export function isWriteToolResult(e: ToolResultEvent): e is WriteToolResultEvent {
-	return e.toolName === "write";
-}
-export function isGrepToolResult(e: ToolResultEvent): e is GrepToolResultEvent {
-	return e.toolName === "grep";
-}
-export function isFindToolResult(e: ToolResultEvent): e is FindToolResultEvent {
-	return e.toolName === "find";
-}
-export function isLsToolResult(e: ToolResultEvent): e is LsToolResultEvent {
-	return e.toolName === "ls";
-}
-
-/**
- * Type guard for narrowing ToolCallEvent by tool name.
- *
- * Built-in tools narrow automatically (no type params needed):
- * ```ts
- * if (isToolCallEventType("bash", event)) {
- *   event.input.command;  // string
- * }
- * ```
- *
- * Custom tools require explicit type parameters:
- * ```ts
- * if (isToolCallEventType<"my_tool", MyToolInput>("my_tool", event)) {
- *   event.input.action;  // typed
- * }
- * ```
- *
- * Note: Direct narrowing via `event.toolName === "bash"` doesn't work because
- * CustomToolCallEvent.toolName is `string` which overlaps with all literals.
- */
-export function isToolCallEventType(toolName: "bash", event: ToolCallEvent): event is BashToolCallEvent;
-export function isToolCallEventType(toolName: "powershell", event: ToolCallEvent): event is PowerShellToolCallEvent;
-export function isToolCallEventType(toolName: "read", event: ToolCallEvent): event is ReadToolCallEvent;
-export function isToolCallEventType(toolName: "edit", event: ToolCallEvent): event is EditToolCallEvent;
-export function isToolCallEventType(toolName: "write", event: ToolCallEvent): event is WriteToolCallEvent;
-export function isToolCallEventType(toolName: "grep", event: ToolCallEvent): event is GrepToolCallEvent;
-export function isToolCallEventType(toolName: "find", event: ToolCallEvent): event is FindToolCallEvent;
-export function isToolCallEventType(toolName: "ls", event: ToolCallEvent): event is LsToolCallEvent;
-export function isToolCallEventType<TName extends string, TInput extends Record<string, unknown>>(
-	toolName: TName,
-	event: ToolCallEvent,
-): event is ToolCallEvent & { toolName: TName; input: TInput };
-export function isToolCallEventType(toolName: string, event: ToolCallEvent): boolean {
+/** Match a tool name. Supply an input type only when you control the registration; names imply no schema. */
+export function isToolCallEventType<
+	TName extends string,
+	TInput extends Record<string, unknown> = Record<string, unknown>,
+>(toolName: TName, event: ToolCallEvent): event is ToolCallEvent & { toolName: TName; input: TInput } {
 	return event.toolName === toolName;
 }
 
@@ -1493,6 +1297,7 @@ export type ExtensionEvent =
 	| UIPromptStartEvent
 	| UIPromptEndEvent
 	| TurnStartEvent
+	| TurnCancelledEvent
 	| TurnEndEvent
 	| MessageStartEvent
 	| MessageUpdateEvent
@@ -1745,6 +1550,7 @@ export interface ExtensionAPI {
 	on(event: "ui_prompt_start", handler: ExtensionHandler<UIPromptStartEvent>): () => void;
 	on(event: "ui_prompt_end", handler: ExtensionHandler<UIPromptEndEvent>): () => void;
 	on(event: "turn_start", handler: ExtensionHandler<TurnStartEvent>): () => void;
+	on(event: "turn_cancelled", handler: ExtensionHandler<TurnCancelledEvent>): () => void;
 	on(event: "turn_end", handler: ExtensionHandler<TurnEndEvent, TurnEndEventResult>): () => void;
 	on(event: "message_start", handler: ExtensionHandler<MessageStartEvent>): () => void;
 	on(event: "message_update", handler: ExtensionHandler<MessageUpdateEvent>): () => void;
@@ -2183,7 +1989,7 @@ export type GetActiveToolsHandler = () => string[];
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
 export type ToolInfo = Pick<
 	ToolDefinition,
-	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "reachesTools" | "background"
+	"name" | "description" | "parameters" | "nested" | "outputSchema" | "promptGuidelines" | "reachesTools"
 > & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;
@@ -2291,13 +2097,18 @@ export interface ExtensionContextActions {
 	getSystemPromptOptions?: () => BuildSystemPromptOptions;
 	/** Backs `ExtensionToolContext.executeTool()`. Without it, nested calls fail. */
 	executeTool?: (
-		callerId: string,
+		parent: ToolExecution,
 		name: string,
 		args: unknown,
 		options: ExecuteToolOptions,
 	) => Promise<AgentToolCallOutcome>;
 	/** Backs `ExtensionToolContext.tools`. */
 	getCallableTools?: () => readonly AgentTool[];
+	/** Bind task capabilities to the actual registration that won dispatch. */
+	getToolTasks?: <TDetails>(
+		execution: ExtensionToolContext<TDetails>["execution"],
+		tool: ToolDefinition,
+	) => ToolTasks<TDetails>;
 }
 
 /**

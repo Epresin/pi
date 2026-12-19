@@ -19,11 +19,11 @@ import {
 import { completeSummarization, estimateTokens, getSummarizationFailure } from "./compaction.ts";
 import {
 	computeFileLists,
-	createFileOpCollector,
 	createFileOps,
+	extractFileOpsFromMessage,
+	type FileOperationLookup,
 	type FileOperations,
 	formatFileOperations,
-	isBackgroundResult,
 	SUMMARIZATION_SYSTEM_PROMPT,
 	serializeConversation,
 } from "./utils.ts";
@@ -66,6 +66,8 @@ export interface CollectEntriesResult {
 }
 
 export interface GenerateBranchSummaryOptions {
+	/** Resolve explicit file tracking declarations for recorded calls. */
+	fileOperationFor?: FileOperationLookup;
 	/** Model to use for summarization */
 	model: Model<any>;
 	/** API key for the model */
@@ -160,7 +162,7 @@ export function collectEntriesForBranchSummary(
 function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): AgentMessage | undefined {
 	switch (entry.type) {
 		case "message":
-			return projectContextEntry(entry, edit)[0];
+			return edit ? projectContextEntry(entry, edit)[0] : entry.message;
 
 		case "custom_message":
 			if (edit) return projectContextEntry(entry, edit)[0];
@@ -189,13 +191,17 @@ function getMessageFromEntry(entry: SessionEntry, edit?: ContextEditEntry): Agen
  * This ensures we keep the most recent context when the branch is too long.
  *
  * Also collects file operations from:
- * - Successful direct and nested tool calls
+ * - Tool calls in assistant messages
  * - Existing branch_summary entries' details (for cumulative tracking)
  *
  * @param entries - Entries in chronological order
  * @param tokenBudget - Maximum tokens to include (0 = no limit)
  */
-export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: number = 0): BranchPreparation {
+export function prepareBranchEntries(
+	entries: SessionEntry[],
+	tokenBudget: number = 0,
+	fileOperationFor?: FileOperationLookup,
+): BranchPreparation {
 	const messages: AgentMessage[] = [];
 	const fileOps = createFileOps();
 	let totalTokens = 0;
@@ -225,15 +231,14 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 	}
 
 	// Second pass: walk from newest to oldest, adding messages until token budget
-	const collect = createFileOpCollector(fileOps);
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
 		const message = getMessageFromEntry(entry, edits.get(entry.id));
 		if (!message) continue;
 
-		// Results confirm file operations, but their bodies do not consume the branch summary budget.
-		collect(message);
-		if (message.role === "toolResult" || isBackgroundResult(message)) continue;
+		// Nested calls are recorded on results, even though the summary omits result bodies.
+		extractFileOpsFromMessage(message, fileOps, fileOperationFor);
+		if (message.role === "toolResult") continue;
 
 		const tokens = estimateTokens(message);
 
@@ -324,14 +329,10 @@ export async function generateBranchSummary(
 	const contextWindow = model.contextWindow || 128000;
 	const tokenBudget = contextWindow - reserveTokens;
 
-	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget);
-	const files = computeFileLists(fileOps);
-	const fileSummary = formatFileOperations(files.readFiles, files.modifiedFiles);
+	const { messages, fileOps } = prepareBranchEntries(entries, tokenBudget, options.fileOperationFor);
 
-	// An abandoned branch may consist entirely of results delivered after the fork.
 	if (messages.length === 0) {
-		if (!fileSummary) return { summary: "No content to summarize" };
-		return { summary: BRANCH_SUMMARY_PREAMBLE.trimEnd() + fileSummary, ...files };
+		return { summary: "No content to summarize" };
 	}
 
 	const conversationText = serializeConversation(messages);
@@ -374,10 +375,23 @@ export async function generateBranchSummary(
 	if (failure) {
 		return { error: failure };
 	}
+	if (response.content.some((block) => block.type === "toolCall")) {
+		return { error: "Branch summarization attempted to call a tool" };
+	}
+
+	let summary = contentText(response.content);
+
+	// Prepend preamble to provide context about the branch summary
+	summary = BRANCH_SUMMARY_PREAMBLE + summary;
+
+	// Compute file lists and append to summary
+	const { readFiles, modifiedFiles } = computeFileLists(fileOps);
+	summary += formatFileOperations(readFiles, modifiedFiles);
 
 	return {
-		summary: BRANCH_SUMMARY_PREAMBLE + contentText(response.content) + fileSummary,
+		summary: summary || "No summary generated",
 		usage: response.usage,
-		...files,
+		readFiles,
+		modifiedFiles,
 	};
 }

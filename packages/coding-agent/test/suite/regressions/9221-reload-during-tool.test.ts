@@ -43,7 +43,7 @@ describe("reload during an active session operation", () => {
 							label: "Wait then succeed",
 							description: "Use the tool context after waiting",
 							parameters: Type.Object({}),
-							execute: async (_id, _params, _signal, _update, ctx) => {
+							execute: async (_params, ctx) => {
 								started.resolve();
 								await released.promise;
 								// #9221: the tool itself can still use ctx after an async operation.

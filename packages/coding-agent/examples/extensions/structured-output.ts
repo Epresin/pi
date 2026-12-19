@@ -31,7 +31,7 @@ const structuredOutputTool = defineTool({
 		actionItems: Type.Array(Type.String(), { description: "Concrete next steps or key bullets" }),
 	}),
 
-	async execute(_toolCallId, params) {
+	async execute(params) {
 		return {
 			content: [{ type: "text", text: `Saved structured output: ${params.headline}` }],
 			details: {

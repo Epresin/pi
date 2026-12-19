@@ -1,4 +1,5 @@
 import { posix, win32 } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { describe, expect, it } from "vitest";
 import { createFindToolDefinition, relativizeFindResultPath } from "../../../src/core/tools/find.ts";
 
@@ -80,12 +81,11 @@ describe("issue #6104 find relativizes root search paths", () => {
 					glob: () => ["/home/user/project/", "/home/user/project/file.txt"],
 				},
 			});
-			// The find tool implementation does not touch ctx; pass a minimal stub.
-			const ctx = {} as Parameters<typeof def.execute>[4];
-			const result = (await def.execute("call-1", { pattern: "**" }, undefined, undefined, ctx)) as {
-				content: Array<{ type: string; text?: string }>;
-			};
-			expect(result.content[0]?.text).toBe("home/user/project/\nhome/user/project/file.txt");
+			const result = await executeToolDirect(def, { pattern: "**" });
+			expect(result.content[0]).toMatchObject({
+				type: "text",
+				text: "home/user/project/\nhome/user/project/file.txt",
+			});
 		});
 	});
 });

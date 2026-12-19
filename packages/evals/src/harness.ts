@@ -12,7 +12,16 @@ import {
 	type CreateAgentSessionOptions,
 	createAgentSessionFromServices,
 	createAgentSessionServices,
+	createEditToolDefinition,
+	createFindToolDefinition,
+	createGrepToolDefinition,
+	createLsToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	getAgentDir,
+	getDocsPath,
+	getExamplesPath,
+	getReadmePath,
 	type InlineExtension,
 	ModelRuntime,
 	readStoredCredential,
@@ -287,6 +296,22 @@ async function runPiCodingAgent<TOutput extends JsonValue>(
 	const isolatedHome = join(root, "home");
 	const agentDir = join(isolatedHome, ".pi", "agent");
 	const extensionFactories: InlineExtension[] = [...(options.extensions ?? [])];
+	// The CLI no longer registers the SDK file tools. Only opt in to the ones each eval names.
+	const tools = options.tools;
+	if (tools && DOCUMENTATION_EVAL_TOOLS.some((name) => tools.includes(name))) {
+		extensionFactories.push({
+			name: "eval-file-tools",
+			hidden: true,
+			factory(pi) {
+				if (tools.includes("read")) pi.registerTool(createReadToolDefinition(workspace));
+				if (tools.includes("write")) pi.registerTool(createWriteToolDefinition(workspace));
+				if (tools.includes("edit")) pi.registerTool(createEditToolDefinition(workspace));
+				if (tools.includes("grep")) pi.registerTool(createGrepToolDefinition(workspace));
+				if (tools.includes("find")) pi.registerTool(createFindToolDefinition(workspace));
+				if (tools.includes("ls")) pi.registerTool(createLsToolDefinition(workspace));
+			},
+		});
+	}
 	let forcedSystemPrompt: string | undefined;
 	if (options.transformSystemPrompt) {
 		const transform = options.transformSystemPrompt;
@@ -493,18 +518,22 @@ export function resolveDocumentationVariant(
 	throw new TypeError('PI_EVAL_VARIANT must be "without_docs" or "with_docs".');
 }
 
-export function excludePiDocumentation(defaultPrompt: string): string {
-	const documentationStartMarker = "\n<docs>\n";
-	const documentationEndMarker = "\n</docs>";
-	const documentationStart = defaultPrompt.indexOf(documentationStartMarker);
-	if (documentationStart === -1) throw new Error("Default Pi system prompt has no Pi documentation section.");
-	const documentationEnd = defaultPrompt.indexOf(documentationEndMarker, documentationStart);
-	if (documentationEnd === -1) throw new Error("Default Pi system prompt has no complete Pi documentation section.");
+/** The default prompt is the control. Only the treatment gets the upstream documentation routing. */
+export function documentationPrompt(defaultPrompt: string, variant: DocumentationVariant): string {
+	if (defaultPrompt.includes("\n<docs>\n")) throw new Error("Default Pi system prompt already has a docs section.");
 	const cwdStart = defaultPrompt.lastIndexOf("\n<cwd>\n");
-	if (cwdStart < documentationEnd) throw new Error("Default Pi system prompt has no working-directory section.");
-	return (
-		defaultPrompt.slice(0, documentationStart) + defaultPrompt.slice(documentationEnd + documentationEndMarker.length)
-	);
+	if (cwdStart < 0) throw new Error("Default Pi system prompt has no working-directory section.");
+	if (variant === "without_docs") return defaultPrompt;
+	const docs = `<docs>
+Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):
+- Main documentation: ${getReadmePath()}
+- Additional docs: ${getDocsPath()}
+- Examples: ${getExamplesPath()} (extensions, custom tools, SDK)
+- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory
+- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)
+- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.
+</docs>`;
+	return `${defaultPrompt.slice(0, cwdStart)}\n${docs}\n${defaultPrompt.slice(cwdStart)}`;
 }
 
 type DocumentationHarnessOptions = Omit<
@@ -533,7 +562,7 @@ export function createPiDocumentationEvalHarness<TOutput extends JsonValue>(
 		...options,
 		name: variant,
 		tools: options.tools ?? [...DOCUMENTATION_EVAL_TOOLS],
-		...(variant === "without_docs" ? { transformSystemPrompt: excludePiDocumentation } : {}),
+		transformSystemPrompt: (prompt) => documentationPrompt(prompt, variant),
 		expectedPiDocumentation: variant === "with_docs",
 	});
 }

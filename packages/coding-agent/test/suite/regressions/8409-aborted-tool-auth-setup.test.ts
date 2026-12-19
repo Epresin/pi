@@ -22,7 +22,7 @@ describe("issue #8409 aborted tool auth setup", () => {
 			label: "Block",
 			description: "Blocks until aborted",
 			parameters: Type.Object({}),
-			execute: async (_toolCallId, _params, signal) => {
+			execute: async (_params, { execution: { signal } }) => {
 				markToolStarted();
 				await new Promise<void>((resolve) => {
 					if (signal?.aborted) resolve();

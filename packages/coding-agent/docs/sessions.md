@@ -29,7 +29,7 @@ If a session's working directory no longer exists, for example after the project
 
 Other modes exit with an error.
 
-Use `/name` or `--name` to assign a recognizable session name. Run `/session` to verify the current session file, ID, message count, token usage, and cost. The totals include usage recorded by extensions without adding it to the model’s context.
+Use `/name` or `--name` to assign a recognizable session name. Run `/session` to verify the current session file, ID, message count, token usage, and cost.
 
 The session picker lets you search, rename, and delete sessions. It can also show paths, change sorting, and limit results to named sessions. See [Keybindings](keybindings.md#sessions) for its shortcuts.
 
@@ -48,20 +48,6 @@ In `/tree`, select a user message to put its text back in the editor. Edit and s
 When you leave a branch, Pi can summarize it and attach that summary to the branch you enter. This preserves relevant work from the abandoned path without including every message from it.
 
 For the persisted tree and entry types, see [Session Format](session-format.md).
-
-## Interactive transcript
-
-The interactive transcript shows recent messages from the active branch. Compacting the model's context does not clear the transcript. The display limit does not change what the model receives or what Pi saves on disk. Full-text search in the transcript covers only the content currently loaded.
-
-Set [`transcript.maxMessages`](settings.md#terminal-and-display) in `settings.json` to change the limit. The default is 3000 messages. For example, to keep more history on screen:
-
-```json
-{
-  "transcript": { "maxMessages": 5000 }
-}
-```
-
-When the transcript exceeds the limit, Pi removes the oldest messages from the display in batches, keeping about 80% of the limit (4000 messages in this example). The transcript can temporarily exceed the limit to keep tool calls with their results, while the agent is working, or while you are scrolled back reading earlier messages.
 
 ## Manage conversation context
 

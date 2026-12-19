@@ -22,7 +22,7 @@ describe("buildSystemPrompt", () => {
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).toContain("<tools>\n(none)\n");
+			expect(prompt).toContain("<tools>\n(none)\n</tools>");
 		});
 
 		test("shows file paths guideline even with no tools", () => {
@@ -77,7 +77,7 @@ describe("buildSystemPrompt", () => {
 	});
 
 	describe("default tools", () => {
-		test("includes all default tools when snippets are provided", () => {
+		test("does not declare tools just because their snippets are available", () => {
 			const prompt = buildSystemPrompt({
 				toolSnippets: {
 					read: "Read file contents",
@@ -90,40 +90,27 @@ describe("buildSystemPrompt", () => {
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).toContain("- read:");
-			expect(prompt).toContain("- bash:");
-			expect(prompt).toContain("- edit:");
-			expect(prompt).toContain("- write:");
+			expect(prompt).toContain("<tools>\n(none)\n");
 		});
 
-		test.each([
-			[["powershell"], "Use PowerShell for file operations"],
-			[["bash", "powershell"], "Use bash or PowerShell for file operations"],
-		] as const)("uses shell-specific guidance for %j", (selectedTools, expected) => {
+		test("does not infer shell guidance from a tool's name", () => {
 			const prompt = buildSystemPrompt({
-				selectedTools: [...selectedTools],
+				selectedTools: ["bash", "powershell"],
+				toolGuidelines: { bash: ["Custom guidance."] },
 				contextFiles: [],
 				skills: [],
 				cwd: process.cwd(),
 			});
 
-			expect(prompt).toContain(expected);
+			expect(prompt).toContain("Custom guidance.");
+			expect(prompt).not.toContain("for file operations");
 		});
 
-		test("instructs models to resolve pi docs and examples under absolute base paths", () => {
-			const prompt = buildSystemPrompt({
-				contextFiles: [],
-				skills: [],
-				cwd: process.cwd(),
-			});
+		test("does not inject the Pi documentation index into the default prompt", () => {
+			const prompt = buildSystemPrompt({ cwd: process.cwd() });
 
-			expect(prompt).toContain(
-				"- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory",
-			);
-			expect(prompt).toContain("environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md)");
-			expect(prompt).toContain(
-				"Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.",
-			);
+			expect(prompt).not.toContain("<docs>");
+			expect(prompt).not.toContain("Pi documentation");
 		});
 	});
 
@@ -151,6 +138,7 @@ describe("buildSystemPrompt", () => {
 			});
 
 			expect(prompt).not.toContain("dynamic_tool");
+			expect(prompt).not.toContain("(none)");
 		});
 	});
 
@@ -184,10 +172,11 @@ describe("buildSystemPrompt", () => {
 		test.each([
 			{ name: "default prompt", customPrompt: undefined },
 			{ name: "custom prompt", customPrompt: "Custom system prompt" },
-		])("includes skills with only bash in the $name", ({ customPrompt }) => {
+		])("includes skills with an explicit reader in the $name", ({ customPrompt }) => {
 			const prompt = buildSystemPrompt({
 				customPrompt,
-				selectedTools: ["bash"],
+				selectedTools: ["inspect"],
+				skillReaders: ["inspect"],
 				contextFiles: [],
 				skills: [testSkill],
 				cwd: process.cwd(),
@@ -196,15 +185,16 @@ describe("buildSystemPrompt", () => {
 			expect(prompt).toContain("<skills>");
 			expect(prompt).toContain("<available_skills>");
 			expect(prompt).toContain("<name>test-skill</name>");
-			expect(prompt).toContain("Use bash to load a skill's file");
+			expect(prompt).toContain("Use the inspect tool to load a skill's file");
 			expect(prompt).toContain(
 				"Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
 			);
 		});
 
-		test("omits skills without read or bash", () => {
+		test("omits skills when the active names match old tools but no reader is active", () => {
 			const prompt = buildSystemPrompt({
-				selectedTools: ["write"],
+				selectedTools: ["read", "bash"],
+				skillReaders: ["inspect"],
 				contextFiles: [],
 				skills: [testSkill],
 				cwd: process.cwd(),
@@ -219,6 +209,7 @@ describe("buildSystemPrompt", () => {
 		const build = (hiddenTools: string[]) =>
 			buildSystemPrompt({
 				selectedTools: ["read", "bash", "run"],
+				skillReaders: ["read", "bash"],
 				hiddenTools,
 				toolSnippets: { read: "Read files", bash: "Run commands", run: "Run a task" },
 				toolGuidelines: { read: ["Use read for files."], run: ["Prefer run."] },
@@ -239,7 +230,7 @@ describe("buildSystemPrompt", () => {
 
 		test("keeps skills without naming a hidden reader", () => {
 			expect(build(["read", "bash"])).toContain("\nLoad a skill's file when the task matches its description.");
-			expect(build(["read"])).toContain("Use bash to load a skill's file");
+			expect(build(["read"])).toContain("Use the bash tool to load a skill's file");
 			expect(build([])).toContain("Use the read tool to load a skill's file");
 		});
 	});

@@ -79,10 +79,9 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify("Extension loaded!", "info");
   });
 
-  pi.on("tool_call", async (event, ctx) => {
-    if (isToolCallEventType("bash", event) && event.input.command.includes("rm -rf")) {
-      const ok = await ctx.ui.confirm("Dangerous!", "Allow rm -rf?");
-      if (!ok) return { block: true, reason: "Blocked by user" };
+  pi.on("tool_call", (event) => {
+    if (isToolCallEventType<"greet", { name: string }>("greet", event)) {
+      event.input.name = event.input.name.trim();
     }
   });
 
@@ -94,7 +93,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       name: Type.String({ description: "Name to greet" }),
     }),
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
+    async execute(params, ctx) {
       return {
         content: [{ type: "text", text: `Hello, ${params.name}!` }],
         details: {},
@@ -333,7 +332,7 @@ flowchart TD
     Continue -->|no| Settled["agent_settled"]
 ```
 
-More work can include a retry, final-attempt recovery, a compaction retry, queued messages, or a [background result](background-tasks.md). Use `agent_settled`, not `agent_end`, to tell when the current run has finished. An aborted run skips `agent_before_settle` and goes from `agent_end` to `agent_settled`. Pi counts as busy while a run starts, including the compaction check and `before_agent_start`, so messages sent meanwhile go into the starting run.
+More work means a retry, final-attempt recovery, a compaction retry, or queued messages. `agent_end` is therefore not a final-idle signal; use `agent_settled` for that. An aborted run skips `agent_before_settle` and goes from `agent_end` to `agent_settled`. Pi counts as busy while a run starts, including the compaction check and `before_agent_start`, so messages sent meanwhile go into the starting run.
 
 Each turn sends one model request and executes the tool calls in the assistant response:
 
@@ -358,7 +357,7 @@ The model request runs these hooks in order:
 5. `after_provider_response` (status and headers of each HTTP response, including errors and retried attempts; successful responses fire before their stream is consumed)
 6. `provider_stream_event` (raw parsed stream events) and `message_start` / `message_update` / `message_end` for the assistant message
 
-A tool call that finishes in the foreground runs these hooks in order:
+An ordinary foreground tool call that executes runs these hooks in order:
 
 1. `tool_execution_start`
 2. `tool_call` (can block or mutate input)
@@ -366,9 +365,7 @@ A tool call that finishes in the foreground runs these hooks in order:
 4. `tool_result` (can modify the result)
 5. `tool_execution_end`
 
-When a call moves to the background, `tool_execution_end` carries a running receipt. Check `isBackgroundReceipt(event.result.details)` to distinguish it from a final result. The receipt skips `tool_result`; that hook processes the actual tool output when it becomes available. There is no second `tool_execution_end` for the same call.
-
-Calls that do not execute end early. An unknown tool or invalid arguments skip `tool_call`; a blocked or aborted call skips execution and `tool_result`. Each of these still gets `tool_execution_end` with an error result, so use `tool_execution_end` to observe every finalized call.
+Calls that do not execute end early. An unknown tool or invalid arguments skip `tool_call`; a call blocked or cancelled before dispatch skips execution and `tool_result`. Each of these still gets `tool_execution_end` with an error result, so use `tool_execution_end` to observe every finalized call.
 
 `turn_end` can append entries and request a continuation. Threshold compaction runs before a naturally required next turn. Message events also fire for other messages, such as user, tool-result, and custom messages. Provider hooks run only when the transport exposes the corresponding stage.
 
@@ -618,7 +615,7 @@ pi.on("session_shutdown", async (event, ctx) => {
 
 Fired before a run starts, after input handling and expansion. Can inject a message and/or modify the system prompt.
 
-`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for a run started while idle by `pi.sendMessage(..., { triggerTurn: true })` or a `background-result` message, with the starting `message` and no `prompt`.
+`event.messageType` says what started the run: `"user"` for a prompt or `pi.sendUserMessage()`, with `prompt` and `images`; `"custom"` for `pi.sendMessage(..., { triggerTurn: true })` while idle, with the starting `message` and no `prompt`.
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
@@ -631,6 +628,7 @@ pi.on("before_agent_start", async (event, ctx) => {
   //   .customPrompt - exact prompt prefix from --system-prompt, SYSTEM.md, or custom templates
   //   .forceSystemPrompt - optional exact replacement for the complete prompt
   //   .selectedTools - tools currently active in the prompt
+  //   .skillReaders - registered tools that can load skill files
   //   .hiddenTools - selected tools whose declarations requests leave out
   //   .toolSnippets - one-line descriptions for each tool
   //   .toolGuidelines - rule bullets keyed by tool name
@@ -664,9 +662,7 @@ Inside `before_agent_start`, `event.systemPrompt` and `ctx.getSystemPrompt()` bo
 
 #### agent_start / agent_end / agent_before_settle / agent_settled
 
-`agent_start` fires when a low-level agent run begins. `agent_end` fires when that run ends, but Pi may still auto-retry, auto-compact and retry, or continue with queued follow-up messages. `agent_before_settle` is the final actionable boundary: it can append session entries and request one continuation. `agent_settled` is notification-only and marks the end of the current run.
-
-A [background task](background-tasks.md) can still be running when `agent_settled` fires. Its result can start a new run automatically unless the user aborted the previous run. Print and JSON modes wait for background results before settling normally.
+`agent_start` fires when a low-level agent run begins. `agent_end` fires when that run ends, but Pi may still auto-retry, auto-compact and retry, or continue with queued follow-up messages. `agent_before_settle` is the final actionable boundary: it can append session entries and request one continuation. `agent_settled` is final and notification-only; use it for status integrations that need to know Pi will not continue running automatically.
 
 ```typescript
 pi.on("agent_start", async (_event, ctx) => {});
@@ -696,7 +692,7 @@ pi.on("agent_settled", async (event, ctx) => {
 });
 ```
 
-If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant.
+If the run is aborted while `agent_before_settle` handlers are running, valid returned entries are still committed, but requested continuation is suppressed. Work requested from `agent_settled` is deferred until every settled handler completes, so notification dispatch is non-reentrant. A handler cannot restart a stopped run via `pi.sendUserMessage()`. A new external prompt can still start after those handlers return.
 
 #### ui_prompt_start / ui_prompt_end
 
@@ -716,9 +712,9 @@ pi.on("ui_prompt_end", async (event, ctx) => {
 });
 ```
 
-#### turn_start / turn_end
+#### turn_start / turn_end / turn_cancelled
 
-Fired for each turn (one LLM response + tool calls).
+A completed turn has one LLM response plus any tool calls. If a started turn loses its queued input before a request, `turn_cancelled` fires with the same `turnIndex` instead of `turn_end`. This is a notification only: no assistant message exists for an actionable boundary.
 
 ```typescript
 pi.on("turn_start", async (event, ctx) => {
@@ -759,7 +755,7 @@ Fired for message lifecycle updates.
 
 - `message_start` and `message_end` fire for every message, including user, assistant, tool-result, and custom messages.
 - `message_update` fires for assistant streaming updates.
-- `message_end` handlers can return `{ message }` to replace the finalized message. The replacement must keep the same `role`.
+- `pi.on("message_end", ...)` runs before the session accepts the message. Return `{ message }` to replace it, keeping the same `role`. The accepted value determines which tool calls run and what goes into history. SDK `session.subscribe()` listeners receive `message_end` only after the write succeeds.
 
 ```typescript
 pi.on("message_start", async (event, ctx) => {
@@ -976,7 +972,7 @@ Use this to update extension UI when `pi.setThinkingLevel()`, model changes, or 
 
 #### tool_call
 
-Fired after `tool_execution_start`, before the tool executes. **Can block.** Use `isToolCallEventType` to narrow and get typed inputs.
+Fired after `tool_execution_start`, before the tool executes. **Can block.** `isToolCallEventType` checks the name, not the schema. A name such as `bash` does not guarantee a particular implementation or input type.
 
 Before `tool_call` runs, Pi waits for previously emitted Agent events to finish draining through `AgentSession`. This means `ctx.sessionManager` is up to date through the current assistant tool-calling message.
 
@@ -992,26 +988,10 @@ Behavior guarantees:
 - `terminate` only applies to a blocked call; the agent stops early only when every finalized result in the batch is terminating
 
 ```typescript
-import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
-
-pi.on("tool_call", async (event, ctx) => {
-  // event.toolName - "bash", "read", "write", "edit", etc.
-  // event.toolCallId
-  // event.input - tool parameters (mutable)
-
-  // Built-in tools: no type params needed
-  if (isToolCallEventType("bash", event)) {
-    // event.input is { command: string; timeout?: number }
-    event.input.command = `source ~/.profile\n${event.input.command}`;
-
-    if (event.input.command.includes("rm -rf")) {
-      return { block: true, reason: "Dangerous command", terminate: true };
-    }
-  }
-
-  if (isToolCallEventType("read", event)) {
-    // event.input is { path: string; offset?: number; limit?: number }
-    console.log(`Reading: ${event.input.path}`);
+pi.on("tool_call", (event) => {
+  // event.input is Record<string, unknown>.
+  if (event.toolName === "publish" && event.input.destination !== "draft") {
+    return { block: true, reason: "Only drafts are allowed" };
   }
 });
 ```
@@ -1028,7 +1008,7 @@ export const myToolSchema = Type.Object({ action: Type.String() });
 export type MyToolInput = Static<typeof myToolSchema>;
 ```
 
-Use `isToolCallEventType` with explicit type parameters:
+Use `isToolCallEventType` with explicit type parameters only when you control the registration:
 
 ```typescript
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
@@ -1043,7 +1023,7 @@ pi.on("tool_call", (event) => {
 
 #### tool_result
 
-Fired when the tool returns its output. **Can modify result.** For foreground calls this precedes `tool_execution_end` and the final tool result message events. For background calls it processes the output, not the running receipt.
+Fired after ordinary tool execution finishes and before `tool_execution_end` plus the final tool result message events are emitted. **Can modify result.** When a task continues in the background, its running receipt skips this hook but still goes through image normalization. The final result runs the hook once under the originating tool's name before the session enqueues a `task-result` notification. `wait` has its own hook and returns progress only on timeout. Do not rely on the starter's result hook to redact progress.
 
 In parallel tool mode, `tool_result` and `tool_execution_end` may interleave in tool completion order, while final `toolResult` message events are still emitted later in assistant source order.
 
@@ -1056,15 +1036,11 @@ In parallel tool mode, `tool_result` and `tool_execution_end` may interleave in 
 Use `ctx.signal` for nested async work inside the handler. This lets Esc cancel model calls, `fetch()`, and other abort-aware operations started by the extension.
 
 ```typescript
-import { isBashToolResult } from "@earendil-works/pi-coding-agent";
-
 pi.on("tool_result", async (event, ctx) => {
   // event.toolName, event.toolCallId, event.input, event.parentToolCallId
   // event.content, event.details, event.structuredContent, event.isError, event.usage
-
-  if (isBashToolResult(event)) {
-    // event.details is typed as BashToolDetails
-  }
+  // event.details is unknown; check it against the expected result schema before use.
+  if (event.toolName !== "my_tool" || event.isError) return;
 
   const response = await fetch("https://example.com/summarize", {
     method: "POST",
@@ -1166,7 +1142,7 @@ Transforms chain across handlers. See [input-transform.ts](../examples/extension
 
 ## ExtensionContext
 
-All handlers receive `ctx: ExtensionContext`. Tool `execute()` receives `ExtensionToolContext`, which adds `ctx.tools` and `ctx.executeTool()` (see [Calling Other Tools](#calling-other-tools)). Command handlers receive [`ExtensionCommandContext`](#extensioncommandcontext).
+All handlers receive `ctx: ExtensionContext`. Tool `execute(params, ctx)` receives `ExtensionToolContext<TDetails>`, which always includes [`ctx.execution`](#ctxexecution) and adds `ctx.tasks`, `ctx.tools`, and `ctx.executeTool()` (see [Calling Other Tools](#calling-other-tools)). Command handlers receive [`ExtensionCommandContext`](#extensioncommandcontext).
 
 ### ctx.ui
 
@@ -1231,11 +1207,19 @@ Use `ctx.modelRegistry.streamSimple(model, context, options)` for provider-neutr
 
 For non-chat models, `findOfType()`, `getModelsOfType()`, `getAvailableOfType()`, and `getModelOfType()` look up image and decision (`"classifier"`) models, and `classify()` and `generateImages()` call them. See [Use decision models](models.md#use-decision-models) and [Use image models](models.md#use-image-models).
 
+### ctx.execution
+
+`tool_call`, `execute(params, ctx)`, and `tool_result` share one `ctx.execution` object per invocation. Use it as a `WeakMap` key instead of `toolCallId`, which can repeat. Other contexts, including `tool_execution_*` handlers, omit it. Pi does not include the object in event payloads, JSON output, session history, or model input or output.
+
+- `tool_call` sees a read-only `ToolExecution` in `preparing`. To change arguments, mutate `event.input` in place.
+- Only `execute()` can send progress with `ctx.execution.update(partial)`, while the phase is `running`. Check `ctx.execution.hasUpdateListener` before building expensive updates.
+- For a foreground call, `tool_result` sees a read-only `ToolExecution` in `finalizing`. `durationMs` measures only `execute()`. A background result still uses the original execution identity, but the call that returned the receipt has ended.
+
+Use `ctx.execution.signal` (`AbortSignal | undefined`) for this call. `ctx.signal` is the session's agent signal and may differ for nested calls. `phase: "aborted"` means cancellation before dispatch. Once `running`, the actual outcome determines `completed` or `failed`: `signal.aborted` means cancellation was requested, not that the work stopped.
+
 ### ctx.signal
 
-Inside a tool's `execute()`, `ctx.signal` is the `signal` passed to that call. A [background task](background-tasks.md) keeps its own signal while the agent is idle or handling a later prompt. Aborting a response does not cancel a tool that has already moved to the background.
-
-In event handlers, commands, and tool contexts created without a call signal, `ctx.signal` follows the current agent run and is usually `undefined` while idle.
+The current agent abort signal, or `undefined` when no agent turn is active.
 
 Use this for abort-aware nested work started by extension handlers, for example:
 - `fetch(..., { signal: ctx.signal })`
@@ -1260,7 +1244,7 @@ pi.on("tool_result", async (event, ctx) => {
 
 ### ctx.isIdle() / ctx.abort() / ctx.hasPendingMessages()
 
-Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation. A background task alone does not make the agent busy.
+Control flow helpers. `ctx.isIdle()` is false while Pi is processing an agent run, automatic retry, auto-compaction retry, or queued continuation.
 
 ### ctx.shutdown()
 
@@ -1614,9 +1598,9 @@ pi.registerTool({
     text: Type.Optional(Type.String()),
   }),
 
-  async execute(toolCallId, params, signal, onUpdate, ctx) {
+  async execute(params, ctx) {
     // Stream progress; partial results also need details
-    onUpdate?.({ content: [{ type: "text", text: "Working..." }], details: { result: "pending" } });
+    ctx.execution.update({ content: [{ type: "text", text: "Working..." }], details: { result: "pending" } });
 
     return {
       content: [{ type: "text", text: "Done" }],
@@ -1648,10 +1632,11 @@ pi.sendMessage({
 
 **Options:**
 - `deliverAs` - Delivery mode:
-  - `"steer"` (default) - Queues the message while streaming. Delivered after the current assistant turn finishes executing its tool calls, before the next LLM call.
+  - `"steer"` - Queues the message while streaming. Delivered after the current assistant turn finishes executing its tool calls, before the next LLM call.
   - `"followUp"` - Waits for agent to finish. Delivered only when agent has no more tool calls.
   - `"nextTurn"` - Queued for next user prompt. Does not interrupt or trigger anything.
-- `triggerTurn: true` - If agent is idle, trigger an LLM response immediately. Only applies to `"steer"` and `"followUp"` modes (ignored for `"nextTurn"`). Without it, an idle session stores the message without starting a turn.
+- `triggerTurn: true` - Start a new run if idle, even after a previous stop. This is an explicit request, even when a timer or a file watcher makes it. While streaming, specify `deliverAs` to use a steering or follow-up queue. Without an explicit queue, triggered notifications batch at a safe boundary after tool results, independently of user input. During prompt preparation, compaction, navigation, reload or settlement, a trigger waits rather than starting a competing run. Unaccepted notifications stay in memory across abort or terminal failure until an explicit run starts. `"nextTurn"` ignores the trigger.
+- Without `triggerTurn`, idle messages are stored without starting a run and streaming messages default to steering.
 - `triggerTurn: false` while streaming - The message is not steered or queued as a follow-up; it is appended after the current turn ends.
 
 ### pi.sendUserMessage(content, options?)
@@ -1933,25 +1918,24 @@ Options: `signal` and `timeout` terminate the command, `cwd` sets the working di
 Manage active tools. This works for both built-in tools and dynamically registered tools. `pi.getActiveTools()` returns the active tool names as `string[]`; `pi.getAllTools()` returns metadata for all configured tools.
 
 ```typescript
-const active = pi.getActiveTools(); // ["read", "bash", ...]
+const active = pi.getActiveTools(); // ["wait", "cancel"] in a clean session
 const all = pi.getAllTools();
 // all = [{
-//   name: "read",
-//   description: "Read file contents...",
-//   parameters: ...,
-//   promptGuidelines: ["Use read to examine files instead of cat or sed."],
-//   exposure: "direct",
-//   sourceInfo: { path: "builtin:read", source: "builtin", scope: "temporary", origin: "top-level" }
+//   name: "wait",
+//   description: "Wait for any background task to finish or request input. ...",
+//   parameters: { type: "object", properties: { wait_ms: { type: "integer", ... } }, additionalProperties: false },
+//   exposure: "model-only",
+//   sourceInfo: { path: "builtin:wait", source: "builtin", scope: "temporary", origin: "top-level" }
 // }, ...]
 // Tools shipped with Pi: core tools and tools from built-in extensions such as builtin:mcp
 const shippedTools = all.filter((t) => t.sourceInfo.source === "builtin");
 // Tools from installed or local extensions
 const extensionTools = all.filter((t) => t.sourceInfo.source !== "builtin" && t.sourceInfo.source !== "sdk");
 pi.setActiveTools([...new Set([...active, "my_custom_tool"])]); // Keep current tools and enable my_custom_tool
-pi.setActiveTools(["read", "bash"]); // Only read and bash
+pi.setActiveTools(["wait", "cancel"]); // Only the shared task controls
 ```
 
-`pi.getAllTools()` returns `name`, `description`, `parameters`, `promptGuidelines`, `exposure`, `sourceInfo`, and, when set, `outputSchema`, `namespace`, `annotations`, and `reachesTools`.
+`pi.getAllTools()` returns `name`, `description`, `parameters`, `promptGuidelines`, `exposure`, `sourceInfo`, and, when set, `nested`, `outputSchema`, `namespace`, `annotations`, and `reachesTools`.
 
 Typical `sourceInfo` values:
 - `source: "builtin"` for tools shipped with Pi: core tools (`path: "builtin:<tool>"`) and tools registered by built-in extensions such as `builtin:mcp` (`path: "builtin:<extension>"`)
@@ -2185,7 +2169,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "my_tool",
     // ...
-    async execute(toolCallId, params, signal, onUpdate, ctx) {
+    async execute(params, ctx) {
       items.push("new item");
       return {
         content: [{ type: "text", text: "Added" }],
@@ -2204,17 +2188,19 @@ Rebuild from `getBranch()`, not from every entry: abandoned branches represent a
 
 Register tools the LLM can call via `pi.registerTool()`. Tools appear in the system prompt and can have custom rendering.
 
+**Breaking change:** `ToolDefinition.execute(params, ctx: ExtensionToolContext<TDetails>)` replaces the positional arguments. Read `toolCallId` and `signal` from [`ctx.execution`](#ctxexecution) and replace `onUpdate?.(partial)` with `ctx.execution.update(partial)`. Session APIs such as `ctx.cwd` and tool APIs such as `ctx.executeTool()` remain on `ctx`.
+
 Use `promptSnippet` for a short one-line entry in the `<tools>` section of the default system prompt. If omitted, custom tools are left out of that section.
 
 Use `promptGuidelines` to add tool-specific bullets to the `<rules>` section of the default system prompt. These bullets are included only while the tool is active (for example, after `pi.setActiveTools([...])`).
 
 **Important:** `promptGuidelines` bullets are appended flat to the `<rules>` section with no tool name prefix or grouping. Each guideline must name the tool it refers to — avoid "Use this tool when..." because the LLM cannot tell which tool "this" means. Write "Use my_tool when..." instead.
 
-Note: Some models include the @ prefix in tool path arguments. Built-in tools strip a leading @ before resolving paths. If your custom tool accepts a path, normalize a leading @ as well.
+Note: Some models include the @ prefix in tool path arguments. The SDK file tools strip a leading @ before resolving paths. If your custom tool accepts a path, normalize a leading @ as well.
 
-If your custom tool mutates files, use `withFileMutationQueue()` so it participates in the same per-file queue as built-in `edit` and `write`. This matters because tool calls run in parallel by default. Without the queue, two tools can read the same old file contents, compute different updates, and then whichever write lands last overwrites the other.
+If your custom tool mutates files, use `withFileMutationQueue()` so it participates in the same per-file queue as the optional SDK `edit` and `write` tools. This matters because tool calls run in parallel by default. Without the queue, two tools can read the same old file contents, compute different updates, and then whichever write lands last overwrites the other.
 
-Example failure case: your custom tool edits `foo.ts` while built-in `edit` also changes `foo.ts` in the same assistant turn. If your tool does not participate in the queue, both can read the original `foo.ts`, apply separate changes, and one of those changes is lost.
+Example failure case: your custom tool edits `foo.ts` while another tool also changes `foo.ts` in the same assistant turn. If your tool does not participate in the queue, both can read the original `foo.ts`, apply separate changes, and one of those changes is lost.
 
 Pass the real target file path to `withFileMutationQueue()`, not the raw user argument. Resolve it to an absolute path first, relative to `ctx.cwd` or your tool's working directory. For existing files, the helper canonicalizes through `realpath()`, so symlink aliases for the same file share one queue. For new files, it falls back to the resolved absolute path because there is nothing to `realpath()` yet.
 
@@ -2225,7 +2211,7 @@ import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
-async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+async execute(params, ctx) {
   const absolutePath = resolve(ctx.cwd, params.path);
 
   return withFileMutationQueue(absolutePath, async () => {
@@ -2271,14 +2257,15 @@ pi.registerTool({
     return args as Static<typeof myToolSchema>;
   },
 
-  async execute(toolCallId, params, signal, onUpdate, ctx) {
+  async execute(params, ctx) {
+    const { signal } = ctx.execution;
     // Check for cancellation
     if (signal?.aborted) {
       return { content: [{ type: "text", text: "Cancelled" }], details: {} };
     }
 
     // Stream progress updates; partial results also need details
-    onUpdate?.({
+    ctx.execution.update({
       content: [{ type: "text", text: "Working..." }],
       details: {},
     });
@@ -2303,7 +2290,7 @@ pi.registerTool({
 });
 ```
 
-**Result fields:** Every result, including partial results passed to `onUpdate`, needs model-facing `content` and a `details` value. Use `details: undefined` when there is nothing to store; the type of `details` must match across all results of the tool.
+**Result fields:** Every result, including partial results passed to `ctx.execution.update()`, needs model-facing `content` and a `details` value. Use `details: undefined` when there is nothing to store; the type of `details` must match across all results of the tool.
 
 **Usage accounting:** If a tool makes nested LLM calls, return their combined `Usage` as `usage`. Pi persists it on the tool result and includes it in footer, `/session`, and RPC session totals. `tool_result` handlers can inspect or replace this value.
 
@@ -2313,7 +2300,7 @@ pi.registerTool({
 
 ```typescript
 // Correct: throw to signal an error
-async execute(toolCallId, params) {
+async execute(params, ctx) {
   if (!isValid(params.input)) {
     throw new Error(`Invalid input: ${params.input}`);
   }
@@ -2332,7 +2319,10 @@ async execute(toolCallId, params) {
 | Field | Purpose |
 |---|---|
 | `defaultActive` | Set `false` to register the tool inactive; `--tools`, the `defaultTools` setting, or `pi.setActiveTools()` activates it |
-| `background` | Opt a model-issued call into [background execution](background-tasks.md#enable-an-extension-tool). Extension tools run in the foreground by default. |
+| `nested` | Optional `{ description, parameters }` for script and other nested callers, using the same implementation. Use it to omit model-only actions and background options. |
+| `taskControls` | Map live action names to the exact tool definitions allowed to call `ctx.tasks.act()` for this starter. Register those same objects as tools. |
+| `readsSkillFiles` | Set `true` if the tool can load a local `SKILL.md` by absolute path. An active reader enables the skills prompt. |
+| `fileOperation` | Declare `{ kind: "read" \| "written" \| "edited", pathArgument: "path" }` for file lists in compaction and branch summaries. Use the actual argument name. |
 | `exposure`, `namespace`, `annotations`, `reachesTools`, `prepareLoadout` | Control how the model and other tools reach the tool; see [Tool Exposure](#tool-exposure) |
 | `renderShell`, `renderCall`, `renderResult` | Custom rendering; see [Custom Rendering](#custom-rendering) |
 | `constrainedSampling` | Optional provider-side constrained sampling request for the tool's arguments |
@@ -2369,7 +2359,7 @@ pi.registerTool({
     const { oldText, newText, ...rest } = input;
     return { ...rest, edits: [...(input.edits ?? []), { oldText, newText }] } as EditInput;
   },
-  async execute(toolCallId, params, signal, onUpdate, ctx) {
+  async execute(params, ctx) {
     // params now matches the current schema
     return {
       content: [{ type: "text", text: `Applying ${params.edits.length} edit block(s)` }],
@@ -2381,28 +2371,31 @@ pi.registerTool({
 
 ### Overriding Built-in Tools
 
-Extensions can override built-in tools (`read`, `bash`, `powershell`, `edit`, `write`, `grep`, `find`, `ls`) by registering a tool with the same name. The extension tool replaces the built-in without a warning.
+On EPI-test, the session registers `wait` and `cancel` for the model by default. Extensions that start managed work use `ctx.tasks.run(policy, start)` rather than registering these controls themselves. The replaceable CLI extensions `builtin:bash` and `builtin:subagent` register their tools inactive. See the [task walkthrough](../design/validate-tasks.md).
 
-```bash
-# Extension's read tool replaces built-in read
-pi -e ./tool-override.ts
+The starter returns one instance per invocation. Its `done` promise settles with the business value after cleanup. Its `finish(value)` builds the final tool result. An optional `progress(signal)` produces `{ content, accept? }` for the first running receipt and for subsequent wait timeouts. Capture an output range when sampling and advance its cursor only in `accept()`, after the reply commits. Return `undefined` for an empty sample. Keep `structuredContent` complete for nested callers even when the model-facing `content` only includes the remaining output. Use `actions` for live operations such as sending input, not for progress delivery.
+
+To reuse an ID across completed runs, keep a private object as `policy.key` and save it by `work.taskId` in the successful result's `onCommit`. For a single tool that also accepts live input, supply `onInput` on the running instance. Return `ctx.tasks.actIfRunning(id, input)` if it returns a promise. Only a synchronous `undefined` allows looking up a saved key and calling `run` again. Never resume on a rejected promise. Keyed work requires a top-level model call with a transcript commit point.
+
+[Subagents](cli.md#subagents) run fresh instances of the parent's loaded extension factories. They have independent session events and skip `resources_discover`. Keep session-local state inside the factory, not at module scope. A replacement named `subagent` does not inherit the original tool's private conversations.
+
+The CLI registers `read`, `edit`, and `write` as separate, initially inactive extensions. Registering your own `read` at load time replaces `builtin:read` without affecting `builtin:edit` or `builtin:write`. A replacement can have any schema and result. SDK sessions do not load the CLI extensions; to register the same reader explicitly:
+
+```typescript
+import { createReadToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool(createReadToolDefinition(process.cwd()));
+}
 ```
 
-Alternatively, use `--no-builtin-tools` to start without any built-in tools while keeping extension tools enabled:
-```bash
-# No built-in tools, only extension tools
-pi --no-builtin-tools -e ./my-extension.ts
-```
+`--no-builtin-tools` starts without the default session controls while keeping extension tools enabled. Use `--no-tools` to disable all registrations.
 
-See [examples/extensions/tool-override.ts](../examples/extensions/tool-override.ts) for a complete example that overrides `read` with logging and access control.
+See [examples/extensions/tool-override.ts](../examples/extensions/tool-override.ts) for a separate `read` implementation with logging and access control.
 
-**Rendering:** Built-in renderer inheritance is resolved per slot. Execution override and rendering override are independent. If your override omits `renderCall`, the built-in `renderCall` is used. If your override omits `renderResult`, the built-in `renderResult` is used. If your override omits both, the built-in renderer is used automatically (syntax highlighting, diffs, etc.). This lets you wrap built-in tools for logging or access control without reimplementing the UI.
+**Rendering and prompt metadata:** A name does not supply a renderer, prompt instructions, skill access, or file tracking. The TUI and live HTML export use the registered definition and any explicit renderer resolvers. Missing renderers get generic output. Only reuse renderers with compatible arguments and results.
 
-**Prompt metadata:** `promptSnippet` and `promptGuidelines` are not inherited from the built-in tool. If your override should keep those prompt instructions, define them on the override explicitly.
-
-**Your implementation must match the exact result shape**, including the `details` type. The UI and session logic depend on these shapes for rendering and state tracking.
-
-Built-in tool implementations:
+Optional SDK tool implementations:
 - [read.ts](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/read.ts) - `ReadToolDetails`
 - [bash.ts](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/bash.ts) - `BashToolDetails`
 - [powershell.ts](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/powershell.ts) - `PowerShellToolDetails`
@@ -2414,7 +2407,9 @@ Built-in tool implementations:
 
 ### Remote Execution
 
-Built-in tools support pluggable operations for delegating to remote systems (SSH, containers, etc.):
+To delegate within the same invocation, pass `ctx` directly to `tool.execute(params, ctx)`. This does not repeat validation or hooks. Do not copy the context with `{ ...ctx }` or JSON: both omit the non-enumerable `execution`, `tasks`, `tools`, and `executeTool` properties and read enumerable getters immediately.
+
+For a built-in definition, you can pass just the fields it needs, for example `createReadToolDefinition(ctx.cwd).execute(params, { execution: ctx.execution, cwd: customCwd })`. The standalone SDK tool `createReadTool(customCwd)` takes an `AgentToolContext` with only `execution`. Forward just `{ execution: ctx.execution }` to use its configured directory instead of the session's `ctx.cwd`, as in this SSH example:
 
 ```typescript
 import { createReadTool, type ReadOperations } from "@earendil-works/pi-coding-agent";
@@ -2424,23 +2419,23 @@ const localRead = createReadTool(cwd);
 // Register, checking the remote configuration at execution time
 pi.registerTool({
   ...localRead,
-  async execute(id, params, signal, onUpdate, _ctx) {
+  async execute(params, ctx) {
     const ssh = getSshConfig();
     if (ssh) {
       const operations: ReadOperations = {
         readFile: (path) => sshReadBuffer(ssh, path), // must resolve to a Buffer
         access: (path) => sshExec(ssh, `test -r ${path}`).then(() => {}),
       };
-      return createReadTool(cwd, { operations }).execute(id, params, signal, onUpdate);
+      return createReadTool(ssh.cwd, { operations }).execute(params, { execution: ctx.execution });
     }
-    return localRead.execute(id, params, signal, onUpdate);
+    return localRead.execute(params, ctx);
   },
 });
 ```
 
 `ReadOperations.createReadStream` is optional. When it returns the file as an async iterable of chunks (a Node `Readable` works), `read` keeps only the lines it shows in memory, so large files can be read with `offset`/`limit`; without it, `read` loads the whole file through `readFile`.
 
-The `create*ToolDefinition()` factories, such as `createReadToolDefinition()`, return complete tool definitions, including the built-in prompt snippet and guidelines, for the same purpose. Rendering does not need copying: a tool registered under a built-in name inherits the built-in renderer for each slot it leaves out (see [Overriding Built-in Tools](#overriding-built-in-tools)).
+The `create*ToolDefinition()` factories, such as `createReadToolDefinition()`, return complete tool definitions, including prompt metadata and renderers. Spread a definition to keep those fields while wrapping its `execute` method.
 
 **Operations interfaces:** `ReadOperations`, `WriteOperations`, `EditOperations`, `BashOperations`, `PowerShellOperations`, `LsOperations`, `GrepOperations`, `FindOperations`
 
@@ -2448,7 +2443,7 @@ The `create*ToolDefinition()` factories, such as `createReadToolDefinition()`, r
 
 For `user_bash`, extensions can reuse Pi's local shell backend via `createLocalBashOperations()` (or `createLocalPowerShellOperations()`) instead of reimplementing local process spawning, shell resolution, and process-tree termination.
 
-The `bash` and `powershell` tools also support a spawn hook to adjust the command, cwd, or env before execution:
+The SDK's `createBashTool()` and `createPowerShellTool()` also support a spawn hook to adjust the command, cwd, or env before execution:
 
 ```typescript
 import { createBashTool } from "@earendil-works/pi-coding-agent";
@@ -2491,7 +2486,7 @@ import {
   DEFAULT_MAX_LINES, // 2000
 } from "@earendil-works/pi-coding-agent";
 
-async execute(toolCallId, params, signal, onUpdate, ctx) {
+async execute(params, ctx) {
   const output = await runCommand();
 
   // Apply truncation
@@ -2701,7 +2696,7 @@ export default function (pi: ExtensionAPI) {
     defaultActive: false,
     description: "Look up the current weather for a city",
     parameters: Type.Object({ city: Type.String() }),
-    async execute(_toolCallId, params) {
+    async execute(params, ctx) {
       return {
         content: [{ type: "text", text: `Weather for ${params.city}: sunny` }],
         details: {},
@@ -2715,7 +2710,7 @@ export default function (pi: ExtensionAPI) {
     defaultActive: false,
     description: "Search project issues by keyword",
     parameters: Type.Object({ query: Type.String() }),
-    async execute(_toolCallId, params) {
+    async execute(params, ctx) {
       return {
         content: [{ type: "text", text: `No open issues matching ${params.query}` }],
         details: {},
@@ -2735,7 +2730,7 @@ export default function (pi: ExtensionAPI) {
       query: Type.String({ description: "Capability or task to search for" }),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
     }),
-    async execute(_toolCallId, params) {
+    async execute(params, ctx) {
       const terms = params.query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
       const matches = pi.getAllTools()
         .filter((tool) => SEARCHABLE_TOOL_NAMES.has(tool.name))
@@ -2815,11 +2810,15 @@ A tool that reaches other tools declares which ones a call may reach with `reach
 
 A tool can run other tools with `ctx.executeTool(name, args, { signal, onUpdate })`. `ctx.tools` lists the tools it can call. The call never rejects for tool failures: unknown tools, validation errors, blocked calls, and thrown errors come back as results with `isError: true`.
 
-`ctx.executeTool()` waits for the actual result, even if the nested tool supports background execution. The nested call inherits the calling tool's abort signal. Passing `options.signal` adds a second cancellation source, for example a timeout. The nested tool's signal aborts when either source aborts. The tool must honor that signal to stop work already in progress. If either source has already aborted, the call returns `isError: true` without starting the tool or emitting execution events.
+Inside managed work, use the starter's `work.executeTool()` and `work.signal` instead. The task can outlive `execute()`. Nested work never yields a separate running receipt. Its caller gets the result, and a parent that exits cancels and joins any remaining child calls.
+
+A failure in your `onUpdate` listener is not a tool failure. If it throws or returns a rejected promise, Pi waits for the tool and its updates, records the child's actual outcome and usage, then rejects `ctx.executeTool()` with the listener error.
+
+Each `ctx.executeTool()` call gets a new execution with the same `rootToolCallId` as its caller. Its `parentToolCallId` and `parentToken` match the caller's `toolCallId` and `token`. The signal defaults to the caller's unless you pass another one.
 
 Nested calls go through argument validation and the `tool_call` and `tool_result` handlers like model-issued calls, and emit `tool_execution_start`, `tool_execution_update`, and `tool_execution_end`. All of these events carry `parentToolCallId`, and their `toolCallId` is assigned by Pi as `<parent id>/<n>`. These IDs do not appear as tool calls or tool results in the transcript.
 
-Nested calls do not add transcript entries: their results only reach the calling tool, which reports them itself, for example through `onUpdate` and `details`. The session keeps a bounded record of them (name, arguments, status, duration, error; never results) as `nestedCalls` on the calling tool's result message. It is used for compaction file lists and shown in HTML exports. Arguments over 8 KiB per call or 32 KiB per tool result are omitted, at most 256 calls are kept, and `complete: false` marks a record that lost anything.
+Nested calls do not add transcript entries: their results only reach the calling tool, which reports them itself, for example through `ctx.execution.update()` and `details`. The session keeps a bounded record of them (name, arguments, status, duration, error; never results) as `nestedCalls` on the calling tool's result message. It is used for compaction file lists and shown in HTML exports. Arguments over 8 KiB per call or 32 KiB per tool result are omitted, at most 256 calls are kept, and `complete: false` marks a record that lost anything.
 
 The `usage` of nested results, at every depth, is added to the calling tool's result `usage`, so a tool reports only its own usage, not that of the tools it called.
 
@@ -3321,7 +3320,7 @@ All examples in [examples/extensions/](../examples/extensions/).
 | `structured-output.ts` | Final structured-output tool with `terminate: true` | `registerTool`, terminating tool results |
 | `truncated-tool.ts` | Output truncation example | `registerTool`, `truncateHead` |
 | `tic-tac-toe.ts` | Tool that must run sequentially | `registerTool`, `executionMode: "sequential"`, `ui.custom` |
-| `tool-override.ts` | Override built-in read tool | `registerTool` (same name as built-in) |
+| `tool-override.ts` | Register an audited reader | `registerTool`, `fileOperation`, `readsSkillFiles` |
 | `built-in-tool-renderer.ts` | Custom rendering for built-in tools | `create*ToolDefinition`, `renderCall`, `renderResult`, `renderShell` |
 | `minimal-mode.ts` | Collapsed display for built-in tools | Built-in tool overrides, `renderResult` |
 | **Commands** |||

@@ -1,6 +1,7 @@
 import { access, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { createEditTool } from "../src/core/tools/edit.ts";
 import { withFileMutationQueue } from "../src/core/tools/file-mutation-queue.ts";
@@ -120,8 +121,8 @@ describe("built-in edit and write tools", () => {
 		});
 
 		await Promise.all([
-			editTool.execute("call-1", { path: filePath, edits: [{ oldText: "alpha", newText: "ALPHA" }] }),
-			editTool.execute("call-2", { path: filePath, edits: [{ oldText: "beta", newText: "BETA" }] }),
+			executeToolDirect(editTool, { path: filePath, edits: [{ oldText: "alpha", newText: "ALPHA" }] }),
+			executeToolDirect(editTool, { path: filePath, edits: [{ oldText: "beta", newText: "BETA" }] }),
 		]);
 
 		const content = await readFile(filePath, "utf8");
@@ -157,12 +158,12 @@ describe("built-in edit and write tools", () => {
 			},
 		});
 
-		const editPromise = editTool.execute("call-1", {
+		const editPromise = executeToolDirect(editTool, {
 			path: filePath,
 			edits: [{ oldText: "original", newText: "edited" }],
 		});
 		await delay(5);
-		const writePromise = writeTool.execute("call-2", {
+		const writePromise = executeToolDirect(writeTool, {
 			path: filePath,
 			content: "replacement\n",
 		});
@@ -203,11 +204,15 @@ describe("built-in edit and write tools", () => {
 		});
 
 		const controller = new AbortController();
-		const firstWrite = writeTool.execute("call-1", { path: filePath, content: "first\n" }, controller.signal);
+		const firstWrite = executeToolDirect(
+			writeTool,
+			{ path: filePath, content: "first\n" },
+			{ signal: controller.signal },
+		);
 		await firstWriteStarted.promise;
 		controller.abort();
 
-		const secondWrite = writeTool.execute("call-2", { path: filePath, content: "second\n" });
+		const secondWrite = executeToolDirect(writeTool, { path: filePath, content: "second\n" });
 		expect(await resolvesWithin(secondWriteStarted.promise, 20)).toBe(false);
 
 		finishFirstWrite.resolve();
@@ -250,15 +255,15 @@ describe("built-in edit and write tools", () => {
 		});
 
 		const controller = new AbortController();
-		const firstEdit = editTool.execute(
-			"call-1",
+		const firstEdit = executeToolDirect(
+			editTool,
 			{ path: filePath, edits: [{ oldText: "alpha", newText: "ALPHA" }] },
-			controller.signal,
+			{ signal: controller.signal },
 		);
 		await firstWriteStarted.promise;
 		controller.abort();
 
-		const secondEdit = editTool.execute("call-2", {
+		const secondEdit = executeToolDirect(editTool, {
 			path: filePath,
 			edits: [{ oldText: "beta", newText: "BETA" }],
 		});

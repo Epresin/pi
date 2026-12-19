@@ -1,6 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { type AgentTool, executeToolDirect } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantImages,
 	type ClassifierModel,
@@ -18,6 +18,8 @@ import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import type { CustomEntry } from "../../src/core/session-manager.ts";
+import { createBashToolDefinition } from "../../src/core/tools/bash.ts";
+import { createReadToolDefinition } from "../../src/core/tools/read.ts";
 import {
 	createToolDefinitionFromAgentTool,
 	type TypeBoxAgentTool,
@@ -30,6 +32,8 @@ import {
 	type CodemodeToolDetails,
 	createCodemodeTool,
 } from "../../src/extensions/codemode/tool.ts";
+import { createTaskBashExtension } from "../../src/extensions/task-bash.ts";
+import taskCounter from "../../src/extensions/task-counter.ts";
 import { createHarness, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 
 const TINY_PNG_BASE64 =
@@ -41,7 +45,7 @@ const echoTool: TypeBoxAgentTool<typeof echoSchema> = {
 	label: "Echo",
 	description: "Echo text back.\n\nSecond paragraph.",
 	parameters: echoSchema,
-	execute: async (_id, params) => ({
+	execute: async (params) => ({
 		content: [{ type: "text", text: `echo: ${params.text}` }],
 		details: {},
 	}),
@@ -86,6 +90,10 @@ function usage(input: number, cost: number): Usage {
 }
 
 const codemodeResult = (harness: Harness) => getToolResult(harness, "codemode");
+
+function registerReader(pi: ExtensionAPI): void {
+	pi.registerTool(createReadToolDefinition(process.cwd()));
+}
 
 /** The `codemode` prompt section as the model currently has it. */
 function codemodeSection(harness: Harness): string | null | undefined {
@@ -153,7 +161,7 @@ describe("AgentSession codemode tool", () => {
 	}
 
 	it("presents callable tools per codemode.mode", async () => {
-		const harness = await setup();
+		const harness = await setup([registerReader]);
 		const description = (name: string) =>
 			harness.session.agent.state.tools.find((tool) => tool.name === name)?.description ?? "";
 		const requestTools: string[][] = [];
@@ -164,13 +172,14 @@ describe("AgentSession codemode tool", () => {
 			return fauxAssistantMessage("ok");
 		};
 
-		// on: declared tools that resolve to a value say how scripts call them, those that resolve to their text say
-		// nothing, and neither is listed in the codemode section.
+		// on: both text and structured tools describe their script calls in the direct declaration.
 		harness.session.setActiveToolsByName(["read", "echo", "stats", "codemode"]);
 		expect(description("stats")).toBe(
 			"Return structured stats\n\nCodemode: `tools.stats(args)` resolves to `{ files, names }`.",
 		);
-		expect(description("echo")).toBe("Echo text back.\n\nSecond paragraph.");
+		expect(description("echo")).toBe(
+			"Echo text back.\n\nSecond paragraph.\n\nCodemode: `tools.echo(args)` resolves to text.",
+		);
 		harness.setResponses([record]);
 		await harness.session.prompt("on");
 		expect(requestTools[0]).toEqual(expect.arrayContaining(["read", "echo", "codemode"]));
@@ -220,6 +229,9 @@ describe("AgentSession codemode tool", () => {
 		]);
 		harness.settingsManager.applyOverrides({ codemode: { mode: "only" } });
 		harness.session.setActiveToolsByName(["activate", "codemode"]);
+		expect(harness.session.agent.state.tools.find((t) => t.name === "activate")?.description).toContain(
+			"Not available in codemode scripts.",
+		);
 		const requestTools: string[][] = [];
 		const record = (response: ReturnType<typeof fauxAssistantMessage>) => (context: TranscriptContext) => {
 			requestTools.push(getCurrentTools(context.messages).map((tool) => tool.name));
@@ -251,6 +263,169 @@ describe("AgentSession codemode tool", () => {
 		expect(codemodeSection(harness)).toBe(
 			'<codemode>\nTools scripts can call: note_add\nNamespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:\n- notes: Shared notes\n</codemode>',
 		);
+	});
+
+	it("returns only the current script's callable tools from api() without starting any work", async () => {
+		const harness = await setup([
+			createTaskBashExtension(),
+			taskCounter,
+			(pi) => {
+				pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name: "lookup", exposure: "deferred" });
+			},
+		]);
+		harness.session.setActiveToolsByName(["codemode", "wait", "cancel", "bash", "counter__run", "counter__send"]);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("codemode", { code: "return await api()" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("show the script tools");
+		const result = codemodeResult(harness);
+		expect(result.isError).toBe(false);
+		expect(resultText(result)).toBe(
+			"tools.bash\ntools.lookup\n\n// counter — Count from 1 with tools.counter.run(args).\n  tools.counter.run",
+		);
+		expect(result.details).toMatchObject({ calls: [] });
+		const tools = getCurrentTools(harness.session.messages);
+		const descriptions = new Map(tools.map((tool) => [tool.name, tool.description]));
+		expect(descriptions.get("codemode")).not.toContain("api()");
+		expect(descriptions.get("codemode")).toContain("`return await api(...)`");
+		expect(descriptions.get("codemode")).toContain("Scripts cannot call codemode itself.");
+		for (const name of ["wait", "cancel", "counter__send"]) {
+			expect(descriptions.get(name)).toContain("\n\nNot available in codemode scripts.");
+		}
+		expect(descriptions.get("counter__run")?.split("\n\n").at(-1)).toBe(
+			"Codemode: `tools.counter.run(args)` resolves to `{ values }`.",
+		);
+		expect(tools.find((tool) => tool.name === "counter__run")?.parameters).toMatchObject({
+			properties: { wait_ms: { description: expect.stringContaining("Not available in codemode scripts.") } },
+		});
+		expect(tools.find((tool) => tool.name === "wait")?.parameters).toEqual(
+			harness.session.getToolDefinition("wait")?.parameters,
+		);
+	});
+
+	it("keeps the flat script name if a callable tool shadows the counter namespace", async () => {
+		const harness = await setup([
+			taskCounter,
+			(pi) => pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name: "counter" }),
+		]);
+		harness.session.setActiveToolsByName(["codemode", "counter", "counter__run"]);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("codemode", { code: "return await api()" }), { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("show the script tools");
+		expect(resultText(codemodeResult(harness))).toContain("tools.counter__run");
+		const run = getCurrentTools(harness.session.messages).find((tool) => tool.name === "counter__run");
+		expect(run?.description).toContain("Codemode: `tools.counter__run(args)`");
+	});
+
+	it("shows only the script contract for Bash in a codemode-only request", async () => {
+		const harness = await setup([createTaskBashExtension()]);
+		harness.settingsManager.applyOverrides({ codemode: { mode: "only" } });
+		harness.session.setActiveToolsByName(["bash", "codemode"]);
+		let prompt = "";
+		let names: string[] = [];
+		harness.setResponses([
+			({ messages }) => {
+				prompt = getCurrentSystemPrompt(messages);
+				names = getCurrentTools(messages).map((tool) => tool.name);
+				return fauxAssistantMessage("ok");
+			},
+		]);
+		await harness.session.prompt("show script tools");
+		expect(names).toEqual(["codemode"]);
+		expect(prompt).toContain("### `bash`");
+		expect(prompt).toContain("command: string");
+		expect(prompt).toContain("up to 1 MiB");
+		expect(prompt).not.toMatch(/wait_ms|50 KiB|30 seconds/);
+	});
+
+	it("marks parameters omitted from scripts without changing the registered or script schemas", async () => {
+		const parameters = Type.Object(
+			{
+				query: Type.String({ description: "Search text." }),
+				preview: Type.Optional(Type.Boolean({ description: "Show a preview." })),
+				limit: Type.Optional(Type.Integer({ minimum: 1 })),
+			},
+			{ additionalProperties: false },
+		);
+		const script = Type.Omit(parameters, ["preview", "limit"], { additionalProperties: false });
+		const harness = await setup([
+			(pi) =>
+				pi.registerTool({
+					name: "lookup",
+					label: "Lookup",
+					description: "Look up text.",
+					parameters,
+					nested: { description: "Search text.", parameters: script },
+					execute: async () => ({ content: [], details: {} }),
+				}),
+		]);
+		const { session } = harness;
+		const lookup = () => getCurrentTools(session.messages).find((tool) => tool.name === "lookup");
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("codemode", { code: 'return await api("lookup")' }), {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+			fauxAssistantMessage("done"),
+		]);
+		await session.prompt("with codemode");
+		expect(lookup()?.parameters).toEqual({
+			...parameters,
+			properties: {
+				query: { type: "string", description: "Search text." },
+				preview: { type: "boolean", description: "Show a preview. Not available in codemode scripts." },
+				limit: { type: "integer", minimum: 1, description: "Not available in codemode scripts." },
+			},
+		});
+		const signature = resultText(codemodeResult(harness));
+		expect(signature).toContain("query: string");
+		expect(signature).not.toMatch(/preview|limit|Not available/);
+		expect(session.getToolDefinition("lookup")?.parameters).toBe(parameters);
+		expect(parameters.properties.preview).toMatchObject({ description: "Show a preview." });
+		expect(parameters.properties.limit).not.toHaveProperty("description");
+		session.setActiveToolsByName(["lookup"]);
+		await session.prompt("without codemode");
+		expect(lookup()?.parameters).toEqual(parameters);
+		expect(lookup()?.description).toBe("Look up text.");
+	});
+
+	it("keeps the script signature when a plain JSON schema both omits and changes arguments", async () => {
+		const harness = await setup([
+			(pi) =>
+				pi.registerTool({
+					name: "lookup",
+					label: "Lookup",
+					description: "Look up a record.",
+					parameters: {
+						type: "object",
+						properties: { id: { type: "string" }, preview: { type: "boolean" } },
+					},
+					nested: {
+						description: "Search by number.",
+						parameters: {
+							type: "object",
+							properties: { id: { type: "number" } },
+							required: ["id"],
+							additionalProperties: false,
+						},
+					},
+					execute: async () => ({ content: [], details: {} }),
+				}),
+		]);
+		harness.setResponses([fauxAssistantMessage("ok")]);
+		await harness.session.prompt("show the tool");
+		const tool = getCurrentTools(harness.session.messages).find((tool) => tool.name === "lookup");
+		expect(tool?.description).toContain("Script arguments: `{ id: number; }`.");
+		expect(tool?.parameters).toEqual({
+			type: "object",
+			properties: {
+				id: { type: "string" },
+				preview: { type: "boolean", description: "Not available in codemode scripts." },
+			},
+		});
 	});
 
 	// #11501
@@ -342,7 +517,7 @@ describe("AgentSession codemode tool", () => {
 
 	// #10343
 	it("lists hidden direct tools with their guidelines whatever the budget, and shows them through api()", async () => {
-		const harness = await setup();
+		const harness = await setup([registerReader]);
 		harness.settingsManager.applyOverrides({ codemode: { mode: "only", inlineBudget: 0 } });
 		harness.session.setActiveToolsByName(["read", "codemode"]);
 		harness.setResponses([
@@ -637,23 +812,20 @@ describe("codemode options and store", () => {
 
 	const increment = `const next = (load("count") ?? 0) + 1;\nstore("count", next);\nreturn next;`;
 
-	it("applies the timeout_ms option and rejects invalid options", async () => {
+	it("accepts only an output budget and rejects timing options before running the script", async () => {
 		const harness = await setup();
-		const timedOut = await run(harness, '// @options: {"timeout_ms": 200}\nwhile (true) {}');
-		expect(timedOut.isError).toBe(true);
-		expect(resultText(timedOut)).toContain("Script error:\nScript timed out");
+		expect(resultText(await run(harness, '// @options: {"max_output_tokens": 100}\nreturn "ready"'))).toBe("ready");
+		for (const key of ["wait_ms", "timeout_ms", "yield"]) {
+			const invalid = await run(harness, `// @options: {"${key}": 5000}\nstore("ran", true);`);
+			expect(invalid.isError).toBe(true);
+			expect(invalid.content).toEqual([
+				{ type: "text", text: `@options only supports \`max_output_tokens\`; got \`${key}\`` },
+			]);
+		}
+		expect(storeEntries(harness)).toEqual([]);
 
-		const invalid = await run(harness, '// @options: {"yield": 1}\ntext(1)');
-		expect(invalid.isError).toBe(true);
-		expect(invalid.content).toEqual([
-			{
-				type: "text",
-				text: "@options only supports `max_output_tokens` and `timeout_ms`; got `yield`",
-			},
-		]);
-
-		// #10631: a misplaced options line fails before the script runs instead of running without a deadline.
-		const misplaced = await run(harness, '// count\n// @options: {"timeout_ms": 200}\nwhile (true) {}');
+		// #10631: a misplaced options line fails before the script runs.
+		const misplaced = await run(harness, '// count\n// @options: {"max_output_tokens": 5000}\nreturn 1');
 		expect(misplaced.isError).toBe(true);
 		expect(misplaced.content).toEqual([
 			{
@@ -667,7 +839,7 @@ describe("codemode options and store", () => {
 		const harness = await setup();
 		const result = await run(
 			harness,
-			'// @options: {"timeout_ms": 30000}\nlet a = [];\ntry { while (true) a.push("x".repeat(1 << 20) + a.length); } catch (error) { const n = a.length; a = null; return { n, error: String(error) }; }',
+			'let a = [];\ntry { while (true) a.push("x".repeat(1 << 20) + a.length); } catch (error) { const n = a.length; a = null; return { n, error: String(error) }; }',
 		);
 		expect(result.isError).toBe(false);
 		const { n, error } = JSON.parse(resultText(result)) as { n: number; error: string };
@@ -692,7 +864,7 @@ describe("codemode options and store", () => {
 			expect(text).toContain("tokens truncated");
 			expect(text).toContain("row 99\n");
 			expect(text).not.toContain("row 50\n");
-			expect(text).toContain(`[Full output: ${path} (read with offset/limit)]`);
+			expect(text).toContain(`[Full output: ${path}]`);
 			// Images follow the truncated text, each after the path it was saved to.
 			expect(result.content.at(-1)).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
 			expect(checkSavedImages(text.split("\n").at(-2) ?? "")).toBe("<saved>");
@@ -722,7 +894,10 @@ describe("codemode options and store", () => {
 	it("resolves bash calls to structured results, also for non-zero exit codes", async () => {
 		const harness = await createHarness({
 			initialActiveToolNames: ["codemode", "bash"],
-			extensionFactories: [createCodemodeExtension()],
+			extensionFactories: [
+				createCodemodeExtension(),
+				(pi) => pi.registerTool(createBashToolDefinition(process.cwd())),
+			],
 		});
 		harnesses.push(harness);
 		const result = await run(
@@ -737,7 +912,7 @@ describe("codemode options and store", () => {
 	it("resolves read calls to text for text files and to image blocks that image() shows", async () => {
 		const harness = await createHarness({
 			initialActiveToolNames: ["codemode", "read"],
-			extensionFactories: [createCodemodeExtension()],
+			extensionFactories: [createCodemodeExtension(), registerReader],
 		});
 		harnesses.push(harness);
 		writeFileSync(join(harness.tempDir, "notes.txt"), "hello");
@@ -748,7 +923,7 @@ describe("codemode options and store", () => {
 		);
 		expect(result.isError).toBe(false);
 		expect(checkSavedImages(resultText(result))).toBe(
-			"==> text 1/2 <==\nhello\n==> text 2/2 <==\nRead image file [image/png]\n<saved>\n<image>",
+			"==> text 1/2 <==\nhello\n==> text 2/2 <==\nImage pixel.png [image/png]\n<saved>\n<image>",
 		);
 		expect(result.content.at(-1)).toEqual({ type: "image", data: TINY_PNG_BASE64, mimeType: "image/png" });
 	});
@@ -781,7 +956,7 @@ describe("codemode options and store", () => {
 
 	it("runs without a session, starting from an empty store", async () => {
 		const tool = createCodemodeTool();
-		const result = await tool.execute("direct", { code: increment });
+		const result = await executeToolDirect(tool, { code: increment });
 		expect(result.content[1]).toEqual({ type: "text", text: "1" });
 	});
 

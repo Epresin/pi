@@ -25,12 +25,6 @@ import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { handlePackageCommand } from "../src/package-manager-cli.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
-// These fixtures exercise upstream npm/managed installs, not the GitHub release updater.
-vi.mock("../src/config.ts", async (importOriginal) => {
-	const actual = await importOriginal<{ VERSION: string }>();
-	return { ...actual, VERSION: actual.VERSION.replace(/-epr\.\d+$/, "") };
-});
-
 describe("package commands", () => {
 	let tempDir: string;
 	let agentDir: string;
@@ -226,7 +220,6 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 	});
 
 	it("skips untrusted project package settings", async () => {
-		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProjectTrust: "ask" }));
 		mkdirSync(join(projectDir, ".pi"), { recursive: true });
 		writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ packages: ["npm:@project/pkg"] }));
 		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -473,7 +466,6 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 	});
 
 	it("blocks local package changes when project is untrusted", async () => {
-		new ProjectTrustStore(agentDir).set(projectDir, false);
 		mkdirSync(join(projectDir, ".pi"), { recursive: true });
 		writeFileSync(join(projectDir, ".pi", "settings.json"), "{}");
 		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});

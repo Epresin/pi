@@ -26,23 +26,13 @@ Keep `auth.json` and any credential commands private. Project settings and exten
 
 ## Select a model
 
-Run `/model` or press `Ctrl+L` to search models with usable authentication. Select a model, then choose one of its supported thinking levels (reasoning efforts). Selecting the current model lets you change just its effort. Pi skips the second page if there is only one level.
-
-- Press `Enter` on both pages to apply the choice to this session only.
-- Press `Ctrl+S` on the effort page to save the default model and its entry in `modelThinkingLevels`. This does not change the global thinking level. You can also start with `Ctrl+S` on the model page, then confirm the level with `Enter`.
-- Press `Esc` on the effort page to return to your search without applying either choice. Press it again to cancel.
-
-An exact `/model provider/id` command still switches directly without opening the picker.
+Run `/model` to search available models. The picker shows models whose providers have usable authentication. Press `Ctrl+S` on a model to save it as the default for new sessions.
 
 Run `/thinking` to select the thinking level for the current model. Press `Ctrl+S` there to save the startup level. Pi limits the choices to levels supported by the selected model.
 
 `Ctrl+P` cycles through available models. Use `/scoped-models` to control that cycle and save the selection, or configure model patterns through [Settings](settings.md#model-cycling).
 
 A session records model and thinking-level changes. Resuming the session restores them without changing defaults for new sessions.
-
-## Subagent models (EPI)
-
-Run `/agents-model` to choose a model and reasoning effort for `fast`, `balanced`, or `super`. Select `inherit` to take the parent effort at creation, or `(not set)` to remove the tier. These settings do not change `/model` or an existing [agent](subagents.md).
 
 ## Connect local models
 
@@ -187,7 +177,7 @@ OpenAI's Decisions API needs an API key. Sign in with ChatGPT credentials do not
 
 Which GitHub Copilot decision models an account can use depends on its plan: Microsoft-Decision-1 is limited to Business and Enterprise, and organizations can turn models off. With `/login`, pi lists only the decision models in the account's Copilot model catalog. With `COPILOT_GITHUB_TOKEN` it lists both.
 
-Decision models do not appear in `/model`. The model reaches them through the [`codemode`](cli.md#enable-codemode) tool, which is active by default in the EPI CLI. Scripts list decision models with `models.getAvailableOfType("classifier")` and call `models.classify(model, { state, questions })`:
+Decision models do not appear in `/model`. The model reaches them through the [`codemode`](cli.md#enable-codemode) tool, which is off unless an MCP server turned it on. Enable it with `"defaultTools": ["+codemode"]` in [settings](settings.md#tools). Scripts then list decision models with `models.getAvailableOfType("classifier")` and call `models.classify(model, { state, questions })`:
 
 ```js
 const jev = await models.getModelOfType("classifier", "typesafe", "jev-latest");
