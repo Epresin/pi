@@ -417,6 +417,7 @@ export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } fr
 export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
 export { createTaskBashExtension } from "./extensions/task-bash.ts";
 export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
+export { createWebRunExtension } from "./extensions/web-run.ts";
 // Main entry point
 export { type MainOptions, main } from "./main.ts";
 // Run modes for programmatic SDK usage

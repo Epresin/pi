@@ -146,6 +146,8 @@ Inline extension factories can be supplied through `DefaultResourceLoader`. Give
 
 For non-interactive Bash, add `createTaskBashExtension()` to the loader's `extensionFactories` and enable it with `tools: ["task__*", "bash"]`. The default has no execution deadline. A host can set one with `createTaskBashExtension({ timeoutSeconds: 600 })`; it is independent of the fixed 30-second foreground window for model calls. `prompt()` can finish before a background task does. Keep the session open to receive its `task-result` message; use `await session.beginShutdown()` before disposal to cancel and join outstanding work.
 
+For [web search](cli.md#web-search), add `createWebRunExtension()` to `extensionFactories` and enable `web_run` in `tools`. The extension uses the session's `openai-codex` OAuth credentials independently of the chat provider. It does not create tasks.
+
 <a id="codemode-mcp"></a>
 
 The CLI loads `codemode`, `tool_search`, and MCP as built-in extensions. SDK sessions do not; add `createCodemodeExtension()`, `createToolSearchExtension()`, and `createMcpExtension()` to the `extensionFactories` of `DefaultResourceLoader`. `codemode` and `tool_search` are registered inactive: enable them through the `defaultTools` setting (`["+codemode", "+tool_search"]` keeps the other default tools), or let the MCP extension activate them: `codemode` for servers with `codemode` exposure, `tool_search` for servers with `deferred` exposure. The MCP extension connects its servers on `session_start`, so call `session.bindExtensions()`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).

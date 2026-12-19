@@ -162,6 +162,19 @@ Two other built-in extensions provide tools that are off by default; the MCP ext
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and declare the matches for the next call |
 
+### Web search
+
+Enable `web_run` with `pi --tools +web_run`. It uses Pi's `openai-codex` login even when another provider is selected. Sign in with `/login openai-codex` if needed. To use it alongside the file tools, Bash and Codemode, run `pi --tools 'task__*,read,edit,write,bash,codemode,web_run'`.
+
+`web_run` sends the operations to the standalone Codex search endpoint, not to a second chat model. It does not send conversation history. It returns the service's text directly, without a task receipt. In Codemode, `await tools.web_run(args)` takes the same arguments and returns a string.
+
+```js
+await tools.web_run({ search_query: [{ q: "pathlib", domains: ["docs.python.org"] }] })
+await tools.web_run({ open: [{ ref_id: "https://docs.python.org/3/library/pathlib.html", lineno: 250 }] })
+```
+
+Combine independent operations in one request. For `open` or `find`, pass a URL or a `ref_id` from a previous result. For `click`, pass the page's `ref_id` and numbered link `id`. Direct and scripted calls share references within the same session. If a reference expires, reopen the URL or repeat the search. `image_query` searches for images and `screenshot` addresses a PDF page by zero-based `pageno`. These also return the service's text, not local image files. `response_length` can be `short`, `medium`, or `long`.
+
 ### Enable codemode
 
 To turn on `codemode` for every session, add it to the default tools in `~/.pi/agent/settings.json` or a project's `.pi/settings.json`:
