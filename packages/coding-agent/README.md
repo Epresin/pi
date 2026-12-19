@@ -12,13 +12,13 @@
 
 # Pi
 
-> **EPI-test source checkout:** A clean session enables only `task__wait` and `task__cancel`. Run `./pi-test.sh --tools 'task__*,read,edit,write,bash,codemode'` from the repository root to add file tools, non-interactive Bash and Codemode. See the [Task walkthrough](design/validate-tasks.md) for examples. The published installers below install upstream Pi.
+> **EPI-test source checkout:** A clean session enables only `wait` and `cancel`. Run `./pi-test.sh --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'` from the repository root to add file tools, non-interactive Bash, Codemode, web search and [subagents](docs/cli.md#subagents). See the [Task walkthrough](design/validate-tasks.md) for examples. The published installers below install upstream Pi.
 
 Pi is a minimal, extensible agent harness that you can make your own.
 
 Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](docs/extensions.md), [skills](docs/skills.md), [prompt templates](docs/prompt-templates.md), and [themes](docs/themes.md). Bundle them as [Pi packages](docs/packages.md) and share via npm or git.
 
-Pi ships with powerful defaults but skips features like sub-agents and plan mode. Ask Pi to build what you want, or install a package that does it your way.
+Upstream Pi ships with powerful defaults but skips features like sub-agents and plan mode. Ask Pi to build what you want, or install a package that does it your way.
 
 Use Pi [interactively](docs/usage.md), automate it in [print or JSON mode](docs/cli.md), control it over [RPC](docs/rpc.md), or build apps with the [Pi TypeScript SDK](docs/sdk.md). See [OpenClaw](https://github.com/OpenClaw/OpenClaw) for a real-world integration.
 

@@ -710,8 +710,8 @@ describe("SettingsManager", () => {
 		});
 
 		it("applies +name and -name to the default selection", () => {
-			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-task__cancel"] }).getDefaultTools()).toEqual([
-				"task__wait",
+			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-cancel"] }).getDefaultTools()).toEqual([
+				"wait",
 				"codemode",
 			]);
 			expect(SettingsManager.inMemory({ defaultTools: ["read", "+grep", "+read"] }).getDefaultTools()).toEqual([
@@ -740,11 +740,7 @@ describe("SettingsManager", () => {
 		it("applies project modifiers to the built-in defaults without a global setting", () => {
 			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
 
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual([
-				"task__wait",
-				"task__cancel",
-				"codemode",
-			]);
+			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual(["wait", "cancel", "codemode"]);
 		});
 	});
 

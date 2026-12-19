@@ -9,6 +9,8 @@ import type { SessionManager } from "../session-manager.ts";
 interface PendingCall {
 	kind: "receipt" | "action" | "result";
 	result: AgentToolResult<unknown>;
+	/** Add the address to a keyed foreground result after the original tool's result hooks. */
+	heading?: string;
 	accept(message: ToolResultMessage, entryId: string): void;
 	abandon(): void;
 }
@@ -17,7 +19,7 @@ interface PendingCall {
 export class TaskCommits {
 	private readonly calls = new Map<ToolExecution, PendingCall>();
 	private readonly drafts = new WeakMap<ToolResultMessage, ToolExecution>();
-	private readonly automatic = new WeakMap<CustomMessage, { accept(): void; unconfirmed(): void }>();
+	private readonly automatic = new WeakMap<CustomMessage, { accept(entryId: string): void; unconfirmed(): void }>();
 
 	stage(execution: ToolExecution, call: PendingCall): AgentToolResult<unknown> {
 		if (this.calls.has(execution)) {
@@ -45,11 +47,12 @@ export class TaskCommits {
 	prepare(execution: ToolExecution, draft: ToolResultMessage): boolean {
 		const call = this.calls.get(execution);
 		if (!call) return false;
+		if (call.heading) draft.content = [{ type: "text", text: call.heading }, ...draft.content];
 		this.drafts.set(draft, execution);
 		return call.kind === "receipt";
 	}
 
-	track(message: CustomMessage, accept: () => void, unconfirmed: () => void): void {
+	track(message: CustomMessage, accept: (entryId: string) => void, unconfirmed: () => void): void {
 		this.automatic.set(message, { accept, unconfirmed });
 	}
 
@@ -76,7 +79,7 @@ export class TaskCommits {
 		if (draft.role === "custom") {
 			const acknowledge = this.automatic.get(draft);
 			this.automatic.delete(draft);
-			acknowledge?.accept();
+			acknowledge?.accept(entryId);
 		} else if (draft.role === "toolResult" && message.role === "toolResult") {
 			const execution = this.drafts.get(draft);
 			if (!execution) return;

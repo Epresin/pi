@@ -1023,7 +1023,7 @@ pi.on("tool_call", (event) => {
 
 #### tool_result
 
-Fired after ordinary tool execution finishes and before `tool_execution_end` plus the final tool result message events are emitted. **Can modify result.** When a task continues in the background, its running receipt skips this hook but still goes through image normalization. The final result runs the hook once under the originating tool's name before the session enqueues a `task-result` notification. `task__wait` has its own hook and returns progress only on timeout. Do not rely on the starter's result hook to redact progress.
+Fired after ordinary tool execution finishes and before `tool_execution_end` plus the final tool result message events are emitted. **Can modify result.** When a task continues in the background, its running receipt skips this hook but still goes through image normalization. The final result runs the hook once under the originating tool's name before the session enqueues a `task-result` notification. `wait` has its own hook and returns progress only on timeout. Do not rely on the starter's result hook to redact progress.
 
 In parallel tool mode, `tool_result` and `tool_execution_end` may interleave in tool completion order, while final `toolResult` message events are still emitted later in assistant source order.
 
@@ -1918,22 +1918,21 @@ Options: `signal` and `timeout` terminate the command, `cwd` sets the working di
 Manage active tools. This works for both built-in tools and dynamically registered tools. `pi.getActiveTools()` returns the active tool names as `string[]`; `pi.getAllTools()` returns metadata for all configured tools.
 
 ```typescript
-const active = pi.getActiveTools(); // ["task__wait", "task__cancel"] in a clean session
+const active = pi.getActiveTools(); // ["wait", "cancel"] in a clean session
 const all = pi.getAllTools();
 // all = [{
-//   name: "task__wait",
+//   name: "wait",
 //   description: "Wait for any background task to finish or request input. ...",
 //   parameters: { type: "object", properties: { wait_ms: { type: "integer", ... } }, additionalProperties: false },
-//   namespace: { name: "task", description: "Manage tasks in this session." },
 //   exposure: "model-only",
-//   sourceInfo: { path: "builtin:task__wait", source: "builtin", scope: "temporary", origin: "top-level" }
+//   sourceInfo: { path: "builtin:wait", source: "builtin", scope: "temporary", origin: "top-level" }
 // }, ...]
 // Tools shipped with Pi: core tools and tools from built-in extensions such as builtin:mcp
 const shippedTools = all.filter((t) => t.sourceInfo.source === "builtin");
 // Tools from installed or local extensions
 const extensionTools = all.filter((t) => t.sourceInfo.source !== "builtin" && t.sourceInfo.source !== "sdk");
 pi.setActiveTools([...new Set([...active, "my_custom_tool"])]); // Keep current tools and enable my_custom_tool
-pi.setActiveTools(["task__wait", "task__cancel"]); // Only the shared task controls
+pi.setActiveTools(["wait", "cancel"]); // Only the shared task controls
 ```
 
 `pi.getAllTools()` returns `name`, `description`, `parameters`, `promptGuidelines`, `exposure`, `sourceInfo`, and, when set, `nested`, `outputSchema`, `namespace`, `annotations`, and `reachesTools`.
@@ -2372,9 +2371,13 @@ pi.registerTool({
 
 ### Overriding Built-in Tools
 
-On EPI-test, the session registers `task__wait` and `task__cancel` for the model by default. Extensions that start managed work use `ctx.tasks.run(policy, start)` rather than registering these controls themselves. The CLI's replaceable `builtin:bash` extension registers `bash` inactive. See the [Bash and counter walkthrough](../design/validate-tasks.md).
+On EPI-test, the session registers `wait` and `cancel` for the model by default. Extensions that start managed work use `ctx.tasks.run(policy, start)` rather than registering these controls themselves. The replaceable CLI extensions `builtin:bash` and `builtin:subagent` register their tools inactive. See the [task walkthrough](../design/validate-tasks.md).
 
 The starter returns one instance per invocation. Its `done` promise settles with the business value after cleanup. Its `finish(value)` builds the final tool result. An optional `progress(signal)` produces `{ content, accept? }` for the first running receipt and for subsequent wait timeouts. Capture an output range when sampling and advance its cursor only in `accept()`, after the reply commits. Return `undefined` for an empty sample. Keep `structuredContent` complete for nested callers even when the model-facing `content` only includes the remaining output. Use `actions` for live operations such as sending input, not for progress delivery.
+
+To reuse an ID across completed runs, keep a private object as `policy.key` and save it by `work.taskId` in the successful result's `onCommit`. For a single tool that also accepts live input, supply `onInput` on the running instance. Return `ctx.tasks.actIfRunning(id, input)` if it returns a promise. Only a synchronous `undefined` allows looking up a saved key and calling `run` again. Never resume on a rejected promise. Keyed work requires a top-level model call with a transcript commit point.
+
+[Subagents](cli.md#subagents) run fresh instances of the parent's loaded extension factories. They have independent session events and skip `resources_discover`. Keep session-local state inside the factory, not at module scope. A replacement named `subagent` does not inherit the original tool's private conversations.
 
 The CLI registers `read`, `edit`, and `write` as separate, initially inactive extensions. Registering your own `read` at load time replaces `builtin:read` without affecting `builtin:edit` or `builtin:write`. A replacement can have any schema and result. SDK sessions do not load the CLI extensions; to register the same reader explicitly:
 

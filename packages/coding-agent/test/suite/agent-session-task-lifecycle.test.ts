@@ -139,7 +139,7 @@ describe("work lifetime", () => {
 		{ requested: 300_001, duration: 300_000 },
 		{ requested: 2_147_483_648, duration: 300_000 },
 	])(
-		"task__wait with wait_ms=$requested expires at $duration ms without stopping the job",
+		"wait with wait_ms=$requested expires at $duration ms without stopping the job",
 		async ({ requested, duration }) => {
 			const done = Promise.withResolvers<string>();
 			const entered = Promise.withResolvers<TaskWork>();
@@ -151,14 +151,14 @@ describe("work lifetime", () => {
 			await batch(fauxToolCall("work", {}));
 			const { signal } = await entered.promise;
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-			const wait = () => batch(fauxToolCall("task__wait", requested === undefined ? {} : { wait_ms: requested }));
+			const wait = () => batch(fauxToolCall("wait", requested === undefined ? {} : { wait_ms: requested }));
 			const waiting = wait();
 			await setImmediate();
 			await vi.advanceTimersByTimeAsync(duration - 1);
-			const early = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "task__wait");
+			const early = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "wait");
 			await vi.advanceTimersByTimeAsync(1);
 			await waiting;
-			const first = getMessageText(getToolResult(h, "task__wait"));
+			const first = getMessageText(getToolResult(h, "wait"));
 			const later = wait();
 			await setImmediate();
 			// The lower bound limits the requested window, not how soon results can return.
@@ -168,7 +168,7 @@ describe("work lifetime", () => {
 			expect(early).toHaveLength(0);
 			expect(first).toContain(`Wait timed out after ${duration} ms. 1 running`);
 			expect(signal.aborted).toBe(false);
-			expect(getMessageText(getToolResult(h, "task__wait"))).toBe("Notification available.");
+			expect(getMessageText(getToolResult(h, "wait"))).toBe("Notification available.");
 			expect(results()).toEqual([expect.stringContaining("final value")]);
 			expect(start).toHaveBeenCalledTimes(1);
 		},
@@ -248,7 +248,7 @@ describe("work lifetime", () => {
 		const pending = jobs[0].executeTool("work", {});
 		await setImmediate();
 		expect(jobs).toHaveLength(33);
-		await batch(fauxToolCall("task__cancel", { task_id: jobs[0].taskId }));
+		await batch(fauxToolCall("cancel", { task_id: jobs[0].taskId }));
 		expect(jobs[0].signal.aborted).toBe(true);
 		expect((await pending).isError).toBe(true);
 		expect(jobs[32].signal.aborted).toBe(true);
@@ -354,7 +354,7 @@ describe("managed nested calls", () => {
 			(pi) => {
 				const parent = async (work: TaskWork) => {
 					await go.promise;
-					const hidden = await work.executeTool("task__wait", {});
+					const hidden = await work.executeTool("wait", {});
 					const child = await work.executeTool("work", {});
 					return [getMessageText(hidden.result), getMessageText(child.result)].join("; ");
 				};
@@ -379,15 +379,15 @@ describe("managed nested calls", () => {
 		const prompt = h.session.messages.find((m) => m.role === "custom" && m.customType === "task-input");
 		expect(getMessageText(prompt)).toContain(taskId);
 		expect(results()).toEqual([]);
-		await batch(fauxToolCall("task__cancel", { task_id: taskId }));
-		expect(results()).toEqual([expect.stringContaining("Tool task__wait not found; Task cancelled.")]);
+		await batch(fauxToolCall("cancel", { task_id: taskId }));
+		expect(results()).toEqual([expect.stringContaining("Tool wait not found; Task cancelled.")]);
 		const result = h.session.messages.find((m) => m.role === "custom" && m.customType === "task-result");
 		expect(result).toMatchObject({
 			details: {
 				nestedCalls: {
 					complete: true,
 					calls: [
-						{ name: "task__wait", status: "error" },
+						{ name: "wait", status: "error" },
 						{ name: "work", status: "error" },
 					],
 				},
@@ -496,7 +496,7 @@ describe("control boundaries", () => {
 		});
 		await batch(fauxToolCall("outer", {}));
 		const work = await parent.promise;
-		await batch(fauxToolCall("task__cancel", { task_id: work.taskId }));
+		await batch(fauxToolCall("cancel", { task_id: work.taskId }));
 		await expect(work.executeTool("work", {})).rejects.toThrow();
 		expect(started).not.toHaveBeenCalled();
 	});

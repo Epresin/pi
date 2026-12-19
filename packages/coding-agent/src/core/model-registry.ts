@@ -242,3 +242,16 @@ export class ModelRegistry {
 		return this.runtime.getRegisteredProviderIds();
 	}
 }
+
+/** Only the owner of a shared model runtime may rebuild its catalog or install extension providers. */
+export class SubagentModelRegistry extends ModelRegistry {
+	override async refresh(): Promise<never> {
+		throw new Error("Only the parent session can refresh the model catalog");
+	}
+
+	// The same factories have already registered their providers in the parent session.
+	override registerProvider(): void {}
+	override unregisterProvider(): void {}
+	override registerVirtualModel(): void {}
+	override unregisterVirtualModel(): void {}
+}

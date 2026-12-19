@@ -25,7 +25,7 @@ export function getSourcePackageKey(identity: SourcePackageIdentity): string {
 	});
 }
 
-/** Prefix of built-in tool and extension paths, such as `builtin:task__wait` or `builtin:mcp`. */
+/** Prefix of built-in tool and extension paths, such as `builtin:wait` or `builtin:mcp`. */
 export const BUILTIN_PATH_PREFIX = "builtin:";
 
 /**

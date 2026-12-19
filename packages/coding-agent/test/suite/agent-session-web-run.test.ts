@@ -53,7 +53,7 @@ describe("web_run", () => {
 	});
 
 	it("is opt-in and advertises only the standalone search commands, also to scripts", async () => {
-		expect(h.session.getActiveToolNames()).toEqual(["task__wait", "task__cancel"]);
+		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
 		expect(h.session.getCallableToolNames()).toEqual([]);
 		expect(h.session.getToolDefinition("web_run")?.annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
 		h.session.setActiveToolsByName(["web_run", "codemode"]);

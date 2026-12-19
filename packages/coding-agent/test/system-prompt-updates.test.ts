@@ -46,7 +46,7 @@ describe("system prompt updates", () => {
 			if (head?.role !== "system") throw new Error("expected system message");
 			expect(head.content).toBe("");
 			expect(Object.keys(head.sections ?? {})).toEqual(["preamble", "tools", "rules", "cwd"]);
-			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual(["task__wait", "task__cancel"]);
+			expect(head.toolsAdded?.map((tool) => tool.name)).toEqual(["wait", "cancel"]);
 			expect(getSystemMessageText(head)).toBe(harness.session.systemPrompt);
 		} finally {
 			harness.cleanup();

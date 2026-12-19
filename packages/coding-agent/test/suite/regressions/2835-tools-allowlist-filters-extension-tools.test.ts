@@ -66,17 +66,17 @@ describe("regression #2835: tool allowlists filter extension tools", () => {
 	}
 
 	it("allows only explicitly listed built-in and extension tools", async () => {
-		const session = await createSession(["task__wait", "dynamic_tool"]);
+		const session = await createSession(["wait", "dynamic_tool"]);
 
 		expect(
 			session
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual(["dynamic_tool", "task__wait"]);
-		expect(session.getActiveToolNames().sort()).toEqual(["dynamic_tool", "task__wait"]);
-		expect(session.systemPrompt).toContain("- task__wait: Wait for the next background task event");
-		expect(session.systemPrompt).not.toContain("- task__cancel:");
+		).toEqual(["dynamic_tool", "wait"]);
+		expect(session.getActiveToolNames().sort()).toEqual(["dynamic_tool", "wait"]);
+		expect(session.systemPrompt).toContain("- wait: Wait for the next background task event");
+		expect(session.systemPrompt).not.toContain("- cancel:");
 		expect(session.systemPrompt).toContain("- dynamic_tool: Run dynamic test behavior");
 		expect(session.systemPrompt).not.toContain("- bash:");
 		expect(session.systemPrompt).not.toContain("- edit:");

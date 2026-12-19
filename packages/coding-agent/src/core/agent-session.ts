@@ -114,7 +114,7 @@ import {
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
-import { ModelRegistry } from "./model-registry.ts";
+import { ModelRegistry, SubagentModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
@@ -138,6 +138,7 @@ import {
 import { SettledPrompts } from "./settled-prompts.ts";
 import type { SlashCommandInfo } from "./slash-commands.ts";
 import { isSyntheticPath } from "./source-info.ts";
+import { SUBAGENT_TOOL_NAME, subagentBindings } from "./subagents/binding.ts";
 import {
 	buildSystemPrompt,
 	buildSystemPromptSections,
@@ -265,6 +266,8 @@ function withoutDeletedHeaders(headers: ProviderHeaders | undefined): Record<str
 
 export interface AgentSessionConfig {
 	agent: Agent;
+	/** A delegated session can only recreate tools its parent could use at launch. */
+	subagentTools?: ReadonlyMap<string, ToolInfo>;
 	sessionManager: SessionManager;
 	settingsManager: SettingsManager;
 	cwd: string;
@@ -437,6 +440,7 @@ export class AgentSession {
 	private _inputEpoch = 0;
 	private readonly _deliveries: SessionDeliveries;
 	private readonly _tasks: SessionTasks;
+	private readonly _isSubagent: boolean;
 	private _promptPreflightCount = 0;
 	private _agentRunAbortRequested = false;
 	private _idleWaitPromise: Promise<void> | undefined;
@@ -541,7 +545,12 @@ export class AgentSession {
 		this._extensionRunnerRef = config.extensionRunnerRef;
 		this._usesDefaultTools = config.usesDefaultTools ?? false;
 		this._defaultToolModifiers = config.defaultToolModifiers ?? [];
-		this._toolRegistry = new SessionToolRegistry(config.allowedToolNames, config.excludedToolNames);
+		this._isSubagent = config.subagentTools !== undefined;
+		this._toolRegistry = new SessionToolRegistry(
+			config.allowedToolNames,
+			config.excludedToolNames,
+			config.subagentTools,
+		);
 		this._tasks = new SessionTasks({
 			history: this.sessionManager,
 			queue: this._deliveries,
@@ -1230,7 +1239,8 @@ export class AgentSession {
 	}
 
 	private _wakeForDelivery(): Promise<void> | undefined {
-		if (this._closed || this._settledPrompts.busy || !this._available) return;
+		// A child may consume notifications during its run but cannot start another run on its own.
+		if (this._isSubagent || this._closed || this._settledPrompts.busy || !this._available) return;
 		const first = this._deliveries.preview()?.[0];
 		if (first) return this._startRun({ messageType: "custom", message: first });
 	}
@@ -1248,6 +1258,8 @@ export class AgentSession {
 
 	private async _emitAgentSettled(): Promise<void> {
 		this._phase = "settling";
+		// A child has one run. Close admission before settled hooks can schedule another one.
+		if (this._isSubagent) this._closed = true;
 		try {
 			if (!this._closed) this._cacheWarmer?.onAgentSettled();
 			const aborted = this._agentRunAbortRequested;
@@ -1886,7 +1898,7 @@ export class AgentSession {
 				.flatMap((message) => [...(message.toolsAdded ?? []), ...(message.toolsRemoved ?? [])])
 				.map((tool) => tool.name),
 		);
-		// An older branch can predate a new default (such as task__wait). Add it only if the branch
+		// An older branch can predate a new default (such as wait). Add it only if the branch
 		// never made a choice about it. Extension registrations keep their own defaultActive.
 		const defaults = this._usesDefaultTools ? (this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES) : [];
 		const newTools = this._toolRegistry
@@ -1958,8 +1970,15 @@ export class AgentSession {
 					await this.agent.continue();
 					continue;
 				}
-				if (this._agentRunAbortRequested || !(await this._runBeforeSettleBoundary())) break;
 				if (this._agentRunAbortRequested) break;
+				const resume = await this._runBeforeSettleBoundary();
+				if (this._agentRunAbortRequested) break;
+				// Parent steering can arrive between the last queue check and this continuation.
+				const lateSteering =
+					this._isSubagent &&
+					this._lastActivityOutcome === "completed" &&
+					this.agent.hasQueuedMessages("steering");
+				if (!resume && !lateSteering) break;
 				await this.agent.continue();
 			}
 			if (this._lastActivityOutcome !== "completed") this._deliveries.paused = true;
@@ -2378,6 +2397,14 @@ export class AgentSession {
 		return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
 	}
 
+	/** Admit a parent's instruction synchronously and literally, without ever starting an idle child. @internal */
+	steerFromParent(text: string): void {
+		if (!this._isSubagent || !this.isStreaming || this._closed || this._agentRunAbortRequested) {
+			throw new Error("Subagent is no longer accepting messages");
+		}
+		this._enqueueUserMessage(text, undefined, "steer");
+	}
+
 	/**
 	 * Queue a follow-up message to be processed after the agent finishes.
 	 * Delivered only when agent has no more tool calls or steering messages.
@@ -2467,7 +2494,8 @@ export class AgentSession {
 		if (
 			options?.triggerTurn &&
 			options.deliverAs !== "nextTurn" &&
-			!this._available &&
+			// Startup notifications may accompany a child's assignment but must not run ahead of it.
+			(!this._available || this._isSubagent) &&
 			(!this.isStreaming || !options.deliverAs)
 		) {
 			return this.enqueueNotification(message);
@@ -2541,6 +2569,7 @@ export class AgentSession {
 		content: string | (TextContent | ImageContent)[],
 		options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
 	): Promise<void> {
+		if (this._isSubagent && !this.isStreaming) throw new Error("Only the parent can start a subagent run");
 		// Normalize content to text string + optional images
 		let text: string;
 		let images: ImageContent[] | undefined;
@@ -2631,7 +2660,8 @@ export class AgentSession {
 	/** Stop admitting new runs before asynchronous shutdown handlers are invoked. */
 	async beginShutdown(): Promise<void> {
 		this._closed = true;
-		await Promise.all([this.abort(), this._tasks.close()]);
+		const [, cleaned] = await Promise.all([this.abort(), this._tasks.close()]);
+		if (this._isSubagent && !cleaned) throw new Error("Subagent task cleanup could not be confirmed");
 	}
 
 	async waitForIdle(): Promise<void> {
@@ -3476,7 +3506,7 @@ export class AgentSession {
 	}
 
 	private async extendResourcesFromExtensions(reason: "startup" | "reload"): Promise<void> {
-		if (!this._extensionRunner.hasHandlers("resources_discover")) {
+		if (this._isSubagent || !this._extensionRunner.hasHandlers("resources_discover")) {
 			return;
 		}
 
@@ -3666,28 +3696,30 @@ export class AgentSession {
 				getToolTasks: (execution, tool) => this._tasks.bind(execution, tool),
 				getCallableTools: () => this._getCallableTools(),
 			},
-			{
-				registerProvider: (name, config) => {
-					this._modelRuntime.registerProvider(name, config);
-					this._refreshCurrentModelFromRegistry();
-				},
-				registerNativeProvider: (provider) => {
-					this._modelRuntime.registerNativeProvider(provider);
-					this._refreshCurrentModelFromRegistry();
-				},
-				unregisterProvider: (name) => {
-					this._modelRuntime.unregisterProvider(name);
-					this._refreshCurrentModelFromRegistry();
-				},
-				registerVirtualModel: (definition) => {
-					this._modelRuntime.registerVirtualModel(definition);
-					this._refreshCurrentModelFromRegistry();
-				},
-				unregisterVirtualModel: (provider, id) => {
-					this._modelRuntime.unregisterVirtualModel(provider, id);
-					this._refreshCurrentModelFromRegistry();
-				},
-			},
+			this._isSubagent
+				? undefined
+				: {
+						registerProvider: (name, config) => {
+							this._modelRuntime.registerProvider(name, config);
+							this._refreshCurrentModelFromRegistry();
+						},
+						registerNativeProvider: (provider) => {
+							this._modelRuntime.registerNativeProvider(provider);
+							this._refreshCurrentModelFromRegistry();
+						},
+						unregisterProvider: (name) => {
+							this._modelRuntime.unregisterProvider(name);
+							this._refreshCurrentModelFromRegistry();
+						},
+						registerVirtualModel: (definition) => {
+							this._modelRuntime.registerVirtualModel(definition);
+							this._refreshCurrentModelFromRegistry();
+						},
+						unregisterVirtualModel: (provider, id) => {
+							this._modelRuntime.unregisterVirtualModel(provider, id);
+							this._refreshCurrentModelFromRegistry();
+						},
+					},
 		);
 	}
 
@@ -3700,6 +3732,8 @@ export class AgentSession {
 			initialNames ? "initial" : "dynamic",
 			this._phase === "running" ? this._changedToolBindings : undefined,
 		);
+		const delegation = this._toolRegistry.getDefinition(SUBAGENT_TOOL_NAME);
+		if (delegation && !this._isSubagent) subagentBindings.get(delegation)?.(this);
 		this._setActiveTools([...selected, ...activate, ...this._pendingToolNames]);
 	}
 
@@ -3716,7 +3750,7 @@ export class AgentSession {
 			extensionsResult.runtime,
 			this._cwd,
 			this.sessionManager,
-			new ModelRegistry(this._modelRuntime),
+			this._isSubagent ? new SubagentModelRegistry(this._modelRuntime) : new ModelRegistry(this._modelRuntime),
 		);
 		if (this._extensionRunnerRef) {
 			this._extensionRunnerRef.current = this._extensionRunner;
@@ -3729,6 +3763,7 @@ export class AgentSession {
 
 	async reload(options?: { beforeSessionStart?: () => void | Promise<void> }): Promise<void> {
 		this._assertOpen();
+		if (this._isSubagent) throw new Error("Only the parent session can reload extensions");
 		if (this._phase !== "idle" || this._inputReserved) {
 			throw new Error("Wait for the current response to finish before reloading.");
 		}

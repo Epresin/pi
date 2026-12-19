@@ -15,8 +15,8 @@ import { createHarness, getMessageText, getToolResult, type Harness } from "./ha
 import { expireWait, inspectTasks, text } from "./task-fixtures.ts";
 
 const job = () => fauxToolCall("job", {}, { id: "reused" });
-const cancel = (taskId: string) => fauxToolCall("task__cancel", { task_id: taskId }, { id: "reused" });
-const wait = () => fauxToolCall("task__wait", { wait_ms: 5_000 }, { id: "reused" });
+const cancel = (taskId: string) => fauxToolCall("cancel", { task_id: taskId }, { id: "reused" });
+const wait = () => fauxToolCall("wait", { wait_ms: 5_000 }, { id: "reused" });
 const answer = () => fauxAssistantMessage("ok");
 
 function notices(h: Harness) {
@@ -87,7 +87,7 @@ function pendingJob() {
 
 function signalWait(pi: ExtensionAPI, ready: () => void) {
 	pi.on("tool_call", (e) => {
-		if (e.toolName === "task__wait") ready();
+		if (e.toolName === "wait") ready();
 	});
 }
 
@@ -201,12 +201,12 @@ describe("receipt and result ownership", () => {
 		await waitingBatch;
 		expect(seen).toEqual([original]);
 		expect(seen[0]).toBe(original);
-		expect(replies(h, "task__wait")).toEqual(["Notification available."]);
+		expect(replies(h, "wait")).toEqual(["Notification available."]);
 		const delivered = convertToLlm(h.session.messages).filter((m) => getMessageText(m).includes("processed"));
 		expect(delivered).toHaveLength(1);
 		expect(getMessageText(delivered[0])).toContain('<task-notification type="result"');
 		await batch(wait());
-		expect(replies(h, "task__wait").at(-1)).toBe("No background tasks to wait for.");
+		expect(replies(h, "wait").at(-1)).toBe("No background tasks to wait for.");
 		expect(notices(h)).toEqual([expect.stringContaining("processed")]);
 		expect(h.session.messages.map(getMessageText).join("\n")).not.toContain("private");
 	});
@@ -276,7 +276,7 @@ describe("receipt and result ownership", () => {
 		).toEqual(["go", '<task-notification type="result">\nredacted\n</task-notification>']);
 		expect(h.faux.state.callCount).toBe(3);
 		await batch(wait());
-		expect(replies(h, "task__wait").at(-1)).toBe("No background tasks to wait for.");
+		expect(replies(h, "wait").at(-1)).toBe("No background tasks to wait for.");
 		expect(h.session.messages.map(getMessageText).join("\n")).not.toContain("private failure");
 	});
 
@@ -288,11 +288,11 @@ describe("receipt and result ownership", () => {
 		const receipt = h.sessionManager.getBranch().find((e) => e.type === "message" && e.message.role === "toolResult");
 		if (!receipt?.parentId) throw new Error("No receipt");
 		await h.session.navigateTree(receipt.parentId);
-		await batch(fauxToolCall("inspect_tasks", {}), fauxToolCall("task__cancel", { task_id: taskId }));
+		await batch(fauxToolCall("inspect_tasks", {}), fauxToolCall("cancel", { task_id: taskId }));
 		await batch(wait());
 		expect(replies(h, "inspect_tasks")).toEqual(["No tasks."]);
-		expect(replies(h, "task__wait")).toEqual(["No background tasks to wait for."]);
-		expect(replies(h, "task__cancel")).toEqual([`Unknown task: ${taskId}`]);
+		expect(replies(h, "wait")).toEqual(["No background tasks to wait for."]);
+		expect(replies(h, "cancel")).toEqual([`Unknown task: ${taskId}`]);
 		pending.done.resolve("old branch");
 		await setImmediate();
 		expect(notices(h)).toEqual([]);
@@ -363,8 +363,8 @@ describe("session-wide waiting", () => {
 					await batch(wait(), fauxToolCall("missing", {}));
 					break;
 			}
-			expect(replies(h, "task__wait")).toEqual(
-				Array(order === "two waits" ? 2 : 1).fill("Wait skipped. Call task__wait alone to wait."),
+			expect(replies(h, "wait")).toEqual(
+				Array(order === "two waits" ? 2 : 1).fill("Wait skipped. Call wait alone to wait."),
 			);
 			expect(accept).toHaveBeenCalledTimes(order.startsWith("wait ") ? 1 : 0);
 			expect(signal.aborted).toBe(false);
@@ -388,7 +388,7 @@ describe("session-wide waiting", () => {
 		await turn;
 		expect(h.faux.state.callCount).toBe(4);
 		expect(h.session.messages.slice(-3)).toMatchObject([
-			{ role: "toolResult", toolName: "task__wait", details: { reason: "notification" } },
+			{ role: "toolResult", toolName: "wait", details: { reason: "notification" } },
 			{ role: "custom", customType: "task-result", details: { taskId: (await second.starting).taskId } },
 			{ role: "assistant" },
 		]);
@@ -415,9 +415,9 @@ describe("session-wide waiting", () => {
 		await setImmediate();
 		const clear = work.requestInput("Confirm?");
 		await turn;
-		expect(getToolResult(h, "task__wait").details).toMatchObject({ reason: "notification" });
+		expect(getToolResult(h, "wait").details).toMatchObject({ reason: "notification" });
 		await batch(wait());
-		expect(getToolResult(h, "task__wait").details).toMatchObject({ reason: "input" });
+		expect(getToolResult(h, "wait").details).toMatchObject({ reason: "input" });
 		expect(h.session.messages.filter((m) => m.role === "custom" && m.customType === "task-input")).toHaveLength(1);
 		clear();
 	});
@@ -436,7 +436,7 @@ describe("session-wide waiting", () => {
 			answer(),
 		]);
 		await h.session.prompt("wait");
-		expect(replies(h, "task__wait")).toEqual(["Notification available."]);
+		expect(replies(h, "wait")).toEqual(["Notification available."]);
 		expect(notices(h)).toEqual([expect.stringContaining("already ready")]);
 	});
 
@@ -461,15 +461,15 @@ describe("session-wide waiting", () => {
 			await setImmediate();
 			await vi.advanceTimersByTimeAsync(5000);
 			await first;
-			expect(replies(h, "task__wait")[0]).toContain("Wait timed out after 5000 ms. 0 running, 1 finishing.");
-			expect(replies(h, "task__wait")[0]).toContain("notification pending");
-			expect(replies(h, "task__wait")[0]).not.toContain("unprocessed");
+			expect(replies(h, "wait")[0]).toContain("Wait timed out after 5000 ms. 0 running, 1 finishing.");
+			expect(replies(h, "wait")[0]).toContain("notification pending");
+			expect(replies(h, "wait")[0]).not.toContain("unprocessed");
 			expect(notices(h)).toEqual([]);
 			const second = batch(wait());
 			await setImmediate();
 			release.resolve();
 			await second;
-			expect(replies(h, "task__wait").at(-1)).toBe("Notification available.");
+			expect(replies(h, "wait").at(-1)).toBe("Notification available.");
 			expect(notices(h)).toEqual([expect.stringContaining("follows\nprocessed")]);
 		} finally {
 			release.resolve();
@@ -494,7 +494,7 @@ describe("session-wide waiting", () => {
 		await setImmediate();
 		old.done.resolve("old branch");
 		await setImmediate();
-		expect(replies(h, "task__wait")).toEqual([]);
+		expect(replies(h, "wait")).toEqual([]);
 		current.done.resolve("new branch");
 		await turn;
 		expect(notices(h)).toEqual([expect.stringContaining("new branch")]);
@@ -604,7 +604,7 @@ describe("progress commits", () => {
 		streams[0] = "A".repeat(40_000);
 		streams[1] = "B".repeat(40_000);
 		await expireWait(() => batch(wait()));
-		const first = replies(h, "task__wait")[0];
+		const first = replies(h, "wait")[0];
 		expect(first).toContain("2 running");
 		for (const job of jobs) expect(first).toContain((await job.starting).taskId);
 		expect(first).toContain(streams[0]);
@@ -613,7 +613,7 @@ describe("progress commits", () => {
 		expect(offsets).toEqual([40_000, 0]);
 		streams[0] += "C".repeat(40_000);
 		await expireWait(() => batch(wait()));
-		expect(replies(h, "task__wait")[1]).toContain(streams[1]);
+		expect(replies(h, "wait")[1]).toContain(streams[1]);
 		expect(offsets).toEqual([40_000, 40_000]);
 		jobs[0].done.resolve("end");
 		await setImmediate();
@@ -652,7 +652,7 @@ describe("progress commits", () => {
 		expect(replies(h, "job")[0]).toContain("running");
 		yielded = true;
 		await expireWait(() => batch(wait()));
-		const report = replies(h, "task__wait")[0];
+		const report = replies(h, "wait")[0];
 		expect(report).toContain("4 running");
 		expect(report).toContain("too large");
 		expect(report).not.toMatch(/xxx|private error/);
@@ -692,7 +692,7 @@ describe("progress commits", () => {
 				},
 				(pi) => {
 					pi.on("message_end", async ({ message }) => {
-						if (message.role !== "toolResult" || message.toolName !== "task__wait") return;
+						if (message.role !== "toolResult" || message.toolName !== "wait") return;
 						for (const job of jobs) job.done.resolve("done");
 						await setImmediate();
 						beforeCommit = finish.mock.calls.length;
@@ -805,7 +805,7 @@ describe("interruption and recovery", () => {
 		spy.mockRestore();
 		expect(cursor).toBe(0);
 		await expireWait(() => batch(wait()));
-		expect(replies(h, "task__wait").at(-1)).toContain("from 0");
+		expect(replies(h, "wait").at(-1)).toContain("from 0");
 		expect(cursor).toBe(1);
 	});
 
@@ -838,7 +838,7 @@ describe("interruption and recovery", () => {
 		await batch(wait(), fauxToolCall("job", { read: taskId }));
 		expect(events).toEqual(["read committed", "finalized"]);
 		expect(notices(h)).toEqual([expect.stringContaining("finished")]);
-		expect(replies(h, "task__wait").at(-1)).not.toContain("finished");
+		expect(replies(h, "wait").at(-1)).not.toContain("finished");
 	});
 
 	it("interrupts the wait but leaves the job alive when steering", async () => {
@@ -853,7 +853,7 @@ describe("interruption and recovery", () => {
 		await h.session.steer("new direction");
 		await running;
 		expect(signal.aborted).toBe(false);
-		expect(replies(h, "task__wait").at(-1)).toContain("interrupted");
+		expect(replies(h, "wait").at(-1)).toContain("interrupted");
 		expect(notices(h)).toEqual([]);
 	});
 
@@ -878,7 +878,7 @@ describe("interruption and recovery", () => {
 			await setImmediate();
 			await vi.advanceTimersByTimeAsync(5000);
 			await turn;
-			expect(getToolResult(h, "task__wait").details).toMatchObject({
+			expect(getToolResult(h, "wait").details).toMatchObject({
 				reason: deliverAs === "steer" ? "interrupted" : "timeout",
 			});
 		}
@@ -918,11 +918,11 @@ describe("interruption and recovery", () => {
 		const { taskId, signal } = await started.promise;
 		const cancelling = batch(cancel(taskId));
 		await setImmediate();
-		const before = { aborted: signal.aborted, replies: replies(h, "task__cancel"), sent: notices(h) };
+		const before = { aborted: signal.aborted, replies: replies(h, "cancel"), sent: notices(h) };
 		cleanup.resolve("normal completion won");
 		await cancelling;
 		expect(before).toEqual({ aborted: true, replies: [], sent: [] });
-		expect(replies(h, "task__cancel")).toEqual([`Task ${taskId} already completed.`]);
+		expect(replies(h, "cancel")).toEqual([`Task ${taskId} already completed.`]);
 		expect(notices(h)).toEqual([expect.stringContaining("normal completion won")]);
 	});
 });
@@ -945,16 +945,16 @@ describe("foreground cancellation", () => {
 			await setImmediate();
 			await vi.advanceTimersByTimeAsync(59_999);
 			expect(signal.aborted).toBe(true);
-			expect(replies(h, "task__cancel")).toEqual([]);
+			expect(replies(h, "cancel")).toEqual([]);
 			await vi.advanceTimersByTimeAsync(1);
 			await cancelling;
-			expect(getToolResult(h, "task__cancel").isError).toBe(true);
-			expect(replies(h, "task__cancel")[0]).toContain("Cleanup could not be confirmed within 60 seconds");
+			expect(getToolResult(h, "cancel").isError).toBe(true);
+			expect(replies(h, "cancel")[0]).toContain("Cleanup could not be confirmed within 60 seconds");
 			const waiting = batch(wait());
 			await setImmediate();
 			await vi.advanceTimersByTimeAsync(5000);
 			await waiting;
-			expect(replies(h, "task__wait").at(-1)).toContain(`${taskId} (job) stopping`);
+			expect(replies(h, "wait").at(-1)).toContain(`${taskId} (job) stopping`);
 			expect(progress).toHaveBeenCalledTimes(1);
 			expect(notices(h)).toEqual([]);
 		} finally {
@@ -978,12 +978,12 @@ describe("foreground cancellation", () => {
 		const { taskId } = await pending.starting;
 		const cancelling = batch(fauxToolCall("job", { read: taskId }), cancel(taskId), cancel(taskId));
 		await setImmediate();
-		const early = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "task__cancel");
+		const early = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "cancel");
 		cleanup.resolve();
 		await cancelling;
 		expect(early).toHaveLength(0);
 		expect(accept).toHaveBeenCalledTimes(1);
-		expect(replies(h, "task__cancel")).toEqual(Array(2).fill(`Task ${taskId} cancelled.`));
+		expect(replies(h, "cancel")).toEqual(Array(2).fill(`Task ${taskId} cancelled.`));
 		expect(notices(h)).toEqual([]);
 	});
 
@@ -998,8 +998,8 @@ describe("foreground cancellation", () => {
 		await batch(job());
 		const { taskId } = await pending.starting;
 		await batch(cancel(taskId));
-		expect(getToolResult(h, "task__cancel").isError).toBe(true);
-		expect(replies(h, "task__cancel")[0]).toContain("failed during cancellation");
+		expect(getToolResult(h, "cancel").isError).toBe(true);
+		expect(replies(h, "cancel")[0]).toContain("failed during cancellation");
 		expect(notices(h)).toEqual([expect.stringContaining("cleanup failed")]);
 	});
 
@@ -1051,7 +1051,7 @@ describe("honour the accepted prefix", () => {
 			await batch(fauxToolCall("inspect_tasks", {}));
 			expect(replies(h, "inspect_tasks").at(-1)).toContain(`${work.taskId} (job) completed; delivery unconfirmed`);
 			await batch(wait());
-			expect(replies(h, "task__wait").at(-1)).toBe("No background tasks to wait for.");
+			expect(replies(h, "wait").at(-1)).toBe("No background tasks to wait for.");
 			expect(notices(h)).toEqual([]);
 			const disk = SessionManager.open(h.sessionManager.getSessionFile()!, directory);
 			expect(

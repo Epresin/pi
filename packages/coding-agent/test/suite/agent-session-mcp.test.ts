@@ -230,10 +230,10 @@ describe("AgentSession MCP integration", () => {
 	it("keeps MCP tools when --tools names no MCP tool", async () => {
 		for (const exposure of ["codemode", "deferred"] as const) {
 			const { harness } = await setup(exposure, undefined, {
-				allowedToolNames: ["codemode", "task__*"],
+				allowedToolNames: ["codemode", "wait", "cancel"],
 				resources: true,
 			});
-			expect(harness.session.getActiveToolNames()).toEqual(["codemode", "task__wait", "task__cancel"]);
+			expect(harness.session.getActiveToolNames()).toEqual(["codemode", "wait", "cancel"]);
 			expect(nestedToolNames(harness)).toEqual(
 				expect.arrayContaining(["mcp__docs__search", "mcp__docs__fail", "list_mcp_resources", "read_mcp_resource"]),
 			);
@@ -269,9 +269,9 @@ describe("AgentSession MCP integration", () => {
 		await first.harness.session.prompt("second");
 		expect(declaredToolNames(first.harness)).toContain("mcp__docs__search");
 
-		// Like `pi --tools 'task__*,codemode' -c` followed by /tree.
+		// Like `pi --tools 'wait,cancel,codemode' -c` followed by /tree.
 		const second = await setup("direct", undefined, {
-			allowedToolNames: ["task__*", "codemode"],
+			allowedToolNames: ["wait", "cancel", "codemode"],
 			sessionManager: first.harness.sessionManager,
 		});
 		const firstAssistant = second.harness.sessionManager

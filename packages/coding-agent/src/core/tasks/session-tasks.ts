@@ -16,6 +16,7 @@ import {
 	type StartedTask,
 	startTask,
 	TASK_CANCEL_TIMEOUT_MS,
+	type TaskAction,
 	TaskChildren,
 	type TaskOutcome,
 	type TaskPolicy,
@@ -52,8 +53,18 @@ interface TaskDelivery {
 	withdrawCancellation?: () => void;
 }
 
+// Keep only the last admission per key, independently of the recent-task cache. A new record
+// each time prevents late callbacks from changing a later execution's eligibility.
+interface TaskSlot {
+	readonly id: string;
+	readonly tool: ToolDefinition;
+	lastSuccess?: string;
+	state: "busy" | "ready" | "blocked";
+}
+
 interface Task {
 	id: string;
+	slot?: TaskSlot;
 	nested: boolean;
 	tool: ToolDefinition;
 	parent?: Task;
@@ -64,6 +75,7 @@ interface Task {
 	scope: TaskChildren;
 	canYield: boolean;
 	actions?: StartedTask<unknown>["actions"];
+	onInput?: TaskAction;
 	progress?: StartedTask<unknown>["progress"];
 	input?: CustomMessage;
 	action?: Promise<void>;
@@ -85,7 +97,10 @@ export class SessionTasks {
 	readonly commits = new TaskCommits();
 	private readonly host: SessionTaskHost;
 	private readonly tasks = new Map<string, Task>();
-	private readonly calls = new WeakMap<ToolExecution, { provider: string; model: string; batched: boolean }>();
+	private readonly slots = new WeakMap<object, TaskSlot>();
+	private readonly reservedIds = new Set<string>();
+	private readonly batches = new WeakMap<AssistantMessage, Set<string>>();
+	private readonly calls = new WeakMap<ToolExecution, { provider: string; model: string; batch?: Set<string> }>();
 	private readonly owners = new WeakMap<ToolExecution, Task>();
 	private readonly startObservers = new WeakMap<ToolExecution, (taskId: string) => void>();
 	private readonly callers = new WeakMap<ToolExecution, ToolExecution>();
@@ -95,18 +110,26 @@ export class SessionTasks {
 	private readonly summaries = new WeakMap<CompactionEntry, string>();
 	private nextProgress?: string;
 	private closed = false;
+	private cleanupFailed = false;
 
 	constructor(host: SessionTaskHost) {
 		this.host = host;
 	}
 
 	/** Only a model invocation has a transcript commit point. A direct SDK call must not yield. */
-	register(execution: ToolExecution, { provider, model, content }: AssistantMessage): void {
+	register(execution: ToolExecution, message: AssistantMessage): void {
 		if (execution.parentToolCallId !== undefined) return;
+		const { provider, model, content } = message;
 		// Count the submitted calls, not just those that pass validation or have distinct IDs.
-		let count = 0;
-		const batched = content.some((part) => part.type === "toolCall" && ++count > 1);
-		this.calls.set(execution, { provider, model, batched });
+		let batch = this.batches.get(message);
+		if (!batch) {
+			let count = 0;
+			if (content.some((part) => part.type === "toolCall" && ++count > 1)) {
+				batch = new Set();
+				this.batches.set(message, batch);
+			}
+		}
+		this.calls.set(execution, { provider, model, batch });
 	}
 
 	/** A late summary may still need the nested call recorder after agent_end. */
@@ -169,6 +192,25 @@ export class SessionTasks {
 				control();
 				return this.act(execution, tool, this.lookup(id), name, input);
 			},
+			actIfRunning: (id, input) => {
+				control();
+				const task = this.tasks.get(id);
+				// An idle checkpoint outlives the recent-task cache. Only run() can authorize its reuse.
+				if (!task || task.slot?.state === "ready") return;
+				if (
+					task.tool !== tool ||
+					!task.slot ||
+					!this.visible(task, this.branch()) ||
+					!this.host.declared(tool.name)
+				)
+					throw new Error(`Unknown ${tool.name} task: ${id}`);
+				if (task.slot.state === "blocked")
+					throw new Error(`Task ${id} cannot continue: cleanup or delivery unconfirmed`);
+				if (task.status !== "running" || task.scope.signal.aborted || !task.onInput)
+					throw new Error(`Task ${id} is finishing. Message not sent.`);
+				// Bind the live instance before yielding. A failed send must never turn into a restart.
+				return this.performAction(execution, task, task.onInput, input);
+			},
 			list: () => {
 				control();
 				const branch = this.branch();
@@ -188,13 +230,14 @@ export class SessionTasks {
 				const call = control();
 				const ms = clampTaskWaitMs(waitMs);
 				// The loop commits a parallel batch together. Never delay a sibling's receipt or action.
-				if (call.batched) return waitReply("batched", "Wait skipped. Call task__wait alone to wait.");
+				if (call.batch) return waitReply("batched", "Wait skipped. Call wait alone to wait.");
 				return this.wait(ms, execution);
 			},
 		};
 	}
 
 	private async cancel(execution: ToolExecution, task: Task): Promise<Result> {
+		if (task.slot) this.claimBatch(execution, task.id);
 		const done = task.done;
 		const label = `Task ${task.id}`;
 		if (done) {
@@ -350,10 +393,39 @@ export class SessionTasks {
 		return this.stopAndJoin(tasks);
 	}
 
+	// A sequential batch can already see a sibling's new receipt. Don't let a control intended
+	// for the previous run hit the new one, or let two quick foreground runs share one batch.
+	private claimBatch(execution: ToolExecution, id: string): void {
+		const batch = this.calls.get(execution)?.batch;
+		if (batch?.has(id)) throw new Error(`Only one operation on ${id} is allowed per batch`);
+		batch?.add(id);
+	}
+
+	private previousSlot(execution: ToolExecution, tool: ToolDefinition, key: object): TaskSlot | undefined {
+		if (!this.calls.has(execution)) throw new Error("Keyed tasks require a direct model call");
+		const slot = this.slots.get(key);
+		if (!slot) return;
+		if (slot.tool !== tool) throw new Error("Task key belongs to a different tool binding");
+		if (slot.lastSuccess && !this.branch().has(slot.lastSuccess))
+			throw new Error("Task is outside the active branch");
+		if (slot.state === "busy") throw new Error(`Task ${slot.id} is still running or awaiting delivery`);
+		if (slot.state === "blocked") throw new Error(`Task ${slot.id} cannot continue: cleanup or delivery unconfirmed`);
+		if (!slot.lastSuccess) throw new Error(`Task ${slot.id} has no committed success to continue`);
+		return slot;
+	}
+
+	private newId(): string {
+		let id: string;
+		do {
+			id = `task_${randomBytes(8).toString("hex")}`;
+		} while (this.tasks.has(id) || this.reservedIds.has(id));
+		return id;
+	}
+
 	private async run<T, Details>(
 		execution: ExtensionToolContext<Details>["execution"],
 		tool: ToolDefinition,
-		{ yieldMs }: TaskPolicy,
+		{ yieldMs, key }: TaskPolicy,
 		start: TaskStarter<T, Details>,
 	): Promise<Result> {
 		if (this.started.has(execution)) throw new Error("A tool call can start only one task");
@@ -373,16 +445,26 @@ export class SessionTasks {
 		signal?.throwIfAborted();
 		if (canYield && tool.executionMode === "sequential")
 			throw new Error("An exclusive tool must wait for completion");
+		const previous = key === undefined ? undefined : this.previousSlot(execution, tool, key);
 		this.admit(nested);
+		const id = previous?.id ?? this.newId();
+		let slot: TaskSlot | undefined;
+		if (key !== undefined) {
+			this.claimBatch(execution, id);
+			slot = { id, tool, lastSuccess: previous?.lastSuccess, state: "busy" };
+			this.slots.set(key, slot);
+			if (previous) {
+				// A fresh insertion belongs at the end of the eviction order, not at the old ID's position.
+				this.tasks.delete(id);
+				if (this.nextProgress === id) this.nextProgress = undefined;
+			} else this.reservedIds.add(id);
+		}
 		this.started.add(execution);
 		const joined = Promise.withResolvers<void>();
-		let id: string;
-		do {
-			id = `task_${randomBytes(8).toString("hex")}`;
-		} while (this.tasks.has(id));
 		const controller = new AbortController();
 		const task: Task = {
 			id,
+			slot,
 			nested,
 			tool,
 			parent,
@@ -408,24 +490,29 @@ export class SessionTasks {
 					error: new Error(`Child task ${task.failedChild} failed during cancellation.`),
 				};
 			}
-			if (outcome.kind === "failed" && controller.signal.aborted && parent?.controller.signal.aborted) {
-				parent.failedChild ??= task.id;
+			if (outcome.kind === "failed" && controller.signal.aborted) {
+				this.cleanupFailed = true;
+				if (parent?.controller.signal.aborted) parent.failedChild ??= task.id;
 			}
 			task.done = undefined;
 			task.status = outcome.kind;
 			task.endedAt = performance.now();
 			task.actions = undefined;
+			task.onInput = undefined;
 			task.progress = undefined;
 			this.clearInput(task);
 			return outcome;
 		});
 		task.done = done;
+		let started = false;
 		let detached = false;
 		try {
 			const instance = await handle.started;
+			started = true;
 			if (task.status === "starting") {
 				task.status = "running";
 				task.actions = instance.actions;
+				task.onInput = instance.onInput;
 				task.progress = instance.progress?.bind(instance);
 				this.announceInput(task);
 			}
@@ -442,6 +529,7 @@ export class SessionTasks {
 					void this.finish(task, execution, done, instance, accepted.promise).then(
 						joined.resolve,
 						(error: unknown) => {
+							if (slot) slot.state = "blocked";
 							joined.resolve();
 							console.error(`Could not deliver ${task.id}:`, error);
 						},
@@ -450,28 +538,40 @@ export class SessionTasks {
 				}
 			}
 			const { result: output, accept } = await render(early ?? (await done), instance);
-			if (!accept || nested) return output;
+			if ((!accept && !slot) || nested) return output;
 			if (!this.calls.has(execution)) {
 				// A direct SDK call has no later transcript commit point.
-				accept();
+				accept?.();
 				return output;
 			}
 			return this.commits.stage(execution, {
 				kind: "result",
 				result: output,
-				accept: (message) => {
-					if (!message.isError) accept();
+				heading: slot && `Task ${id} (${tool.name}):`,
+				accept: (message, entryId) => {
+					commitResult(task, message.isError || output.isError ? undefined : entryId, accept);
 				},
-				abandon: () => {},
+				abandon: () => {
+					if (slot) slot.state = "blocked";
+				},
 			});
 		} catch (error) {
+			if (slot) slot.state = "blocked";
 			this.stop(task);
 			throw error;
 		} finally {
 			signal?.removeEventListener("abort", abort);
 			if (!detached) {
 				await done;
-				this.tasks.delete(task.id);
+				if (this.tasks.get(id) === task) this.tasks.delete(id);
+				// A rejected starter never published a run. Restore the prior admission only after cleanup.
+				if (!started && key !== undefined && !task.failedChild) {
+					if (previous) this.slots.set(key, previous);
+					else {
+						this.slots.delete(key);
+						this.reservedIds.delete(id);
+					}
+				}
 				joined.resolve();
 			}
 		}
@@ -503,7 +603,8 @@ export class SessionTasks {
 		let children = 0;
 		const recent: Task[] = [];
 		for (const task of this.tasks.values()) {
-			if (task.delivery && task.delivery.state !== "pending") recent.push(task);
+			// An acknowledged cancellation can still have a result hook that shutdown must join.
+			if (task.delivery && task.delivery.state !== "pending" && task.slot?.state !== "busy") recent.push(task);
 			else if (active(task)) {
 				if (task.nested) children++;
 				else roots++;
@@ -524,7 +625,8 @@ export class SessionTasks {
 		batch.add(task.id, `${statusText(task)}. Result will arrive automatically. Elapsed ${elapsed}.`, progress);
 		const abandon = () => {
 			this.stop(task);
-			this.tasks.delete(task.id);
+			if (task.slot) task.slot.state = "blocked";
+			if (this.tasks.get(task.id) === task) this.tasks.delete(task.id);
 			this.abandoned.add(task.joined);
 			resolve();
 		};
@@ -570,20 +672,23 @@ export class SessionTasks {
 		if (this.closed) return;
 		let output: Result & { nestedCalls?: NestedToolCalls };
 		let accept: TaskReply["accept"];
+		let success = false;
 		try {
 			const reply = await render(outcome, instance);
 			output = await this.host.finalize(execution, reply.result);
-			if (!output.isError) accept = reply.accept;
+			// A hook can reject a successful result but cannot manufacture a successful checkpoint.
+			success = !reply.result.isError && !output.isError;
+			accept = reply.accept;
 		} catch {
 			// Do not leak unprocessed content or the implementation's exception.
 			output = failure("Task result processing failed.");
 		}
 		if (this.closed) return;
 		const { content, isError, usage, nestedCalls } = output;
-		const delivered = () => {
+		const delivered = (entryId?: string) => {
 			delivery.state = "delivered";
 			delivery.withdrawCancellation = undefined;
-			accept?.();
+			commitResult(task, success ? entryId : undefined, accept);
 			if (usage && source) this.host.usage(usage, task.id, source.provider, source.model);
 		};
 		// The cancel result may have committed while an action or the original result hook was pending.
@@ -614,6 +719,7 @@ export class SessionTasks {
 		}
 		this.commits.track(message, delivered, () => {
 			delivery.state = "unconfirmed";
+			if (task.slot) task.slot.state = "blocked";
 			delivery.withdrawCancellation = undefined;
 		});
 		this.host.queue.enqueue(message, delivery.source);
@@ -637,7 +743,17 @@ export class SessionTasks {
 			const label = tool.name === task.tool.name ? `${tool.name}.${name}` : tool.name;
 			throw new Error(`No active ${label} for ${task.id}`);
 		}
+		return this.performAction(execution, task, task.actions[name], input);
+	}
+
+	private async performAction(
+		execution: ToolExecution,
+		task: Task,
+		handler: TaskAction,
+		input: unknown,
+	): Promise<Result> {
 		if (task.action) throw new Error(`An action on ${task.id} is awaiting confirmation`);
+		if (task.slot) this.claimBatch(execution, task.id);
 		const action = Promise.withResolvers<void>();
 		task.action = action.promise;
 		const release = () => {
@@ -645,7 +761,7 @@ export class SessionTasks {
 			action.resolve();
 		};
 		try {
-			const { result, accept } = await task.actions[name](input, execution.signal);
+			const { result, accept } = await handler(input, execution.signal);
 			execution.signal?.throwIfAborted();
 			if (!accept) {
 				release();
@@ -745,13 +861,37 @@ export class SessionTasks {
 		await Promise.all(jobs.map((task) => task.joined));
 	}
 
-	/** Synchronously stop admission and signal work; asynchronous shutdown also waits for cleanup. */
-	async close(): Promise<void> {
+	/** Join all work, including already abandoned tasks, and report whether cancellation was clean. */
+	async close(): Promise<boolean> {
 		this.closed = true;
 		this.host.queue.interruptWait();
 		await Promise.all([this.endTurn(), this.drain()]);
 		this.tasks.clear();
+		this.reservedIds.clear();
+		return !this.cleanupFailed;
 	}
+}
+
+/** A queued result can outlive joined; conversely a cancellation can commit before its result hook finishes. */
+function commitResult(task: Task, successEntryId: string | undefined, accept?: () => void): void {
+	const { slot } = task;
+	if (successEntryId && task.status === "completed") {
+		try {
+			accept?.();
+		} catch (error) {
+			if (slot) slot.state = "blocked";
+			throw error;
+		}
+		if (slot) slot.lastSuccess = successEntryId;
+	}
+	if (!slot) return;
+	if (task.status === "failed") {
+		slot.state = "blocked";
+		return;
+	}
+	void task.joined.then(() => {
+		slot.state = "ready";
+	});
 }
 
 function root(task: Task): Task {

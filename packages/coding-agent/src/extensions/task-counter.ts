@@ -1,4 +1,4 @@
-// Opt-in Task example: ./pi-test.sh -e packages/coding-agent/src/extensions/task-counter.ts --tools 'counter__*,task__*'
+// Opt-in Task example: ./pi-test.sh -e packages/coding-agent/src/extensions/task-counter.ts --tools 'counter__*,wait,cancel'
 import { setTimeout as delay } from "node:timers/promises";
 import { type Static, Type } from "typebox";
 import { defineTool, type ExtensionAPI } from "../core/extensions/types.ts";

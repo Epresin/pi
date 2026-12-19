@@ -63,7 +63,7 @@ describe("createAgentSession session manager defaults", () => {
 
 		expect(session.sessionManager).toBe(sessionManager);
 		expect(session.sessionManager.isPersisted()).toBe(false);
-		const controls = ["task__wait", "task__cancel"];
+		const controls = ["wait", "cancel"];
 		expect(session.getAllTools().map((tool) => tool.name)).toEqual(controls);
 		expect(session.getActiveToolNames()).toEqual(controls);
 

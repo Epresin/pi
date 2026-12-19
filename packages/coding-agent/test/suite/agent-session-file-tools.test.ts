@@ -21,7 +21,7 @@ describe("CLI file tools", () => {
 	it("registers inactive tools and allows read without granting either mutation", async () => {
 		h = await createHarness({ extensionFactories });
 		expect(h.session.getCallableToolNames()).toEqual([]);
-		expect(h.session.getActiveToolNames()).toEqual(["task__wait", "task__cancel"]);
+		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
 		h.session.setActiveToolsByName(["read", "codemode"]);
 		expect(h.session.getCallableToolNames()).toEqual(["read"]);
 		expect(h.session.getToolDefinition("read")?.readsSkillFiles).toBe(true);
@@ -30,7 +30,7 @@ describe("CLI file tools", () => {
 	});
 
 	it("runs direct file calls in the session directory and returns ordinary tool results", async () => {
-		h = await createHarness({ extensionFactories, allowedToolNames: [...files, "task__wait"] });
+		h = await createHarness({ extensionFactories, allowedToolNames: [...files, "wait"] });
 		const path = "nested/example.txt";
 		h.setResponses([
 			fauxAssistantMessage(fauxToolCall("write", { path, content: "first\nsecond" }), { stopReason: "toolUse" }),
@@ -38,7 +38,7 @@ describe("CLI file tools", () => {
 				stopReason: "toolUse",
 			}),
 			fauxAssistantMessage(fauxToolCall("read", { path, offset: 2, limit: 1 }), { stopReason: "toolUse" }),
-			fauxAssistantMessage(fauxToolCall("task__wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 		await h.session.prompt("write, edit and read");
@@ -47,7 +47,7 @@ describe("CLI file tools", () => {
 		expect(getToolResult(h, "edit").details).toMatchObject({ patch: expect.stringContaining("+last") });
 		expect(getMessageText(getToolResult(h, "read"))).toBe("last");
 		expect(readFileSync(join(h.tempDir, path), "utf8")).toBe("first\nlast");
-		expect(getMessageText(getToolResult(h, "task__wait"))).toBe("No background tasks to wait for.");
+		expect(getMessageText(getToolResult(h, "wait"))).toBe("No background tasks to wait for.");
 	});
 
 	it("shows the registered signature, not a copy of malformed file arguments", async () => {

@@ -311,7 +311,7 @@ export function parseArgs(args: string[]): Args {
 		}
 
 		// As typed, with the value the branch above consumed: a terminal compares the resume command with pi's
-		// command line, so `-t task__wait` must stay `-t task__wait` and `./ext.ts` must stay relative (Rex does).
+		// command line, so `-t wait` must stay `-t wait` and `./ext.ts` must stay relative (Rex does).
 		if (RESUME_FLAGS.has(arg)) {
 			result.resumeFlags.push(...args.slice(flagStart, i + 1));
 		}
@@ -456,8 +456,8 @@ ${chalk.bold("Examples:")}
   # Add codemode to the default tools
   ${APP_NAME} --tools +codemode
 
-  # Use file tools with Bash and Codemode tasks
-  ${APP_NAME} --tools 'task__*,read,edit,write,bash,codemode'
+  # Use the file, shell, script, web, delegation and task tools
+  ${APP_NAME} --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
 
   # Codemode with only the tools of one MCP server
   ${APP_NAME} --tools codemode,'mcp__radius__*'
@@ -523,13 +523,15 @@ ${chalk.bold("Environment Variables:")}
   PI_SHARE_VIEWER_URL              - Base URL for /share command (default: https://pi.dev/session/)
 
 ${chalk.bold("Session Tools:")}
-  task__wait     - Wait for an event or return progress on timeout (enabled by default)
-  task__cancel   - Cancel a task and wait for cleanup (enabled by default)
+  wait           - Wait for a task event or return progress on timeout (enabled by default)
+  cancel         - Cancel a task and wait for cleanup (enabled by default)
   read           - Read text files and images (initially inactive)
   edit           - Replace matching text in a file (initially inactive)
   write          - Create or overwrite a file (initially inactive)
   bash           - Run a non-interactive command (built-in extension, initially inactive)
   codemode       - Run scripts against callable tools (built-in extension, initially inactive)
+  web_run        - Search the web and read pages (built-in extension, initially inactive)
+  subagent       - Delegate work or follow up with a subagent (built-in extension, initially inactive)
   tool_search    - Discover and load tools (built-in extension, initially inactive)
 
 Enable Bash with --tools +bash. User commands (! and !!) are independent.

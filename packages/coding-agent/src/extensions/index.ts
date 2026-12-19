@@ -3,6 +3,7 @@ import { createToolDefinition } from "../core/tools/index.ts";
 import codemodeExtension from "./codemode/index.ts";
 import llamaExtension from "./llama/index.ts";
 import mcpExtension from "./mcp/index.ts";
+import subagentExtension from "./subagent.ts";
 import taskBashExtension from "./task-bash.ts";
 import toolSearchExtension from "./tool-search/index.ts";
 import webRunExtension from "./web-run.ts";
@@ -36,6 +37,7 @@ export const builtInExtensions: InlineExtension[] = [
 	{ name: "bash", factory: taskBashExtension, replaceable: true, builtin: true },
 	{ name: "web-run", factory: webRunExtension, replaceable: true, builtin: true },
 	{ name: "codemode", factory: codemodeExtension, replaceable: true, builtin: true },
+	{ name: "subagent", factory: subagentExtension, replaceable: true, builtin: true },
 	{ name: "tool-search", factory: toolSearchExtension, replaceable: true, builtin: true },
 	{ name: "mcp", factory: mcpExtension, replaceable: true, builtin: true },
 ];

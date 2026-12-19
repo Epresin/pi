@@ -273,14 +273,7 @@ describe("AgentSession codemode tool", () => {
 				pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name: "lookup", exposure: "deferred" });
 			},
 		]);
-		harness.session.setActiveToolsByName([
-			"codemode",
-			"task__wait",
-			"task__cancel",
-			"bash",
-			"counter__run",
-			"counter__send",
-		]);
+		harness.session.setActiveToolsByName(["codemode", "wait", "cancel", "bash", "counter__run", "counter__send"]);
 		harness.setResponses([
 			fauxAssistantMessage(fauxToolCall("codemode", { code: "return await api()" }), { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
@@ -297,7 +290,7 @@ describe("AgentSession codemode tool", () => {
 		expect(descriptions.get("codemode")).not.toContain("api()");
 		expect(descriptions.get("codemode")).toContain("`return await api(...)`");
 		expect(descriptions.get("codemode")).toContain("Scripts cannot call codemode itself.");
-		for (const name of ["task__wait", "task__cancel", "counter__send"]) {
+		for (const name of ["wait", "cancel", "counter__send"]) {
 			expect(descriptions.get(name)).toContain("\n\nNot available in codemode scripts.");
 		}
 		expect(descriptions.get("counter__run")?.split("\n\n").at(-1)).toBe(
@@ -306,8 +299,8 @@ describe("AgentSession codemode tool", () => {
 		expect(tools.find((tool) => tool.name === "counter__run")?.parameters).toMatchObject({
 			properties: { wait_ms: { description: expect.stringContaining("Not available in codemode scripts.") } },
 		});
-		expect(tools.find((tool) => tool.name === "task__wait")?.parameters).toEqual(
-			harness.session.getToolDefinition("task__wait")?.parameters,
+		expect(tools.find((tool) => tool.name === "wait")?.parameters).toEqual(
+			harness.session.getToolDefinition("wait")?.parameters,
 		);
 	});
 

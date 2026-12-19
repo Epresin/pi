@@ -15,7 +15,7 @@ import * as shell from "../../src/utils/shell.ts";
 import { createHarness, getMessageText, getToolResult, type Harness, type HarnessOptions } from "./harness.ts";
 import { expireWait } from "./task-fixtures.ts";
 
-const tools = ["task__wait", "task__cancel", "bash"];
+const tools = ["wait", "cancel", "bash"];
 let h: Harness;
 
 async function setup(options: HarnessOptions = {}, bash: ExtensionFactory = createTaskBashExtension()) {
@@ -100,9 +100,9 @@ async function background(command = held) {
 async function finishWhileWaiting() {
 	const waiting = Promise.withResolvers<void>();
 	const unsubscribe = h.session.subscribe((e) => {
-		if (e.type === "tool_execution_start" && e.toolName === "task__wait") waiting.resolve();
+		if (e.type === "tool_execution_start" && e.toolName === "wait") waiting.resolve();
 	});
-	const pending = call("task__wait", { wait_ms: 5000 });
+	const pending = call("wait", { wait_ms: 5000 });
 	await waiting.promise;
 	unsubscribe();
 	writeFileSync(join(h.tempDir, "release"), "");
@@ -113,7 +113,7 @@ async function finishWhileWaiting() {
 
 describe("Bash registration and foreground calls", () => {
 	it("shares the command-only schema with scripts and describes backgrounding only on direct calls", async () => {
-		const selection = ["task__*", "bash", "codemode"];
+		const selection = ["bash", "codemode", "wait", "cancel"];
 		await setup({
 			initialActiveToolNames: selection,
 			allowedToolNames: selection,
@@ -126,8 +126,8 @@ describe("Bash registration and foreground calls", () => {
 		expect(head.sections?.tools).toBe(`<tools>
 - bash: Execute Bash commands (e.g. ls, grep, find)
 - codemode: Run JavaScript that calls other tools
-- task__wait: Wait for the next background task event
-- task__cancel: Cancel a running task
+- wait: Wait for the next background task event
+- cancel: Cancel a running task
 </tools>`);
 		const run = head.toolsAdded?.find((tool) => tool.name === "bash");
 		expect(run?.description).toContain("If still running after 30 seconds, the command continues in the background.");
@@ -173,7 +173,7 @@ describe("Bash registration and foreground calls", () => {
 		const validator = compile(tool.parameters);
 		expect(validator.errors({ command: "true" })).toEqual([]);
 		expect(validator.errors({ command: "true", wait_ms: 5000 })).not.toEqual([]);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(notifications()).toEqual([]);
 	});
 
@@ -205,7 +205,7 @@ describe("Bash registration and foreground calls", () => {
 		const failed = await call("bash", { command: "true" });
 		expect(failed.isError).toBe(true);
 		expect(getMessageText(failed)).toContain("ENOENT");
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(notifications()).toEqual([]);
 	});
 
@@ -229,7 +229,7 @@ describe("Bash output and lifetime", () => {
 				(pi) => {
 					pi.on("tool_result", (e) => {
 						if (e.toolName === "bash") outputs.push(e.structuredContent);
-						if (e.toolName === "task__wait" && reject) {
+						if (e.toolName === "wait" && reject) {
 							reject = false;
 							return { content: [{ type: "text", text: "wait failed" }], isError: true };
 						}
@@ -246,7 +246,7 @@ describe("Bash output and lifetime", () => {
 		expect(outputs).toHaveLength(0);
 		writeFileSync(join(h.tempDir, "next"), "");
 		await vi.waitFor(() => expect(existsSync(join(h.tempDir, "sent"))).toBe(true));
-		const wait = () => call("task__wait", { wait_ms: 5000 });
+		const wait = () => call("wait", { wait_ms: 5000 });
 		expect((await expireWait(wait)).isError).toBe(true);
 		const progress = getMessageText(await expireWait(wait));
 		expect(progress).toContain(`${task_id} (bash) running; elapsed`);
@@ -276,16 +276,16 @@ describe("Bash output and lifetime", () => {
 		await setup();
 		const task_id = await background();
 		const pid = Number(readFileSync(join(h.tempDir, "pid"), "utf8"));
-		const reply = await call("task__cancel", { task_id });
+		const reply = await call("cancel", { task_id });
 		expect(reply).toMatchObject({ isError: false, details: { taskId: task_id, status: "cancelled" } });
 		expect(getMessageText(reply)).toBe(`Task ${task_id} cancelled.`);
 		if (process.platform !== "win32") expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(notifications()).toEqual([]);
 	});
 
 	it("delivers the remaining tail even when no wait tool is registered", async () => {
-		await setup({ excludedToolNames: ["task__wait"] });
+		await setup({ excludedToolNames: ["wait"] });
 		await background();
 		writeFileSync(join(h.tempDir, "release"), "");
 		await vi.waitFor(() => expect(notifications()).toHaveLength(1));
@@ -454,7 +454,7 @@ describe("Bash in Codemode", () => {
 		expect((await running).isError).toBe(true);
 		if (process.platform !== "win32")
 			expect(() => process.kill(Number(readFileSync(path, "utf8")), 0)).toThrow(/ESRCH/);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(notifications()).toEqual([]);
 	});
 
@@ -487,7 +487,7 @@ describe("Bash in Codemode", () => {
 				h.eventsOfType("tool_execution_update").some((e) => getMessageText(e.partialResult).includes("first")),
 			).toBe(true),
 		);
-		const progress = getMessageText(await expireWait(() => call("task__wait", { wait_ms: 5000 })));
+		const progress = getMessageText(await expireWait(() => call("wait", { wait_ms: 5000 })));
 		expect(progress).toContain("(parent) running");
 		expect(progress).not.toMatch(/bash|first/);
 		expect(await finishWhileWaiting()).toContain("parent finished");

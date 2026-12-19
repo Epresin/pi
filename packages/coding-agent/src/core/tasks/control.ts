@@ -4,7 +4,6 @@ import { defineTool } from "../extensions/types.ts";
 import { TASK_CANCEL_TIMEOUT_MS, TASK_WAIT_MS } from "./runtime.ts";
 
 const metadata = {
-	namespace: { name: "task", description: "Manage tasks in this session." },
 	exposure: "model-only",
 	constrainedSampling: { type: "json_schema", strict: "prefer" },
 } as const;
@@ -19,20 +18,20 @@ export function createTaskTools() {
 	return [
 		defineTool({
 			...metadata,
-			name: "task__wait",
+			name: "wait",
 			label: "Wait for task events",
 			description:
 				"Wait for any background task to finish or request input. Notifications arrive separately. On timeout, returns task IDs, status and new output without stopping the work. Call alone; returns immediately alongside other calls or with nothing to wait for. Omit wait_ms for the default (null if required).",
 			promptSnippet: "Wait for the next background task event",
 			promptGuidelines: [
-				"You can continue independent work while tasks run in the background. To wait for a task event, call task__wait on its own.",
+				"You can continue independent work while tasks run in the background. To wait for a task event, call wait on its own.",
 			],
 			parameters: Type.Object({ wait_ms: Type.Optional(waitMs) }, { additionalProperties: false }),
 			execute: ({ wait_ms }, { tasks }) => tasks.wait(wait_ms ?? TASK_WAIT_MS.default),
 		}),
 		defineTool({
 			...metadata,
-			name: "task__cancel",
+			name: "cancel",
 			label: "Cancel task",
 			description: `Cancel a running task and its children. Waits up to ${TASK_CANCEL_TIMEOUT_MS / 1000} seconds for cleanup and reports an error if it cannot be confirmed. Cancellation discards undelivered output.`,
 			promptSnippet: "Cancel a running task",

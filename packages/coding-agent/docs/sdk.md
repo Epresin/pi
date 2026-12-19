@@ -125,14 +125,14 @@ Each boundary can be supplied explicitly:
 - `resourceLoader` supplies extensions, skills, prompt templates, themes, and context files.
 - `customTools` registers definitions. `tools`, `noTools`, and `excludeTools` select among registered tools.
 
-The default session tools on EPI-test are `task__wait` and `task__cancel`. They are model-only: `session.getCallableToolNames()` does not include them. To add a file reader, for example, register its definition explicitly:
+The default session tools on EPI-test are `wait` and `cancel`. They are model-only: `session.getCallableToolNames()` does not include them. To add a file reader, for example, register its definition explicitly:
 
 ```typescript
 import { createAgentSession, createReadToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
 
 const { session } = await createAgentSession({
   customTools: [defineTool(createReadToolDefinition(process.cwd()))],
-  tools: ["task__*", "read"],
+  tools: ["wait", "cancel", "read"],
 });
 ```
 
@@ -144,7 +144,9 @@ Use `DefaultResourceLoader` when you want standard discovery with selected overr
 
 Inline extension factories can be supplied through `DefaultResourceLoader`. Give one an `InlineExtension` name only when it needs a stable name in diagnostics and startup output. A named inline extension with `replaceable: true` is left out when another extension registers a tool, command, or flag with a name it registers during loading, instead of both loading with a conflict. The CLI's built-in Bash, codemode, tool search, and MCP extensions are replaceable. A named entry with `builtin: true` is not an inline extension: it supplies the code of the `builtin:<name>` extension, which loads like a configured extension file. It loads by default, is listed in `pi config`, and is disabled by `-builtin:<name>` in the `extensions` setting or by `noExtensions`; `additionalExtensionPaths: ["builtin:<name>"]` loads it explicitly. It loads after project trust is resolved, so it cannot handle `project_trust`. The CLI's built-in extensions use it.
 
-For non-interactive Bash, add `createTaskBashExtension()` to the loader's `extensionFactories` and enable it with `tools: ["task__*", "bash"]`. The default has no execution deadline. A host can set one with `createTaskBashExtension({ timeoutSeconds: 600 })`; it is independent of the fixed 30-second foreground window for model calls. `prompt()` can finish before a background task does. Keep the session open to receive its `task-result` message; use `await session.beginShutdown()` before disposal to cancel and join outstanding work.
+For non-interactive Bash, add `createTaskBashExtension()` to the loader's `extensionFactories` and enable it with `tools: ["wait", "cancel", "bash"]`. The default has no execution deadline. A host can set one with `createTaskBashExtension({ timeoutSeconds: 600 })`; it is independent of the fixed 30-second foreground window for model calls. `prompt()` can finish before a background task does. Keep the session open to receive its `task-result` message; use `await session.beginShutdown()` before disposal to cancel and join outstanding work.
+
+For [subagents](cli.md#subagents), add `createSubagentExtension()` to `extensionFactories` and select `tools: ["wait", "cancel", "subagent"]`. Delegation requires a model call, not `executeToolDirect()`. Child sessions recreate the parent's loaded extension factories, not live `customTools` objects. To make a tool available to children, register it through a factory and enable it in the parent. Keep the session open for delivery as with Bash.
 
 For [web search](cli.md#web-search), add `createWebRunExtension()` to `extensionFactories` and enable `web_run` in `tools`. The extension uses the session's `openai-codex` OAuth credentials independently of the chat provider. It does not create tasks.
 

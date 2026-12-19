@@ -61,16 +61,16 @@ try {
 	console.log("\n2. Receipt, timed wait, then automatic delivery: every line appears once");
 	harness.setResponses([
 		call("counter__run", { count: 5, interval_ms: 2_200, wait_ms: 5_000 }),
-		call("task__wait", { wait_ms: 5_000 }),
-		call("task__wait", {}),
+		call("wait", { wait_ms: 5_000 }),
+		call("wait", {}),
 		fauxAssistantMessage("done"),
 	]);
 	await session.prompt("wait for five");
 	const receipt = getMessageText(getToolResult(harness, "counter__run"));
 	assert.match(receipt, /^Task task_.* running\./);
-	const progress = session.messages.find((m) => m.role === "toolResult" && m.toolName === "task__wait");
+	const progress = session.messages.find((m) => m.role === "toolResult" && m.toolName === "wait");
 	assert.match(getMessageText(progress), /Wait timed out/);
-	assert.equal(getMessageText(getToolResult(harness, "task__wait")), "Notification available.");
+	assert.equal(getMessageText(getToolResult(harness, "wait")), "Notification available.");
 	assert.equal(delivered.length, 1);
 	assert.match(delivered[0], /running5\nCounted 5\.$/);
 	assert.deepEqual(`${receipt}${getMessageText(progress)}${delivered[0]}`.match(/running\d/g), [
@@ -81,10 +81,10 @@ try {
 		"running5",
 	]);
 
-	console.log("\n3. Paused counter: task__wait returns early for input without repeating the receipt");
+	console.log("\n3. Paused counter: wait returns early for input without repeating the receipt");
 	harness.setResponses([
 		call("counter__run", { interval_ms: 0, pause_at: 2, wait_ms: 5_000 }),
-		call("task__wait", { wait_ms: 30_000 }),
+		call("wait", { wait_ms: 30_000 }),
 		(ctx) => call("counter__send", { task_id: target(ctx), input: "yes" }),
 		(ctx) => {
 			const notices = ctx.messages
@@ -103,7 +103,7 @@ try {
 	]);
 	await session.prompt("pause at two");
 	assert.match(getMessageText(getToolResult(harness, "counter__run")), /running1\nrunning2/);
-	assert.match(getMessageText(getToolResult(harness, "task__wait")), /needs input.*counter__send/);
+	assert.match(getMessageText(getToolResult(harness, "wait")), /needs input.*counter__send/);
 	assert.equal(session.getLastAssistantText(), "done");
 	assert.equal(delivered.length, 2);
 	assert.match(delivered[1], /running3\nrunning4\nrunning5\nCounted 5\.$/);

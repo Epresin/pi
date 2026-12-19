@@ -12,15 +12,16 @@
 | --- | --- |
 | `bash({command})` | 非交互命令，直接调用和脚本调用都只接受 `command`。 |
 | `codemode` | 原始 JS 函数体，首行选项仅支持 `max_output_tokens`。 |
-| `task__wait({wait_ms?})` | 单独调用，默认等 30 秒。等当前分支任一可见事件，不指定 ID。 |
-| `task__cancel({task_id})` | 前台取消并等待清理，最长 60 秒；不新建任务。 |
+| `subagent({prompt, task_id?})` | 新建或续跑时启动后立即让出；给运行中的同一 ID 追加指令只返回确认。 |
+| `wait({wait_ms?})` | 单独调用，默认等 30 秒。等当前分支任一可见事件，不指定 ID。 |
+| `cancel({task_id})` | 前台取消并等待清理，最长 60 秒；不新建任务。 |
 
-模型直接启动 Bash 或 Codemode 时，首次前台窗口固定为 30 秒。提前完成立即返回，否则转后台。`task__wait` 的 `wait_ms` 仅控制当次等待，限制到 5～300 秒。等待不是执行期限。默认公共工具仅 wait、cancel，不注册 `task__list` 或专用的进度读取工具。保留内部枚举、文件 read/edit/write 及示例 Counter 的 run/send。Codemode 中不可调用控制操作，嵌套调用始终等待结果，不能独立转后台。
+模型直接启动 Bash 或 Codemode 时，首次前台窗口固定为 30 秒。提前完成立即返回，否则转后台。`wait` 的 `wait_ms` 仅控制当次等待，限制到 5～300 秒。等待不是执行期限。默认公共工具仅 wait、cancel，不注册 `task__list` 或专用的进度读取工具。保留内部枚举、文件 read/edit/write 及示例 Counter 的 run/send。Codemode 中不可调用控制操作，嵌套调用始终等待结果，不能独立转后台。
 
 ```text
 counter__run → Task T1 running. Result will arrive automatically. + running1、running2
-task__wait 到期 → T1 running + running3、running4
-task__wait 被完成通知唤醒 → Notification available.
+wait 到期 → T1 running + running3、running4
+wait 被完成通知唤醒 → Notification available.
 自动通知 → T1 completed + running5、Counted 5.
 ```
 
@@ -33,11 +34,13 @@ task__wait 被完成通知唤醒 → Notification available.
 - `done: Promise<T>` 是唯一的业务结果（清理结束后结算）。
 - `progress?(signal)` 生成一次可提交的增量快照 `{content, accept?}`，无新内容返回 `undefined`。可以异步，取消快照不等于取消工作。首次让出和后续 wait 到期复用它。普通 UI 预览与压缩摘要都不消费输出。
 - `finish(value)` 把业务值投影为最终工具结果（前台直接交付或后台自动通知）。`content` 只带未交付部分与终态；有 `outputSchema` 的工具保持完整 `structuredContent`。错误、取消、作用域和清理由 Runtime 统一协调。
-- `actions?` 只保留真正的业务操作，如等待输入时的 `send`。模型没有直接读游标的入口。
+- `actions?` 只保留真正的业务操作，如等待输入时的 `send`。一个入口自行接收追加指令时用 `onInput?`，不额外声明操作名。模型没有直接读游标的入口。
 
 Bash 按字节记录 stdout/stderr；Counter 按序号记录。Codemode 按条目记录 `text`、console 和图片，报告正在运行的调用、耗时和可用的子任务 ID，不自动展开调用参数、原始子结果、局部变量或 store。脚本按原约定取得完整程序值，返回值/异常留给脚本最终交付；仅成功提交脚本结果后才发布 store。只收集根任务进度，避免重复消费或泄露子工具输出。输入请求仍可单独标明根和子 ID。
 
-直接 SDK 调用没有会话回执提交点，始终等到工作结束，成功返回时确认。受管 Codemode 在 worker 真正退出前保持 Node 进程存活，避免无其他活动句柄的 SDK 丢失最后一次结果。普通沙箱仍按原约定请求停止后即可释放进程引用。
+子代理只报告工具调用次数和当前工具名，不暴露内部任务 ID、参数、输出或思考过程。最终答复随父会话的结果提交，之后可用同一个 ID [继续对话](task-runtime.md#复用-id不复用执行实例)。
+
+直接 SDK 调用没有会话回执提交点，普通任务始终等到工作结束，成功返回时确认；请求复用 ID 的工作则拒绝启动。受管 Codemode 在 worker 真正退出前保持 Node 进程存活，避免无其他活动句柄的 SDK 丢失最后一次结果。普通沙箱仍按原约定请求停止后即可释放进程引用。
 
 ## 交付与竞态
 

@@ -115,7 +115,7 @@ Constraints:
 ## Tools
 
 ```sh
-pi --tools 'task__*,bash,codemode'
+pi --tools 'wait,cancel,bash,codemode'
 ```
 
 See [Settings](settings.md#tools) for configuring the default tool selection.
@@ -129,29 +129,29 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-On EPI-test the default tools are `task__wait` and `task__cancel`. Select them together with `--tools 'task__*'` or individually by name. To add the CLI's file tools to the defaults, use `--tools +read,+edit,+write`. Use `--tools read` to select just the file reader without enabling edits or writes.
+On EPI-test the default tools are `wait` and `cancel`. Select them together with `--tools 'wait,cancel'` or individually by name. To add the CLI's file tools to the defaults, use `--tools +read,+edit,+write`. Use `--tools read` to select just the file reader without enabling edits or writes.
 
-`--tools` with plain names replaces the selection, so name every tool you want. A list of only `+name` and `-name` entries modifies the default selection: `pi --tools +codemode,-task__cancel` enables `codemode` and disables cancellation while keeping `task__wait`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+`--tools` with plain names replaces the selection, so name every tool you want. A list of only `+name` and `-name` entries modifies the default selection: `pi --tools +codemode,-cancel` enables `codemode` and disables cancellation while keeping `wait`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
 <a id="mcp-tools"></a>
 
-`--tools` selects the tools declared to the model. It does not remove MCP tools, whose reach is set by their [exposure](mcp.md#control-tool-exposure): `pi --tools 'task__*,codemode'` keeps MCP tools available according to their exposure. An MCP tool that no entry names or matches is never declared directly, whatever its exposure; only `tool_search`, if listed, can load it. Once an entry starts with `mcp__`, `--tools` filters MCP tools too, so this keeps only the tools of the `radius` server alongside the task controls and `codemode`:
+`--tools` selects the tools declared to the model. It does not remove MCP tools, whose reach is set by their [exposure](mcp.md#control-tool-exposure): `pi --tools 'wait,cancel,codemode'` keeps MCP tools available according to their exposure. An MCP tool that no entry names or matches is never declared directly, whatever its exposure; only `tool_search`, if listed, can load it. Once an entry starts with `mcp__`, `--tools` filters MCP tools too, so this keeps only the tools of the `radius` server alongside the task controls and `codemode`:
 
 ```sh
-pi --tools 'task__*,codemode,mcp__radius__*'
+pi --tools 'wait,cancel,codemode,mcp__radius__*'
 ```
 
 The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`) count as MCP tools. To remove MCP tools, use `--exclude-tools 'mcp__*'` or [`--no-mcp`](#resource-options).
 
-Only the model can call the task controls. Call `task__wait({})` alone to wait for any visible notification, not for a specific ID. Its optional `wait_ms` defaults to 30,000 and is clamped to 5,000–300,000. A notification wakes the wait and arrives separately. Steering interrupts the wait. On timeout the reply lists task IDs, status, elapsed time and new output for running root tasks. A timeout never stops the work.
+Only the model can call the task controls. Call `wait({})` alone to wait for any visible notification, not for a specific ID. Its optional `wait_ms` defaults to 30,000 and is clamped to 5,000–300,000. A notification wakes the wait and arrives separately. Steering interrupts the wait. On timeout the reply lists task IDs, status, elapsed time and new output for running root tasks. A timeout never stops the work.
 
-`task__cancel({task_id})` cancels a task and its children and waits up to 60 seconds for cleanup. Confirmed cancellation discards undelivered output and replaces the automatic cancellation notice. On timeout the call reports an error and the original task still reports its eventual outcome. See the [Task walkthrough](../design/validate-tasks.md).
+`cancel({task_id})` cancels a task and its children and waits up to 60 seconds for cleanup. Confirmed cancellation discards undelivered output and replaces the automatic cancellation notice. On timeout the call reports an error and the original task still reports its eventual outcome. See the [Task walkthrough](../design/validate-tasks.md).
 
 Enable the CLI's `builtin:bash` extension tool with `pi --tools +bash`. `bash({command})` starts a non-interactive command. If the command is still running after 30 seconds, the call returns a task ID and available output. The session delivers the remaining output and exit status automatically, once.
 
 The initial foreground window is fixed. The call returns immediately if the command finishes sooner; another task finishing does not interrupt it. A command can run until it exits, is cancelled or the session closes.
 
-The CLI registers `read` (text and images), `edit` (targeted replacements) and `write` (create or overwrite) as separate, initially inactive extensions. They return results directly without creating tasks. Use `pi --tools 'task__*,read,edit,write,bash,codemode'` to use them both directly and in scripts.
+The CLI registers `read` (text and images), `edit` (targeted replacements) and `write` (create or overwrite) as separate, initially inactive extensions. They return results directly without creating tasks. Use `pi --tools 'wait,cancel,read,edit,write,bash,codemode'` to use them both directly and in scripts.
 
 The CLI's `bash` uses session tasks. The original `createBashTool()` and the `powershell`, `grep`, `find`, and `ls` implementations remain available as [SDK factories](sdk.md#configuring-a-session). The editor's `!` and `!!` commands and RPC `bash` command are separate from model tools.
 
@@ -162,9 +162,27 @@ Two other built-in extensions provide tools that are off by default; the MCP ext
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and declare the matches for the next call |
 
+### Subagents
+
+Use `pi --tools +subagent` to add delegation to the current defaults. To include the file tools, Bash, Codemode and web search, run:
+
+```sh
+pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
+```
+
+The parent model uses one tool, `subagent({prompt, task_id?})`. Include the necessary context in `prompt`: the child does not receive the parent's conversation.
+
+- Omit `task_id` to start a separate conversation. Work starts in the background and reports its answer automatically. Use the ID in the receipt or result for subsequent calls.
+- While that ID is running, a prompt adds instructions to the same run. The reply confirms the message was queued. There is no second task or result.
+- After the answer arrives and cleanup finishes, a prompt with the same ID continues from the last successful answer. `cancel({task_id})` stops just the current run. A cancelled or unsuccessful answer does not replace a previous success.
+
+Send at most one operation per ID in a tool batch. A prompt during shutdown or pending delivery fails instead of silently starting another run. An ID requires the same live session and tool registration, the branch containing the most recent success, and confirmed cleanup. Restarting or reloading the extension loses saved conversations.
+
+Each run has its own tasks and notifications. It uses the original model and reasoning level and the parent's currently available tools, except delegation itself. Neither a child nor a Codemode script can call `subagent`. The working directory and credentials are shared: this is not a filesystem sandbox. Remaining child jobs stop before the answer is reported. Keep the parent session open; in print mode the parent should use `wait` if it needs the result before exiting.
+
 ### Web search
 
-Enable `web_run` with `pi --tools +web_run`. It uses Pi's `openai-codex` login even when another provider is selected. Sign in with `/login openai-codex` if needed. To use it alongside the file tools, Bash and Codemode, run `pi --tools 'task__*,read,edit,write,bash,codemode,web_run'`.
+Enable `web_run` with `pi --tools +web_run`. It uses Pi's `openai-codex` login even when another provider is selected. Sign in with `/login openai-codex` if needed. To use it alongside the file tools, Bash and Codemode, run `pi --tools 'wait,cancel,read,edit,write,bash,codemode,web_run'`.
 
 `web_run` sends the operations to the standalone Codex search endpoint, not to a second chat model. It does not send conversation history. It returns the service's text directly, without a task receipt. In Codemode, `await tools.web_run(args)` takes the same arguments and returns a string.
 
@@ -191,7 +209,7 @@ This keeps the configured selection and adds `codemode`. For one invocation, add
 pi --tools +codemode
 ```
 
-To include Bash, use `pi --tools 'task__*,bash,codemode'`. A script still running after 30 seconds returns a receipt with its progress and active calls. Commands inside it wait for completion and do not issue separate receipts. Further progress is available when `task__wait` times out. The session delivers the remaining output and result automatically.
+To include Bash, use `pi --tools 'wait,cancel,bash,codemode'`. A script still running after 30 seconds returns a receipt with its progress and active calls. Commands inside it wait for completion and do not issue separate receipts. Further progress is available when `wait` times out. The session delivers the remaining output and result automatically.
 
 Codemode is useful without MCP: scripts can run several tool calls in parallel, filter large output before it reaches the model, call decision models such as TypeSafe's Jev through `models.classify()` (see [Use decision models](models.md#use-decision-models)), and generate images through `models.generateImages()` (see [Use image models](models.md#use-image-models)).
 

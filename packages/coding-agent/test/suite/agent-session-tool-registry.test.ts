@@ -10,7 +10,7 @@ import { createTestExtensionsResult, createTestResourceLoader } from "../utiliti
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 const stockNames = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
-const controls = ["task__wait", "task__cancel"];
+const controls = ["wait", "cancel"];
 
 const read = {
 	name: "read",
@@ -28,18 +28,17 @@ describe("session tool registry", () => {
 		harness = await createHarness();
 		const { session } = harness;
 		await session.bindExtensions({});
-		expect(session.getAllTools()).toMatchObject(
-			controls.map((name) => ({ name, exposure: "model-only", namespace: { name: "task" } })),
-		);
+		expect(session.getAllTools()).toMatchObject(controls.map((name) => ({ name, exposure: "model-only" })));
+		for (const tool of session.getAllTools()) expect(tool.namespace).toBeUndefined();
 		expect(session.getToolDefinition("task")).toBeUndefined();
 		expect(session.getActiveToolNames()).toEqual(controls);
 		expect(session.getCallableToolNames()).toEqual([]);
 		harness.setResponses([
-			fauxAssistantMessage(fauxToolCall("task__wait", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 		await session.prompt("wait");
-		expect(getMessageText(getToolResult(harness, "task__wait"))).toBe("No background tasks to wait for.");
+		expect(getMessageText(getToolResult(harness, "wait"))).toBe("No background tasks to wait for.");
 	});
 
 	it("does not instantiate missing tools from names, even on an allowlist", async () => {

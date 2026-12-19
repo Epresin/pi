@@ -39,7 +39,7 @@ describe("regression #5109: exclude tools", () => {
 
 	it("filters built-in and extension tools from available and active tools", async () => {
 		const harness = await createHarness({
-			excludedToolNames: ["task__*", "ask_question"],
+			excludedToolNames: ["wait", "cancel", "ask_question"],
 			extensionFactories,
 		});
 		try {
@@ -47,7 +47,7 @@ describe("regression #5109: exclude tools", () => {
 
 			expect(toolNames(harness.session.getAllTools())).toEqual(["dynamic_tool"]);
 			expect(harness.session.getActiveToolNames().sort()).toEqual(["dynamic_tool"]);
-			expect(harness.session.systemPrompt).not.toContain("- task__");
+			expect(harness.session.systemPrompt).not.toMatch(/- (wait|cancel):/);
 			expect(harness.session.systemPrompt).not.toContain("ask_question");
 			expect(harness.session.systemPrompt).toContain("- dynamic_tool: Run dynamic test behavior");
 		} finally {
@@ -57,9 +57,9 @@ describe("regression #5109: exclude tools", () => {
 
 	it("lets excluded tools override the allowlist", async () => {
 		const harness = await createHarness({
-			allowedToolNames: ["task__wait", "dynamic_tool", "ask_question"],
-			excludedToolNames: ["task__wait", "ask_question"],
-			initialActiveToolNames: ["task__wait", "dynamic_tool", "ask_question"],
+			allowedToolNames: ["wait", "dynamic_tool", "ask_question"],
+			excludedToolNames: ["wait", "ask_question"],
+			initialActiveToolNames: ["wait", "dynamic_tool", "ask_question"],
 			extensionFactories,
 		});
 		try {
@@ -68,7 +68,7 @@ describe("regression #5109: exclude tools", () => {
 			expect(toolNames(harness.session.getAllTools())).toEqual(["dynamic_tool"]);
 			expect(harness.session.getActiveToolNames()).toEqual(["dynamic_tool"]);
 			expect(harness.session.systemPrompt).toContain("- dynamic_tool:");
-			expect(harness.session.systemPrompt).not.toContain("- task__");
+			expect(harness.session.systemPrompt).not.toMatch(/- (wait|cancel):/);
 			expect(harness.session.systemPrompt).not.toContain("ask_question");
 		} finally {
 			harness.cleanup();
@@ -77,16 +77,16 @@ describe("regression #5109: exclude tools", () => {
 
 	it("matches allowlist and denylist patterns", async () => {
 		const harness = await createHarness({
-			allowedToolNames: ["*_tool", "ask_*", "task__*"],
+			allowedToolNames: ["*_tool", "ask_*", "wait", "cancel"],
 			excludedToolNames: ["ask*"],
-			initialActiveToolNames: ["*_tool", "ask_*", "task__*"],
+			initialActiveToolNames: ["*_tool", "ask_*", "wait", "cancel"],
 			extensionFactories,
 		});
 		try {
 			await harness.session.bindExtensions({});
 
 			// Patterns that match a tool activate it like its name.
-			const expected = ["dynamic_tool", "task__cancel", "task__wait"];
+			const expected = ["cancel", "dynamic_tool", "wait"];
 			expect(toolNames(harness.session.getAllTools())).toEqual(expected);
 			expect(harness.session.getActiveToolNames().sort()).toEqual(expected);
 		} finally {

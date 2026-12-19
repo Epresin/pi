@@ -9,7 +9,13 @@ import { formatNoModelsAvailableMessage } from "./auth-guidance.ts";
 import { CacheWarmer } from "./cache-warmer.ts";
 import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
-import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
+import type {
+	ExtensionRunner,
+	LoadExtensionsResult,
+	SessionStartEvent,
+	ToolDefinition,
+	ToolInfo,
+} from "./extensions/index.ts";
 import { createToolNameMatcher } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
 import { findInitialModel } from "./model-resolver.ts";
@@ -24,6 +30,7 @@ import {
 	isToolModifier,
 	SettingsManager,
 } from "./settings-manager.ts";
+import { SUBAGENT_TOOL_NAME } from "./subagents/binding.ts";
 import { time } from "./timings.ts";
 import {
 	createBashTool,
@@ -65,7 +72,7 @@ export interface CreateAgentSessionOptions {
 	 * Optional default tool suppression mode when no explicit allowlist is provided.
 	 *
 	 * - "all": start with no tools enabled
-	 * - "builtin": disable the default session controls (`task__wait`, `task__cancel`)
+	 * - "builtin": disable the default session controls (`wait`, `cancel`)
 	 *   but keep extension/custom tools enabled
 	 */
 	noTools?: "all" | "builtin";
@@ -182,13 +189,40 @@ function getDefaultAgentDir(): string {
  * await loader.reload();
  * const { session } = await createAgentSession({
  *   model: myModel,
- *   tools: ["task__*"],
+ *   tools: ["wait", "cancel"],
  *   resourceLoader: loader,
  *   sessionManager: SessionManager.inMemory(),
  * });
  * ```
  */
 export async function createAgentSession(options: CreateAgentSessionOptions = {}): Promise<CreateAgentSessionResult> {
+	return createSession(options);
+}
+
+/** A delegated session borrows the parent's current loadout and model runtime, not its cache warmer. */
+export function createSubagentSession(
+	parent: AgentSession,
+	options: Required<
+		Pick<
+			CreateAgentSessionOptions,
+			"cwd" | "model" | "thinkingLevel" | "resourceLoader" | "sessionManager" | "settingsManager"
+		>
+	>,
+): Promise<CreateAgentSessionResult> {
+	const tools = parent.getActiveToolNames();
+	const allowed = new Set([...tools, ...parent.getCallableToolNames()]);
+	const inherited = new Map<string, ToolInfo>();
+	for (const tool of parent.getAllTools()) {
+		if (tool.name === SUBAGENT_TOOL_NAME || tool.name.startsWith("subagent__")) continue;
+		if (allowed.has(tool.name)) inherited.set(tool.name, tool);
+	}
+	return createSession({ ...options, modelRuntime: parent.modelRuntime, tools }, inherited);
+}
+
+async function createSession(
+	options: CreateAgentSessionOptions,
+	subagentTools?: ReadonlyMap<string, ToolInfo>,
+): Promise<CreateAgentSessionResult> {
 	const cwd = resolvePath(options.cwd ?? options.sessionManager?.getCwd() ?? process.cwd());
 	const agentDir = options.agentDir ? resolvePath(options.agentDir) : getDefaultAgentDir();
 	let resourceLoader = options.resourceLoader;
@@ -331,12 +365,14 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	};
 
 	const extensionRunnerRef: { current?: ExtensionRunner } = {};
-	const cacheWarmer = new CacheWarmer(
-		modelRuntime,
-		sessionManager,
-		() => settingsManager.getCacheWarmingMode(),
-		async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
-	);
+	const cacheWarmer = subagentTools
+		? undefined
+		: new CacheWarmer(
+				modelRuntime,
+				sessionManager,
+				() => settingsManager.getCacheWarmingMode(),
+				async (event) => extensionRunnerRef.current?.emitCacheWarmingDecision(event) ?? event.action,
+			);
 	const buildRequestOptions = (options: ModelsSimpleStreamOptions = {}): ModelsSimpleStreamOptions => {
 		const providerRetrySettings = settingsManager.getProviderRetrySettings();
 		const httpIdleTimeoutMs = settingsManager.getHttpIdleTimeoutMs();
@@ -417,7 +453,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// shallow-copy the messages array or refresh the model object without changing
 			// the provider request, so top-level object identity is not a valid cache key.
 			if (options?.sessionId === sessionManager.getSessionId()) {
-				cacheWarmer.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
+				cacheWarmer?.start({ model, context, options: requestOptions }, cacheContextIsCurrent(model));
 			}
 			return modelRuntime.streamSimple(model, context, requestOptions);
 		},
@@ -454,6 +490,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	const session = new AgentSession({
 		agent,
+		subagentTools,
 		sessionManager,
 		settingsManager,
 		cwd,

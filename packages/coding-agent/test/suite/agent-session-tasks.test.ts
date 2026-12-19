@@ -32,7 +32,7 @@ function previews(h: Harness) {
 	return h.eventsOfType("tool_execution_update").map((event) => getMessageText(event.partialResult));
 }
 
-const controls = ["task__wait", "task__cancel"];
+const controls = ["wait", "cancel"];
 const functions = ["counter__run", "counter__send"];
 let h: Harness;
 let counterApi: ExtensionAPI;
@@ -108,11 +108,11 @@ function parent(pi: ExtensionAPI) {
 
 describe("one operation, one managed task", () => {
 	it("declares separate strict functions: starting a count never requires a task ID or input", async () => {
-		await setup({ allowedToolNames: ["counter__*", "task__*"] });
+		await setup({ allowedToolNames: ["counter__*", "wait", "cancel"] });
 		const run = { count: 100, interval_ms: 0, pause_at: null, wait_ms: null };
 		const samples: Record<string, ToolCall["arguments"]> = {
-			task__wait: { wait_ms: null },
-			task__cancel: { task_id: "example" },
+			wait: { wait_ms: null },
+			cancel: { task_id: "example" },
 			counter__run: run,
 			counter__send: { task_id: "example", input: "yes" },
 		};
@@ -128,7 +128,7 @@ describe("one operation, one managed task", () => {
 			expect(tool.parameters.required ?? []).toEqual(Object.keys(samples[tool.name]));
 			const validator = compile(tool.parameters);
 			expect(validator.errors(samples[tool.name])).toEqual([]);
-			if (tool.name === "task__wait") expect(validator.errors({ wait_ms: 1.5 })).not.toEqual([]);
+			if (tool.name === "wait") expect(validator.errors({ wait_ms: 1.5 })).not.toEqual([]);
 			if (tool.name === "counter__run") {
 				expect(validator.errors({ ...run, wait_ms: 5_000 })).toEqual([]);
 				expect(validator.errors({ ...run, wait_ms: 5_000.5 })).not.toEqual([]);
@@ -136,27 +136,27 @@ describe("one operation, one managed task", () => {
 		}
 		expect(getMessageText(result)).toMatch(/running100\nCounted 100\.$/);
 		expect(notifications(h, "task-input")).toEqual([]);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("rejects mixed control arguments without waiting for or cancelling the task", async () => {
 		await setup();
 		const { root: task_id } = await paused();
 		const invalid: [string, ToolCall["arguments"]][] = [
-			["task__wait", { task_id }],
-			["task__wait", { timeout_ms: 30_000 }],
-			["task__wait", { wait_ms: -1 }],
-			["task__wait", { wait_ms: "fast" }],
-			["task__cancel", { task_id: "" }],
-			["task__cancel", { task_id, wait_ms: 5_000 }],
+			["wait", { task_id }],
+			["wait", { timeout_ms: 30_000 }],
+			["wait", { wait_ms: -1 }],
+			["wait", { wait_ms: "fast" }],
+			["cancel", { task_id: "" }],
+			["cancel", { task_id, wait_ms: 5_000 }],
 		];
 		for (const [name, args] of invalid) {
 			const result = await call(name, args);
 			expect(result.isError, `${name}: ${Object.entries(args)} → ${getMessageText(result)}`).toBe(true);
 			expect(getMessageText(result)).toContain("Validation failed");
 		}
-		expect(getMessageText(await call("task__wait", {}))).toContain(`${task_id} (counter__run) running`);
-		expect((await call("task__cancel", { task_id })).isError).toBe(false);
+		expect(getMessageText(await call("wait", {}))).toContain(`${task_id} (counter__run) running`);
+		expect((await call("cancel", { task_id })).isError).toBe(false);
 	});
 
 	it("rejects invalid wait_ms and alternative wait parameters before starting", async () => {
@@ -176,7 +176,7 @@ describe("one operation, one managed task", () => {
 			expect(getMessageText(result)).toContain(key);
 		}
 		expect(previews(h)).toEqual([]);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("rejects mixed start and control arguments at validation, before starting a task", async () => {
@@ -195,7 +195,7 @@ describe("one operation, one managed task", () => {
 		expect(message).toContain("task_id");
 		expect(message).toContain("input");
 		expect(previews(h)).toEqual([]);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("can count without registering any controls", async () => {
@@ -216,7 +216,7 @@ describe("one operation, one managed task", () => {
 		expect(notifications(h)).toEqual([`Task ${taskId} (counter__run) completed; tool output follows\nCounted 1.`]);
 		expect(h.session.systemPrompt).toContain("A running receipt includes the task ID and available progress.");
 		expect(h.session.systemPrompt).toContain("Background results arrive automatically.");
-		expect(h.session.systemPrompt).not.toContain("task__wait");
+		expect(h.session.systemPrompt).not.toMatch(/- wait:|call wait on its own/);
 		expect(h.session.systemPrompt).toContain("<task-notification> reports a runtime event, not a user message");
 		const inputs = convertToLlm(h.session.messages)
 			.filter((m) => m.role === "user")
@@ -239,7 +239,7 @@ describe("one operation, one managed task", () => {
 		expect(h.session.messages.filter((m) => m.role === "toolResult")).toHaveLength(1);
 		expect(getMessageText(result)).toBe("running1\nrunning2\nrunning3\nCounted 3.");
 		expect(notifications(h)).toEqual([]);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it.each([
@@ -271,14 +271,14 @@ describe("one operation, one managed task", () => {
 		expect(notifications(h)).toEqual([expect.stringContaining("running2\nrunning3\nrunning4\nrunning5\nCounted 5.")]);
 	});
 
-	it("does not carry the initial wait into task__wait or restart the counter", async () => {
+	it("does not carry the initial wait into wait or restart the counter", async () => {
 		await setup();
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const start = call("counter__run", { count: 1, interval_ms: 60_000, wait_ms: 5_000 });
 		await setImmediate();
 		await vi.advanceTimersByTimeAsync(5_000);
 		const task_id = id(getMessageText(await start));
-		const wait = call("task__wait", {});
+		const wait = call("wait", {});
 		await setImmediate();
 		await vi.advanceTimersByTimeAsync(29_999);
 		expect(h.eventsOfType("tool_execution_end").map((e) => e.toolName)).toEqual(["counter__run"]);
@@ -294,7 +294,7 @@ describe("one operation, one managed task", () => {
 		const { root: task_id } = await paused();
 		expect(previews(h)).toEqual(["running1", "running2"]);
 		expect(getMessageText(getToolResult(h, "counter__run"))).toContain("running1\nrunning2\n");
-		const wait = await call("task__wait", { wait_ms: 300_000 });
+		const wait = await call("wait", { wait_ms: 300_000 });
 		expect(getMessageText(wait)).toContain(`${task_id} (counter__run) running, needs input`);
 		expect(getMessageText(wait)).not.toContain("running1");
 		expect(getMessageText(await call("counter__send", { task_id, input: "yes" }))).toBe("Input accepted.");
@@ -303,8 +303,8 @@ describe("one operation, one managed task", () => {
 		expect(notifications(h)[0]).toContain("running3\nrunning4\nrunning5\nCounted 5.");
 		expect(notifications(h)[0]).not.toContain("running1");
 		expect((await call("counter__send", { task_id, input: "yes" })).isError).toBe(true);
-		expect(getMessageText(await call("task__cancel", { task_id }))).toBe(`Task ${task_id} already completed.`);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("cancel", { task_id }))).toBe(`Task ${task_id} already completed.`);
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("rejects invalid controls without consuming output, unblocking or restarting the counter", async () => {
@@ -319,7 +319,7 @@ describe("one operation, one managed task", () => {
 		for (const [name, args] of invalid) {
 			expect((await call(name, args)).isError).toBe(true);
 		}
-		expect(getMessageText(await call("task__wait", {}))).toContain(
+		expect(getMessageText(await call("wait", {}))).toContain(
 			`${task_id} (counter__run) running, needs input; counter__send; elapsed`,
 		);
 		expect(getMessageText(getToolResult(h, "counter__run"))).toContain("running1\nrunning2\n");
@@ -343,8 +343,8 @@ describe("one operation, one managed task", () => {
 		expect(getMessageText(receipt)).not.toContain("counter__send");
 		expect(getMessageText(receipt)).not.toContain("running1");
 		expect((await call("counter__send", { task_id, input: "yes" })).isError).toBe(true);
-		expect(getMessageText(await call("task__cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
-		expect(getMessageText(await call("task__cancel", { task_id }))).toBe(`Task ${task_id} already cancelled.`);
+		expect(getMessageText(await call("cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
+		expect(getMessageText(await call("cancel", { task_id }))).toBe(`Task ${task_id} already cancelled.`);
 		expect(notifications(h)).toEqual([]);
 	});
 
@@ -371,7 +371,7 @@ describe("one operation, one managed task", () => {
 		expect(child).not.toBe(root);
 		expect(getMessageText(getToolResult(h, "parent"))).not.toContain("running1");
 		expect((await call("counter__send", { task_id: root, input: "yes" })).isError).toBe(true);
-		const wait = await call("task__wait", {});
+		const wait = await call("wait", {});
 		expect(wait.isError).toBe(false);
 		expect(getMessageText(wait)).toContain(`${child} (counter__run) running, needs input; parent=${root}`);
 		expect(getMessageText(wait)).toContain("counter__send");
@@ -387,13 +387,13 @@ describe("one operation, one managed task", () => {
 				nestedCalls: { complete: true, calls: [{ name: "counter__run", status: "ok" }] },
 			},
 		});
-		expect(getMessageText(await call("task__wait", {}))).not.toContain(child);
+		expect(getMessageText(await call("wait", {}))).not.toContain(child);
 	});
 
 	it("cancels the entire subtree without delivering an independent child result", async () => {
 		await setup({ extensionFactories: [parent] });
 		const { root, child } = await paused("parent");
-		const ack = await call("task__cancel", { task_id: root });
+		const ack = await call("cancel", { task_id: root });
 		expect(getMessageText(ack)).toBe(`Task ${root} cancelled.`);
 		expect(notifications(h)).toEqual([]);
 		const inputs = convertToLlm(h.session.messages)
@@ -404,7 +404,7 @@ describe("one operation, one managed task", () => {
 				`<task-notification type="input" task_id="${child}" tool="counter__run" root_task_id="${root}">`,
 			),
 		);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect((await call("counter__send", { task_id: child, input: "yes" })).isError).toBe(true);
 	});
 
@@ -413,7 +413,7 @@ describe("one operation, one managed task", () => {
 			initialActiveToolNames: [...controls, "codemode"],
 			extensionFactories: [createCodemodeExtension()],
 		});
-		await call("task__wait", {});
+		await call("wait", {});
 		const script = h.session.agent.state.tools.find((tool) => tool.name === "codemode");
 		if (!script) throw new Error("Missing Codemode");
 		const result = await executeToolDirect(script, {
@@ -430,7 +430,7 @@ describe("one operation, one managed task", () => {
 		expect(result.isError).toBe(true);
 		expect(getMessageText(result)).toContain("counter__send");
 		expect(notifications(h, "task-input")).toEqual([]);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("reports a missing child function when only the parent was enabled", async () => {
@@ -444,11 +444,11 @@ describe("one operation, one managed task", () => {
 		await setup();
 		const { root: task_id } = await paused();
 		h.session.setActiveToolsByName([...controls, "counter__send"]);
-		expect(getMessageText(await call("task__wait", {}))).toContain(
+		expect(getMessageText(await call("wait", {}))).toContain(
 			`${task_id} (counter__run) running, needs input; counter__send; elapsed`,
 		);
 		h.session.setActiveToolsByName(controls);
-		expect(getMessageText(await call("task__wait", {}))).not.toContain("counter__send");
+		expect(getMessageText(await call("wait", {}))).not.toContain("counter__send");
 		h.session.setActiveToolsByName([...controls, ...functions]);
 		await call("counter__send", { task_id, input: "yes" });
 		expect(notifications(h)).toHaveLength(1);
@@ -470,9 +470,9 @@ describe("one operation, one managed task", () => {
 		expect((await call("counter__other", { task_id })).isError).toBe(true);
 		register("counter__send");
 		expect((await call("counter__send", { task_id })).isError).toBe(true);
-		expect(getMessageText(await call("task__wait", {}))).not.toContain("counter__send");
+		expect(getMessageText(await call("wait", {}))).not.toContain("counter__send");
 		expect(notifications(h)).toEqual([]);
-		expect((await call("task__cancel", { task_id })).isError).toBe(false);
+		expect((await call("cancel", { task_id })).isError).toBe(false);
 	});
 
 	it("revokes delegated actions if the starter itself is replaced", async () => {
@@ -482,10 +482,10 @@ describe("one operation, one managed task", () => {
 		if (!starter) throw new Error("Missing counter__run");
 		counterApi.registerTool({ ...starter });
 		expect((await call("counter__send", { task_id, input: "yes" })).isError).toBe(true);
-		expect(getMessageText(await call("task__wait", {}))).toContain(
+		expect(getMessageText(await call("wait", {}))).toContain(
 			`${task_id} (counter__run) running, needs input; elapsed`,
 		);
-		expect((await call("task__cancel", { task_id })).isError).toBe(false);
+		expect((await call("cancel", { task_id })).isError).toBe(false);
 	});
 
 	it("uses the existing Codemode pipeline without exposing wait or nested yield options", async () => {
@@ -509,8 +509,8 @@ describe("one operation, one managed task", () => {
 
 	it.each([
 		"tools.task.list({})",
-		"tools.task.wait({})",
-		'tools.task.cancel({task_id:"task_missing"})',
+		"tools.wait({})",
+		'tools.cancel({task_id:"task_missing"})',
 		'tools.counter.read({task_id:"task_missing"})',
 		'tools.counter.send({task_id:"task_missing",input:"yes"})',
 		"tools.counter.run({wait_ms:5000})",
@@ -542,7 +542,7 @@ describe("one operation, one managed task", () => {
 		]);
 		await h.session.prompt("show available tools");
 		expect(declared).toEqual([...controls, "codemode", "counter__send", "parent"]);
-		expect(prompt).toContain("call task__wait on its own");
+		expect(prompt).toContain("call wait on its own");
 		const codemode = getCurrentTools(h.session.messages).find((tool) => tool.name === "codemode");
 		expect(codemode?.description).toContain(
 			"wait for their final results and cannot run independently in the background",
@@ -555,7 +555,7 @@ describe("one operation, one managed task", () => {
 
 		// The child starter is hidden in this mode, but its designated model controls are not.
 		const { child } = await paused("parent");
-		expect(getMessageText(await call("task__wait", {}))).toContain("counter__send");
+		expect(getMessageText(await call("wait", {}))).toContain("counter__send");
 		await call("counter__send", { task_id: child, input: "yes" });
 		expect(notifications(h)).toEqual([expect.stringContaining("parent finished")]);
 	});

@@ -16,7 +16,7 @@ import { createHarness, getMessageText, getToolResult, type Harness } from "./ha
 import { expireWait } from "./task-fixtures.ts";
 
 const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
-const tools = ["codemode*", "task__*", "counter__*", "bash", "gate"];
+const tools = ["codemode*", "wait", "cancel", "counter__*", "bash", "gate"];
 let h: Harness;
 let release: PromiseWithResolvers<void>;
 
@@ -121,29 +121,29 @@ describe("Codemode task controls", () => {
 		await setup();
 		const result = await call("codemode", { code: "return await api()" });
 		expect(getMessageText(result)).toMatch(/^tools\.bash$/m);
-		expect(getMessageText(result)).not.toMatch(/codemode|__read|__send|task__/);
+		expect(getMessageText(result)).not.toMatch(/codemode|__read|__send|tools\.(wait|cancel)/);
 		const declarations = getCurrentTools(h.session.messages);
 		const script = declarations.find((tool) => tool.name === "codemode");
 		expect(script?.description).toContain('// @options: {"max_output_tokens": 10000}');
 		expect(script?.description).toContain("30 seconds");
 		expect(script?.description).not.toMatch(/wait_ms|timeout_ms|5000–300000/);
 		expect(script?.parameters).toMatchObject({ required: ["code"], additionalProperties: false });
-		expect(declarations.find((tool) => tool.name === "task__wait")?.parameters).toHaveProperty("properties.wait_ms");
+		expect(declarations.find((tool) => tool.name === "wait")?.parameters).toHaveProperty("properties.wait_ms");
 		expect((await call("codemode", { code: "return 1", wait_ms: 5000 })).isError).toBe(true);
 		expect(declarations.map((tool) => tool.name).sort()).toEqual([
 			"bash",
+			"cancel",
 			"codemode",
 			"counter__run",
 			"counter__send",
 			"gate",
-			"task__cancel",
-			"task__wait",
+			"wait",
 		]);
 		for (const name of ["codemode__read", "bash__read", "counter__read", "task__list"]) {
 			expect(h.session.getToolDefinition(name)).toBeUndefined();
 		}
 		expect((await call("codemode", { code: 'return tools.codemode__read({task_id:"T"})' })).isError).toBe(true);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("reads script items once, shows real child IDs, and leaves the child's entire result to the script", async () => {
@@ -167,7 +167,7 @@ describe("Codemode task controls", () => {
 		expect(getMessageText(receipt)).toContain("<console_output>\none\n</console_output>");
 		expect(getMessageText(receipt)).not.toMatch(/running[12]|pause_at|interval_ms/);
 		expect(receipt.content.filter((item) => item.type === "image")).toHaveLength(1);
-		const next = await call("task__wait", {});
+		const next = await call("wait", {});
 		expect(getMessageText(next)).toContain(`${child} (counter__run) running, needs input; parent=${task_id}`);
 		expect(getMessageText(next)).toContain("counter__send");
 		expect(getMessageText(next)).not.toMatch(/before|console_output|running[12]/);
@@ -180,13 +180,13 @@ describe("Codemode task controls", () => {
 		expect(final).toMatchObject({
 			details: { nestedCalls: { complete: true, calls: [{ name: "counter__run", status: "ok" }] } },
 		});
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 	});
 
 	it("yields at 30 seconds without timing out the script and allows a shorter follow-up wait", async () => {
 		await setup();
 		const task_id = await background('await tools.gate({secret:"do not show"}); return "done"');
-		const result = await expireWait(() => call("task__wait", { wait_ms: 5000 }));
+		const result = await expireWait(() => call("wait", { wait_ms: 5000 }));
 		expect(getMessageText(result)).toContain(`${task_id} (codemode) running`);
 		expect(getMessageText(result)).toMatch(/Running calls:\n {2}gate \([\d.]+s\)$/);
 		expect(getMessageText(result)).not.toMatch(/do not show|secret|No new output/);
@@ -205,8 +205,8 @@ describe("Codemode task controls", () => {
 		const rejected = await call("codemode", { code: 'store("discard", 2)' });
 		expect(rejected.isError).toBe(true);
 		expect(getMessageText(rejected)).toBe("Codemode concurrency limit reached (1/1).");
-		expect(getMessageText(await call("task__cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(getMessageText(await call("codemode", { code: "return 7" }))).toMatch(/\n7$/);
 		expect(store()).toEqual({});
 		expect(notices()).toEqual([]);
@@ -227,7 +227,7 @@ describe("Codemode task controls", () => {
 		await background('await tools.gate({}); void tools.counter.run({interval_ms:60000}); return "finished";');
 		release.resolve();
 		expect(getMessageText(await finalNotice())).toContain("finished");
-		expect(getMessageText(await call("task__wait", {}))).toBe("No background tasks to wait for.");
+		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(notices("task-input")).toEqual([]);
 	});
 
@@ -270,11 +270,11 @@ describe("Codemode task controls", () => {
 			await Promise.all([...Array.from({length:6},one), tools.gate({})]);
 		`);
 		await vi.waitFor(() => expect(started).toBe(4));
-		const progress = getMessageText(await expireWait(() => call("task__wait", { wait_ms: 5000 })));
+		const progress = getMessageText(await expireWait(() => call("wait", { wait_ms: 5000 })));
 		expect(progress).toContain("models.classify");
 		expect(progress).not.toMatch(/scorer|private/);
 		expect(progress.match(/task_\w+/g)).toEqual([task_id]);
-		expect(getMessageText(await call("task__cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
+		expect(getMessageText(await call("cancel", { task_id }))).toBe(`Task ${task_id} cancelled.`);
 		expect({ started, stopped }).toEqual({ started: 4, stopped: 4 });
 		expect(notices()).toHaveLength(0);
 	});
@@ -297,7 +297,7 @@ describe("Codemode task controls", () => {
 		});
 		expect(new Set(ids).size).toBe(2);
 		for (const child of ids) {
-			expect(getMessageText(await call("task__wait", {}))).toContain(child);
+			expect(getMessageText(await call("wait", {}))).toContain(child);
 			await call("counter__send", { task_id: child, input: "yes" });
 		}
 		expect(getMessageText(await finalNotice())).toContain("[[1],[1,2]]");
@@ -315,7 +315,7 @@ describe("Codemode task controls", () => {
 				h.eventsOfType("tool_execution_update").some((e) => getMessageText(e.partialResult).includes("early")),
 			).toBe(true),
 		);
-		const progress = getMessageText(await expireWait(() => call("task__wait", { wait_ms: 5000 })));
+		const progress = getMessageText(await expireWait(() => call("wait", { wait_ms: 5000 })));
 		expect(progress).not.toContain("early");
 		expect(progress).toContain(`${task_id} (codemode) running`);
 		const child = progress.match(/bash \((task_\w+),/)?.[1];
@@ -336,7 +336,7 @@ describe("Codemode output and store commits", () => {
 				}
 			});
 			pi.on("tool_result", (event) => {
-				if (event.toolName === "task__wait" && reject) {
+				if (event.toolName === "wait" && reject) {
 					reject = false;
 					return { isError: true, content: [{ type: "text", text: "wait rejected" }] };
 				}
@@ -346,7 +346,7 @@ describe("Codemode output and store commits", () => {
 			'// @options: {"max_output_tokens": 40}\ntext("x".repeat(1024)); text("twice"); await tools.gate({}); text("twice"); return "end";',
 		);
 		expect(getMessageText(getToolResult(h, "codemode"))).not.toContain("twice");
-		const wait = () => call("task__wait", { wait_ms: 5000 });
+		const wait = () => call("wait", { wait_ms: 5000 });
 		expect((await expireWait(wait)).isError).toBe(true);
 		const text = getMessageText(await expireWait(wait));
 		const path = text.match(/\[Full output: (.+)\]/)?.[1];
@@ -404,14 +404,14 @@ describe("Codemode output and store commits", () => {
 			normalize.mock.calls.some(([content]) => content.filter((part) => part.type === "image").length === 4),
 		).toBe(true);
 		expect(hooks).toEqual([]);
-		const next = await expireWait(() => call("task__wait", { wait_ms: 5000 }));
+		const next = await expireWait(() => call("wait", { wait_ms: 5000 }));
 		expect(next.content.filter((part) => part.type === "image")).toHaveLength(1);
 		expect(getMessageText(next)).toContain("after pictures");
 		release.resolve();
 		const final = getMessageText(await finalNotice());
 		expect(final).toContain("Script completed");
 		expect(final).not.toMatch(/Output:|Image saved|after pictures/);
-		expect(hooks).toEqual(["task__wait", "gate", "codemode"]);
+		expect(hooks).toEqual(["wait", "gate", "codemode"]);
 	});
 
 	it("commits a successful direct SDK script without an orphan receipt", async () => {
@@ -429,7 +429,7 @@ describe("Codemode output and store commits", () => {
 		await background(
 			'store("same", "A"); store("removed", undefined); await tools.gate({}); return [load("same"),load("later") ?? "missing"];',
 		);
-		await expireWait(() => call("task__wait", { wait_ms: 5000 }));
+		await expireWait(() => call("wait", { wait_ms: 5000 }));
 		expect(store()).toEqual({});
 		await call("codemode", { code: 'store("same", "B"); store("later",1); store("removed",true);' });
 		expect(store()).toEqual({ same: "B", later: 1, removed: true });

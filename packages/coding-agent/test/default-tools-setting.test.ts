@@ -13,7 +13,6 @@ import { createAllToolDefinitions } from "../src/core/tools/index.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
 
-const sortedDefaults = [...DEFAULT_TOOL_NAMES].sort();
 const removeDefaults = DEFAULT_TOOL_NAMES.map((name) => `-${name}`);
 
 // Only these tests opt into the old SDK factories. Names in settings alone install nothing.
@@ -74,7 +73,7 @@ describe("defaultTools setting", () => {
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", ...sortedDefaults, "write"]);
+		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", ...DEFAULT_TOOL_NAMES, "write"].sort());
 		expect(session.getActiveToolNames()).toEqual(["grep", "find"]);
 		expect(session.systemPrompt).toContain("- grep:");
 		expect(session.systemPrompt).not.toContain("- read:");
@@ -288,7 +287,7 @@ describe("defaultTools setting", () => {
 			const excluded = await createFileSession({ excludeTools: ["grep"] });
 			writeSettings({ defaultTools: ["+grep", "+inactive_tool"] });
 			await excluded.reload();
-			expect(excluded.getActiveToolNames().sort()).toEqual(["inactive_tool", ...sortedDefaults]);
+			expect(excluded.getActiveToolNames().sort()).toEqual(["inactive_tool", ...DEFAULT_TOOL_NAMES].sort());
 			excluded.dispose();
 		});
 	});
@@ -365,17 +364,19 @@ describe("defaultTools setting", () => {
 
 		it("restores the recorded loadout and adds session controls that did not exist yet", async () => {
 			const session = await resume(createChangedSession());
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["grep", "inactive_tool", "read", ...DEFAULT_TOOL_NAMES].sort(),
+			);
 			session.dispose();
 		});
 
 		it("keeps an explicitly removed session control inactive on resume and reload", async () => {
 			const manager = createRecordedSession([...DEFAULT_TOOL_NAMES, "read"]);
-			recordLoadoutChange(manager, [], ["task__cancel"]);
+			recordLoadoutChange(manager, [], ["cancel"]);
 			const session = await resume(manager);
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "task__wait"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "wait"]);
 			await session.reload();
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "task__wait"]);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "wait"]);
 			session.dispose();
 		});
 
@@ -383,7 +384,9 @@ describe("defaultTools setting", () => {
 		it("activates extension tools the transcript never added or removed", async () => {
 			// Tools registered inactive stay inactive.
 			const session = await resume(createRecordedSession(["read", "grep"]));
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "grep", "read", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["active_tool", "grep", "read", ...DEFAULT_TOOL_NAMES].sort(),
+			);
 			session.dispose();
 		});
 
@@ -392,7 +395,9 @@ describe("defaultTools setting", () => {
 			const kept = sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
 			sessionManager.appendCompaction("summary", kept, 1000);
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["grep", "inactive_tool", "read", ...DEFAULT_TOOL_NAMES].sort(),
+			);
 			session.dispose();
 		});
 
@@ -404,10 +409,10 @@ describe("defaultTools setting", () => {
 			const target = sessionManager.appendMessage({ role: "user", content: "first", timestamp: Date.now() });
 			recordLoadoutChange(sessionManager, ["grep"], ["active_tool"]);
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...DEFAULT_TOOL_NAMES].sort());
 
 			await session.navigateTree(target, { summarize: false });
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", ...DEFAULT_TOOL_NAMES].sort());
 			session.dispose();
 		});
 
@@ -438,7 +443,7 @@ describe("defaultTools setting", () => {
 			const session = await resume(createChangedSession(), {
 				excludeTools: ["inactive_tool"],
 			});
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...DEFAULT_TOOL_NAMES].sort());
 			session.dispose();
 		});
 
@@ -456,7 +461,9 @@ describe("defaultTools setting", () => {
 			const session = await resume(createChangedSession(), {
 				tools: ["-grep", "+write"],
 			});
-			expect(session.getActiveToolNames().sort()).toEqual(["inactive_tool", "read", ...sortedDefaults, "write"]);
+			expect(session.getActiveToolNames().sort()).toEqual(
+				["inactive_tool", "read", ...DEFAULT_TOOL_NAMES, "write"].sort(),
+			);
 			session.dispose();
 		});
 
@@ -464,7 +471,7 @@ describe("defaultTools setting", () => {
 			const sessionManager = SessionManager.inMemory(tempDir);
 			sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", ...sortedDefaults]);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", ...DEFAULT_TOOL_NAMES].sort());
 			session.dispose();
 		});
 	});
@@ -483,7 +490,7 @@ describe("defaultTools setting", () => {
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual(sortedDefaults);
+		).toEqual([...DEFAULT_TOOL_NAMES].sort());
 		expect(session.getActiveToolNames()).toEqual([]);
 		session.dispose();
 	});

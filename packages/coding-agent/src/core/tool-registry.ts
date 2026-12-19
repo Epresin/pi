@@ -24,16 +24,19 @@ export class SessionToolRegistry {
 	private readonly allowed?: (name: string) => boolean;
 	private readonly excluded?: (name: string) => boolean;
 	private readonly allowlistFiltersMcp: boolean;
+	private readonly inherited?: ReadonlyMap<string, ToolInfo>;
 
-	constructor(allowed?: readonly string[], excluded?: readonly string[]) {
+	constructor(allowed?: readonly string[], excluded?: readonly string[], inherited?: ReadonlyMap<string, ToolInfo>) {
 		if (allowed) this.allowed = createToolNameMatcher(allowed);
 		if (excluded) this.excluded = createToolNameMatcher(excluded);
 		this.allowlistFiltersMcp = allowed?.length === 0 || !!allowed?.some((entry) => entry.startsWith("mcp__"));
+		this.inherited = inherited;
 	}
 
 	/** A nonempty allowlist without MCP entries keeps MCP tools registered for codemode and tool_search. */
 	isAllowed(name: string): boolean {
 		if (this.excluded?.(name)) return false;
+		if (this.inherited) return this.inherited.has(name);
 		return !this.allowed || this.allowed(name) || (!this.allowlistFiltersMcp && isMcpToolName(name));
 	}
 
@@ -68,6 +71,14 @@ export class SessionToolRegistry {
 		for (const [name, registration] of registrations) {
 			if (!this.isAllowed(name)) continue;
 			const { definition } = registration;
+			// A child must not fall through to a different implementation or gain a wider exposure.
+			const inherited = this.inherited?.get(name);
+			if (
+				inherited &&
+				(inherited.sourceInfo.path !== registration.sourceInfo.path ||
+					inherited.exposure !== (definition.exposure ?? "direct"))
+			)
+				continue;
 			if (changed && this.getDefinition(name) !== definition) changed.add(name);
 			const tool = wrapRegisteredTool(registration, runner);
 			entries.set(name, {
@@ -142,6 +153,7 @@ export class SessionToolRegistry {
 	private isActivatable(definition: ToolDefinition): boolean {
 		if (definition.exposure === "hidden") return false;
 		const { name } = definition;
+		if (this.inherited && !this.allowed?.(name)) return false;
 		if (!this.allowed || this.allowed(name) || !isMcpToolName(name)) return true;
 		return (definition.exposure ?? "direct") !== "direct" && this.entries.has("tool_search");
 	}

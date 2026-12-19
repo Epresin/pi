@@ -42,11 +42,11 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `defaultTools` | `string[]` | `task__wait`, `task__cancel` | Initial selection among registered tools. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables session defaults but not extension or SDK tools that activate on registration. |
-| `codemode.mode` | `"on"` \| `"only"` | `"on"` | `on` keeps direct declarations. `only` moves active direct tools into the `codemode` prompt section so the model calls them through scripts. Model-only tools such as `task__wait` remain declared to the model. |
+| `defaultTools` | `string[]` | `wait`, `cancel` | Initial selection among registered tools. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables session defaults but not extension or SDK tools that activate on registration. |
+| `codemode.mode` | `"on"` \| `"only"` | `"on"` | `on` keeps direct declarations. `only` moves active direct tools into the `codemode` prompt section so the model calls them through scripts. Model-only tools such as `wait` remain declared to the model. |
 | `codemode.inlineBudget` | number | `0` | Estimated tokens (characters / 4) the `codemode` prompt section may spend on tool declarations. Tools that do not fit are named, or only their namespace is listed, and scripts look up their APIs with `api()`. |
 
-Use exact names in `defaultTools`. For example, `["-task__cancel"]` keeps `task__wait`. The CLI registers `read`, `edit`, `write`, `bash`, `web_run`, `codemode` and `tool_search` inactive. Use `["+read", "+edit", "+write"]` to add the file tools, `["+bash"]` for non-interactive Bash or `["+web_run"]` for [web search](cli.md#web-search). Tool names in settings do not install tools.
+Use exact names in `defaultTools`. For example, `["-cancel"]` keeps `wait`. The CLI registers `read`, `edit`, `write`, `bash`, `web_run`, `codemode`, `subagent` and `tool_search` inactive. Use `["+read", "+edit", "+write"]` to add the file tools, `["+bash"]` for non-interactive Bash, `["+web_run"]` for [web search](cli.md#web-search) or `["+subagent"]` for [delegation](cli.md#subagents). Tool names in settings do not install tools.
 
 A list of only `+name` and `-name` entries changes the inherited selection instead of replacing it. For example, this enables `codemode` next to the default tools:
 
@@ -164,7 +164,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
 
-The built-in extensions are named `builtin:mcp`, `builtin:llama.cpp`, `builtin:read`, `builtin:edit`, `builtin:write`, `builtin:bash`, `builtin:web-run`, `builtin:codemode`, and `builtin:tool-search` in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
+The built-in extensions are named `builtin:mcp`, `builtin:llama.cpp`, `builtin:read`, `builtin:edit`, `builtin:write`, `builtin:bash`, `builtin:web-run`, `builtin:codemode`, `builtin:subagent`, and `builtin:tool-search` in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
 
 ## Updates and warnings
 

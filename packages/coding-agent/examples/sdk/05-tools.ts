@@ -15,7 +15,7 @@ const cwd = process.cwd();
 const { session } = await createAgentSession({
 	cwd,
 	customTools: [defineTool(createReadToolDefinition(cwd)), defineTool(createFindToolDefinition(cwd))],
-	tools: ["task__*", "read", "find"],
+	tools: ["wait", "cancel", "read", "find"],
 	sessionManager: SessionManager.inMemory(cwd),
 });
 

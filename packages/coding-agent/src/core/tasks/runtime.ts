@@ -2,10 +2,10 @@
 import type { AgentToolCallOutcome, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { ExecuteToolOptions } from "../extensions/types.ts";
 
-/** Fixed foreground window chosen by Bash and Codemode, independent of subsequent task__wait calls. */
+/** Fixed foreground window chosen by Bash and Codemode, independent of subsequent wait calls. */
 export const TASK_INITIAL_WAIT_MS = 30_000;
 
-/** Model-requested waits share bounds. The default here is for task__wait; starters choose their own. */
+/** Model-requested waits share bounds. The default here is for wait; starters choose their own. */
 export const TASK_WAIT_MS = { min: 5_000, default: 30_000, max: 300_000 } as const;
 
 /** Bounds the foreground cancellation call, never the lifetime of the work it stops. */
@@ -21,6 +21,8 @@ export function clampTaskWaitMs(ms: number): number {
 export interface TaskPolicy {
 	/** Wait after startup in ms. Zero yields immediately; omit to wait for completion. */
 	readonly yieldMs?: number;
+	/** Reuse this object's ID, not its execution. Direct model calls on the same tool and branch only. */
+	readonly key?: object;
 }
 
 interface TaskCallOptions extends ExecuteToolOptions {
@@ -56,6 +58,7 @@ export interface TaskProgress {
 
 /** Returning this object confirms startup. Settle `done` after cleanup; reject with work.signal.reason on cancellation. */
 export interface StartedTask<T> {
+	/** For keyed work, report recoverable errors through finish(). A rejection other than cancellation blocks reuse. */
 	done: Promise<T>;
 	/** The host samples a root on yield and wait timeout. No new output means no snapshot. */
 	progress?(signal: AbortSignal): TaskProgress | undefined | Promise<TaskProgress | undefined>;
@@ -63,6 +66,8 @@ export interface StartedTask<T> {
 	finish(value: T): TaskResult | Promise<TaskResult>;
 	/** Live operations: the starter may add or withdraw a handler as the work changes state. */
 	actions?: Readonly<Record<string, TaskAction>>;
+	/** Additional input through the starter itself, not a separately advertised control. */
+	onInput?: TaskAction;
 }
 
 export type TaskStarter<T, Details = unknown> = (work: TaskWork<Details>) => StartedTask<T> | Promise<StartedTask<T>>;
@@ -79,6 +84,8 @@ export interface ToolTasks<Details = unknown> {
 	run<T>(policy: TaskPolicy, start: TaskStarter<T, Details>): Promise<AgentToolResult<unknown>>;
 	/** Call a live task's action as its starter or the exact tool designated by the starter's taskControls. */
 	act(taskId: string, action: string, input?: unknown): Promise<AgentToolResult<unknown>>;
+	/** Deliver to this keyed starter's current run, or synchronously return undefined to check saved history. */
+	actIfRunning(taskId: string, input: unknown): Promise<AgentToolResult<unknown>> | undefined;
 	/** Internal inspection for direct tool invocations; not a registered model tool. */
 	list(): AgentToolResult<unknown>;
 	/** Wait for this task's cleanup, independently of notification delivery. */

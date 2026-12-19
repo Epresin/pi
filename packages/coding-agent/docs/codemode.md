@@ -18,7 +18,7 @@ A model call waits up to 30 seconds and returns immediately if the script finish
 
 ### Progress from a running script
 
-Enable Bash, Codemode and the task controls with `pi --tools 'task__*,bash,codemode'`. The running receipt and each `task__wait` timeout show new `text()`, `console.*` and `image()` items. They also list active calls with elapsed times and, for managed calls, their own task IDs. These snapshots do not include call arguments, tool results or stored values. Each progress update uses at most 10,000 estimated tokens of script text (less if `max_output_tokens` is smaller) and four images. Further images and following items remain pending.
+Enable Bash, Codemode and the task controls with `pi --tools 'wait,cancel,bash,codemode'`. The running receipt and each `wait` timeout show new `text()`, `console.*` and `image()` items. They also list active calls with elapsed times and, for managed calls, their own task IDs. These snapshots do not include call arguments, tool results or stored values. Each progress update uses at most 10,000 estimated tokens of script text (less if `max_output_tokens` is smaller) and four images. Further images and following items remain pending.
 
 ```js
 text("Starting build");
@@ -26,7 +26,7 @@ const build = await tools.bash({ command: "npm run build" });
 return build.exit_code;
 ```
 
-If the build is still running, the receipt shows `Starting build` and the Bash task ID. A subsequent wait timeout updates the elapsed time without repeating `Starting build`. The script receives the complete `build` value; only the exit code is returned to the model in this example. A completion notification wakes `task__wait` and arrives separately with any remaining items and the return value or error. Cancelling the script also stops its children and discards undelivered output.
+If the build is still running, the receipt shows `Starting build` and the Bash task ID. A subsequent wait timeout updates the elapsed time without repeating `Starting build`. The script receives the complete `build` value; only the exit code is returned to the model in this example. A completion notification wakes `wait` and arrives separately with any remaining items and the return value or error. Cancelling the script also stops its children and discards undelivered output.
 
 The result starts with `Script completed` or `Script failed`, the wall time, and the output. Text and image items appear in order, each on its own line. When the output has more than one text item (from `text()` or `return`), each starts with a `==> text N/M <==` line. `console` calls follow in one `<console_output>` block with one line per call. A failed script keeps its partial output, followed by `Script error:` and the error. Tool calls are real: calls made before a failure are not undone. Calls still running when the script ends are cancelled, and unawaited promises are discarded.
 
@@ -50,9 +50,9 @@ The result starts with `Script completed` or `Script failed`, the wall time, and
 
 ## Call tools
 
-Scripts see callable registrations, not every model tool. `codemode`, `task__wait`, and `task__cancel` are model-only, even in `only` mode. A nested call waits for its result. It cannot independently go into the background or return a running receipt.
+Scripts see callable registrations, not every model tool. `codemode`, `subagent`, `wait`, and `cancel` are model-only, even in `only` mode. A nested call waits for its result. It cannot independently go into the background or return a running receipt.
 
-With `pi --tools 'task__*,bash,codemode'`, a script can run a non-interactive command:
+With `pi --tools 'wait,cancel,bash,codemode'`, a script can run a non-interactive command:
 
 ```js
 const result = await tools.bash({ command: "echo ok; exit 7" });
@@ -61,7 +61,7 @@ return [result.output, result.exit_code, result.timed_out]; // ["ok\n", 7, false
 
 `bash` and `tools.bash` both take only `command`. For the script's return type use `await api("bash")`. In the [counter example](../design/validate-tasks.md), only a direct model call to `counter__run` accepts `wait_ms`, and `counter__send` is model-only.
 
-With `pi --tools 'task__*,read,edit,write,codemode'`, scripts can call `tools.read({path, offset, limit})`, `tools.edit({path, edits: [{oldText, newText}]})` and `tools.write({path, content})`. They take the same arguments as direct calls (`offset` and `limit` are optional) and do not create child tasks.
+With `pi --tools 'wait,cancel,read,edit,write,codemode'`, scripts can call `tools.read({path, offset, limit})`, `tools.edit({path, edits: [{oldText, newText}]})` and `tools.write({path, content})`. They take the same arguments as direct calls (`offset` and `limit` are optional) and do not create child tasks.
 
 Every tool the session can call is a method of `tools`, named by its identifier: characters that are not valid in a JavaScript identifier become `_`, so the MCP tool `mcp__dev-radius__search` is `tools.mcp__dev_radius__search`. A name that differs from exactly one tool's only in case and punctuation calls that tool (`tools.Bash` is `tools.bash`), since models trained on other harnesses write such names. Each method takes one object with the tool's arguments.
 
@@ -76,7 +76,7 @@ A call that fails, is blocked, or gets invalid arguments rejects with an `Error`
 
 ## Find tools
 
-Use `return await api()` to list the tools available to this script, grouped by namespace. This includes deferred tools but not model-only controls. For example, with `--tools 'task__*,bash,codemode'` and no other tools:
+Use `return await api()` to list the tools available to this script, grouped by namespace. This includes deferred tools but not model-only controls. For example, with `--tools 'wait,cancel,bash,codemode'` and no other tools:
 
 ```text
 tools.bash
@@ -284,6 +284,6 @@ for (const block of result.output) {
 
 - A script's VM has 256 MB of memory. Running out throws `InternalError: out of memory`; filter or aggregate large data instead of accumulating it.
 - At most 16 Codemode workers may be alive across all sessions in one Pi process. `PI_CODEMODE_MAX_WORKERS` can lower this limit. At capacity the call fails immediately, without creating a task or queuing a retry. Going into the background does not release a slot.
-- Workers keep their slots until they actually exit. On Bun a non-interruptible built-in can delay cancellation. `task__cancel` waits up to 60 seconds to confirm cleanup.
+- Workers keep their slots until they actually exit. On Bun a non-interruptible built-in can delay cancellation. `cancel` waits up to 60 seconds to confirm cleanup.
 - A script that waits on a promise that can never settle (no tool call pending) fails immediately, since there are no timers.
 - Scripts cannot start other `codemode` scripts.

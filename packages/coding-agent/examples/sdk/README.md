@@ -63,7 +63,7 @@ const { session } = await createAgentSession({ resourceLoader: loader, modelRunt
 // Register an optional file reader. A name on its own does not install a tool.
 const { session } = await createAgentSession({
   customTools: [defineTool(createReadToolDefinition(process.cwd()))],
-  tools: ["task__*", "read"],
+  tools: ["wait", "cancel", "read"],
   modelRuntime,
 });
 
@@ -93,7 +93,7 @@ const { session } = await createAgentSession({
   model,
   modelRuntime: customRuntime,
   resourceLoader,
-  tools: ["task__*", "my_tool"],
+  tools: ["wait", "cancel", "my_tool"],
   customTools: [myTool],
   sessionManager: SessionManager.inMemory(),
   settingsManager: SettingsManager.inMemory(),
@@ -117,7 +117,7 @@ await session.prompt("Hello");
 | `agentDir` | `~/.pi/agent` | Config directory |
 | `model` | From settings/first available | Model to use |
 | `thinkingLevel` | From settings/"off" | off, low, medium, high |
-| `tools` | Configured defaults (`task__wait`, `task__cancel`) plus active extension and SDK tools | Select registered tool names or modify the default selection with `+name` and `-name` |
+| `tools` | Configured defaults (`wait`, `cancel`) plus active extension and SDK tools | Select registered tool names or modify the default selection with `+name` and `-name` |
 | `customTools` | `[]` | Additional tool definitions |
 | `resourceLoader` | DefaultResourceLoader | Resource loader for extensions, skills, prompts, themes, and context files |
 | `sessionManager` | `SessionManager.create(cwd)` | Persistence |

@@ -415,6 +415,7 @@ export { type CodemodeExtensionOptions, createCodemodeExtension } from "./extens
 export type { CodemodeStoreEntryData, CodemodeToolDetails } from "./extensions/codemode/tool.ts";
 export type { LoadedMcpConfig, McpExposure, McpServerConfig, McpServerEntry } from "./extensions/mcp/config.ts";
 export { createMcpExtension, type McpExtensionOptions, type McpTransportFactory } from "./extensions/mcp/index.ts";
+export { createSubagentExtension } from "./extensions/subagent.ts";
 export { createTaskBashExtension } from "./extensions/task-bash.ts";
 export { createToolSearchExtension } from "./extensions/tool-search/index.ts";
 export { createWebRunExtension } from "./extensions/web-run.ts";
