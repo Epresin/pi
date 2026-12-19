@@ -97,7 +97,7 @@ If rebase conflicts occur:
 
 ## Issues and PRs
 
-See `CONTRIBUTING.md` for the contributor gate (auto-close workflows, `lgtm`/`lgtmi`, quality bar).
+See `CONTRIBUTING.md` for PRs against `epi` and upstream merges. EPI has no contributor allowlist.
 
 When reviewing PRs:
 
