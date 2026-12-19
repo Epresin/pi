@@ -82,6 +82,15 @@ function hydrationProblem(root, bytes) {
 	}
 }
 
+/** Build CI and EPI packages against the same verified revision as the checkout's Nix build. */
+export async function hydratePinnedCatalog(root) {
+	const pinPath = join(root, "nix/model-catalog.json");
+	const { revision } = JSON.parse(readFileSync(pinPath, "utf8"));
+	if (typeof revision !== "string" || !REVISION_RE.test(revision)) throw new Error(`Invalid pin in ${pinPath}`);
+	hydrateModelCatalogBytes(root, await fetchRevision(revision));
+	return revision;
+}
+
 /**
  * Pin the live model catalog for Nix builds. With `ifStale`, keep the current
  * pin while it still hydrates this checkout and has the same model groups as
@@ -128,10 +137,14 @@ export async function updateModelCatalogPin(root, { ifStale = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
 	const args = process.argv.slice(2);
-	if (args.length > 1 || (args.length === 1 && args[0] !== "--if-stale")) {
-		throw new Error("Usage: node scripts/update-model-catalog-pin.mjs [--if-stale]");
+	if (args.length > 1 || (args.length === 1 && !["--if-stale", "--hydrate-only"].includes(args[0]))) {
+		throw new Error("Usage: node scripts/update-model-catalog-pin.mjs [--if-stale | --hydrate-only]");
 	}
 	const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-	const { revision, updated } = await updateModelCatalogPin(root, { ifStale: args[0] === "--if-stale" });
-	console.log(`${updated ? "Pinned" : "Kept"} model catalog ${revision}`);
+	if (args[0] === "--hydrate-only") {
+		console.log(`Hydrated model catalog ${await hydratePinnedCatalog(root)}`);
+	} else {
+		const { revision, updated } = await updateModelCatalogPin(root, { ifStale: args[0] === "--if-stale" });
+		console.log(`${updated ? "Pinned" : "Kept"} model catalog ${revision}`);
+	}
 }
