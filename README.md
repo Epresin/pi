@@ -4,66 +4,69 @@
   </a>
 </p>
 <p align="center">
-  <a href="https://discord.com/invite/3cU7Bz4UPx"><img alt="Discord" src="https://img.shields.io/badge/discord-community-5865F2?style=flat-square&logo=discord&logoColor=white" /></a>
-  <a href="https://www.npmjs.com/package/@earendil-works/pi-coding-agent"><img alt="npm" src="https://img.shields.io/npm/v/@earendil-works/pi-coding-agent?style=flat-square" /></a>
+  <a href="https://github.com/Epresin/pi/releases/latest">EPI releases</a> ·
+  <a href="https://github.com/earendil-works/pi">Upstream Pi</a>
 </p>
 
-> New issues and PRs from new contributors are auto-closed by default. Maintainers review auto-closed issues daily. See [CONTRIBUTING.md](CONTRIBUTING.md).
+# EPI
 
-# Pi
-
-Pi is a minimal, extensible agent harness that you can make your own.
+EPI is a personal fork of Pi focused on the coding CLI, [session tasks](packages/coding-agent/design/validate-tasks.md) and [subagents](packages/coding-agent/docs/cli.md#subagents). Development and pull requests target `epi`. GitHub Actions builds and distributes tagged releases.
 
 Adapt Pi to your workflows, not the other way around. Customize Pi with [extensions](packages/coding-agent/docs/extensions.md), [skills](packages/coding-agent/docs/skills.md), [prompt templates](packages/coding-agent/docs/prompt-templates.md), and [themes](packages/coding-agent/docs/themes.md). Bundle them as [Pi packages](packages/coding-agent/docs/packages.md) and share via npm or git.
-
-Pi ships with powerful defaults but skips features like sub-agents and plan mode. Ask Pi to build what you want, or install a package that does it your way.
 
 Use Pi [interactively](packages/coding-agent/docs/usage.md), automate it in [print or JSON mode](packages/coding-agent/docs/cli.md), control it over [RPC](packages/coding-agent/docs/rpc.md), or build apps with the [Pi TypeScript SDK](packages/coding-agent/docs/sdk.md). See [OpenClaw](https://github.com/OpenClaw/OpenClaw) for a real-world integration.
 
 ## Getting started
 
-Install the command-line interface:
+EPI requires Node.js 22.19 or newer. The pi.dev installers and npm packages install upstream Pi, not EPI. If `pi --version` already shows an `-epr.` version installed from GitHub, update it with:
 
 ```bash
-curl -fsSL https://pi.dev/install.sh | sh
+pi update && pi --version
 ```
 
-On Windows:
-
-```shell
-powershell -c "irm https://pi.dev/install.ps1 | iex"
-```
-
-The installer pins all dependencies and updates Pi with `pi update`. Alternatively, install directly with npm, which does not pin transitive dependencies:
+For a first install on Linux or WSL, use the GitHub CLI. The last step uses the downloaded updater to install the latest release and set `~/.local/bin/pi`. If you already have a launcher there, back it up first. Put `~/.local/bin` on your `PATH`.
 
 ```bash
-npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cd "$work"
+  tag=$(gh release view -R Epresin/pi --json tagName --jq .tagName)
+  gh release download "$tag" -R Epresin/pi -p "epi-$tag.tar.gz" -p SHA256SUMS.txt
+  sha256sum -c SHA256SUMS.txt
+  tar -xzf "epi-$tag.tar.gz" --no-same-owner
+  node "epi-$tag/dist/bundle/cli.js" update --force
+)
 ```
 
-Pi requires Node.js 22.19 or newer. The macOS, Linux, and Windows installers can install it if needed. Pi does not require dependency lifecycle scripts for a normal npm installation.
-
-Start Pi in the directory where you want it to work:
+Clean sessions start with `wait` and `cancel`. To enable the file tools, non-interactive Bash, Codemode, web search and delegation, start a new session in your project:
 
 ```bash
-cd /path/to/project
-pi
+pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
 ```
 
-For a built-in AI provider, run `/login` inside Pi to connect a subscription or API key. Then give Pi a task.
+Use `/login` to connect a provider. `web_run` uses `/login openai-codex`. To keep this selection, add [`defaultTools`](packages/coding-agent/docs/settings.md#tools) to `~/.pi/agent/settings.json` without replacing your other settings:
 
-See the [documentation](https://pi.dev/docs/latest) for full setup and usage instructions, or [visit pi.dev](https://pi.dev) for demos.
+```json
+{
+  "defaultTools": ["read", "write", "edit", "bash", "codemode", "web_run", "subagent", "wait", "cancel"]
+}
+```
+
+Start a new session after changing the selection. Updates preserve settings and extensions. An old extension can still enable its own tools. Personal [themes](packages/coding-agent/docs/themes.md) belong in `~/.pi/agent/themes/`, not in a versioned release directory.
 
 ## Run with Nix
 
 ```bash
-nix run github:earendil-works/pi/stable
+nix run github:Epresin/pi/stable
 ```
 
-`stable` points at the latest release. Install it with `nix profile add github:earendil-works/pi/stable` and update with `nix profile upgrade pi`. Use a release tag such as `github:earendil-works/pi/v1.0.0` to pin a version, or `github:earendil-works/pi` for unreleased changes on `main`. Nix builds Pi from source.
+`stable` follows EPI releases that pass the Nix builds on x86-64 Linux, ARM64 Linux and ARM64 macOS. Install with `nix profile add github:Epresin/pi/stable` and update through Nix, not `pi update`. Use `github:Epresin/pi/epi` for the development branch.
 
 Supports ARM64 and x86-64 on Linux and macOS. Use `nix build .` or `nix run .` to build or run your checkout.
 
-Nix builds are offline, so the bundled model data comes from a pi.dev model catalog revision pinned in `nix/model-catalog.json`. At runtime, Pi still overlays newer catalog data from pi.dev as usual. The Nix workflow replaces the pin on `main` when it no longer matches the checkout, for example after a provider is added or gains a new model type. To refresh it by hand:
+Nix and release builds use the pi.dev model catalog revision pinned in `nix/model-catalog.json`. At runtime, Pi can overlay newer catalog data. After an upstream merge, refresh the pin if needed and review the change before releasing:
 
 ```bash
 npm run update:model-catalog-pin
@@ -99,7 +102,7 @@ If you need stronger boundaries, containerize or sandbox Pi. See [packages/codin
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [AGENTS.md](AGENTS.md) for project-specific rules (for both humans and agents).  Longer term plans for Pi can also be found in [RFCs](https://rfc.earendil.com/keyword/pi).
+Open a PR against `epi` without a prior issue or approval. See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for checks and [the release guide](.pi/skills/release.md) for publishing.
 
 ## Development
 
@@ -154,9 +157,9 @@ writes transitive overrides to `package.json` for npm or `pnpm-workspace.yaml`
 for pnpm. Keep the artifact directory available while installing or updating
 the consumer. Re-run both commands after changing Pi source.
 
-## Building standalone binaries from release source
+## Building upstream standalone binaries from release source
 
-GitHub releases include a versioned source archive covered by the release's `SHA256SUMS` file. Extract it and run the same build script used for the official standalone binaries:
+Upstream Pi releases include a versioned source archive covered by `SHA256SUMS`. This is different from the EPI CLI bundle and `SHA256SUMS.txt`. To build an upstream source archive:
 
 ```bash
 VERSION="<release-version>"
@@ -171,12 +174,12 @@ The archive includes release model data and native prebuilds. `--offline-model-d
 
 We treat npm dependency changes as reviewed code changes.
 
-- Direct external dependencies are pinned to exact versions. Internal workspace packages remain version-ranged.
+- Direct registry dependencies, including internal workspace packages, are pinned to exact versions.
 - `.npmrc` sets `save-exact=true` and `min-release-age=2` to avoid same-day dependency releases during npm resolution.
 - `package-lock.json` is the dependency ground truth. Pre-commit blocks accidental lockfile commits unless `PI_ALLOW_LOCKFILE_CHANGE=1` is set.
 - `npm run check` verifies pinned direct deps, native TypeScript import compatibility, and the generated coding-agent install lock.
 - The pi.dev installer installs from `packages/coding-agent/install-lock/`, generated from the root lockfile, to pin transitive deps. The npm package does not pin transitive deps.
-- Local release smoke tests and npm publication use the same tarball packer; npm publishes the validated tarballs rather than repacking workspace directories.
+- EPI uses `scripts/package-epi.sh` for local verification and GitHub Releases. The updater checks the archive digest and the extracted version before activating it.
 - Local release installs, documented npm installs, and `pi update --self` use `--ignore-scripts` where supported.
 - CI installs with `npm ci --ignore-scripts`, and a scheduled GitHub workflow runs `npm audit --omit=dev` plus `npm audit signatures --omit=dev`.
 - Install lock generation has an explicit allowlist for dependency lifecycle scripts; new lifecycle-script deps fail checks until reviewed.

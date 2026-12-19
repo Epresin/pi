@@ -8,11 +8,9 @@
   <a href="https://www.npmjs.com/package/@earendil-works/pi-coding-agent"><img alt="npm" src="https://img.shields.io/npm/v/@earendil-works/pi-coding-agent?style=flat-square&logo=npm&logoColor=white" /></a>
 </p>
 
-> New issues and PRs from new contributors are closed automatically. Maintainers review closed submissions daily. See [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTING.md).
+# EPI
 
-# Pi
-
-> **EPI-test source checkout:** A clean session enables only `wait` and `cancel`. Run `./pi-test.sh --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'` from the repository root to add file tools, non-interactive Bash, Codemode, web search and [subagents](docs/cli.md#subagents). See the [Task walkthrough](design/validate-tasks.md) for examples. The published installers below install upstream Pi.
+> **[Install EPI from GitHub](https://github.com/Epresin/pi/tree/epi#getting-started)** and update it with `pi update`. A clean session enables only `wait` and `cancel`. Run `pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'` to enable the file tools, Bash, Codemode, web search and [subagents](docs/cli.md#subagents). See the [task walkthrough](https://github.com/Epresin/pi/blob/epi/packages/coding-agent/design/validate-tasks.md) for examples.
 
 Pi is a minimal, extensible agent harness that you can make your own.
 
@@ -22,7 +20,7 @@ Upstream Pi ships with powerful defaults but skips features like sub-agents and 
 
 Use Pi [interactively](docs/usage.md), automate it in [print or JSON mode](docs/cli.md), control it over [RPC](docs/rpc.md), or build apps with the [Pi TypeScript SDK](docs/sdk.md). See [OpenClaw](https://github.com/OpenClaw/OpenClaw) for a real-world integration.
 
-## Getting started
+## Installing upstream Pi instead of EPI
 
 Install the command-line interface:
 
@@ -75,7 +73,7 @@ To publish sessions, use [`badlogic/pi-share-hf`](https://github.com/badlogic/pi
 Clone the repository, install its dependencies, and run Pi from source:
 
 ```bash
-git clone https://github.com/earendil-works/pi
+git clone --branch epi https://github.com/Epresin/pi
 cd pi
 npm install --ignore-scripts
 ./pi-test.sh
@@ -90,7 +88,7 @@ npm run check
 ./test.sh
 ```
 
-Read [CONTRIBUTING.md](https://github.com/earendil-works/pi/blob/main/CONTRIBUTING.md) before opening an issue or pull request. It defines the contribution gate, issue quality bar, and required checks. Read [AGENTS.md](https://github.com/earendil-works/pi/blob/main/AGENTS.md) for repository-specific implementation, testing, dependency, and release rules.
+Pull requests target `epi`. See [CONTRIBUTING.md](https://github.com/Epresin/pi/blob/epi/CONTRIBUTING.md) and [AGENTS.md](https://github.com/Epresin/pi/blob/epi/AGENTS.md) for repository-specific rules.
 
 ## License
 

@@ -1,0 +1,39 @@
+name: Check Model Catalog
+
+# Check exactly the commit recorded on the run. EPI never publishes to pi.dev.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Generate and validate model catalog JSON
+        run: |
+          npm run generate:model-catalog
+          npm run check:model-catalog
+
+      # The compatibility check uses git archive on the source tag of the npm release.
+      - name: Check compatibility with the latest upstream pi-ai
+        run: |
+          version="$(npm view @earendil-works/pi-ai version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git fetch --no-tags --depth=1 https://github.com/earendil-works/pi.git "refs/tags/v$version:refs/tags/v$version"
+          npm run check:model-catalog-compat
