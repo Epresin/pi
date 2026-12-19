@@ -27,7 +27,9 @@ import {
 	type WarningSettings,
 } from "../../../core/settings-manager.ts";
 import {
+	CODEX_THEME_NAME,
 	getSettingsListTheme,
+	isAdaptiveTheme,
 	parseAutoThemeSetting,
 	SYSTEM_THEME_NAME,
 	type TerminalTheme,
@@ -245,24 +247,23 @@ function themeItems(availableThemes: string[], currentTheme: string): SelectItem
 		value: name,
 		label: `${name === currentTheme ? "✓ " : "  "}${name}`,
 		...(name === SYSTEM_THEME_NAME ? { description: "Theme created from your terminal's colors" } : {}),
+		...(name === CODEX_THEME_NAME ? { description: "Codex colors adapted to your terminal" } : {}),
 	}));
 }
 
 const AUTOMATIC_THEME_VALUE = "/";
 
-/** The system theme comes first, then automatic mode, then the remaining themes. */
+/** Adaptive themes come first, then automatic mode, then the remaining themes. */
 function singleModeThemeItems(availableThemes: string[], currentTheme: string): SelectItem[] {
 	const items = themeItems(availableThemes, currentTheme);
-	const systemIndex = items.findIndex((item) => item.value === SYSTEM_THEME_NAME);
-	const system = systemIndex === -1 ? [] : items.splice(systemIndex, 1);
 	return [
-		...system,
+		...items.filter((item) => isAdaptiveTheme(item.value)),
 		{
 			value: AUTOMATIC_THEME_VALUE,
 			label: "  automatic",
 			description: "Use separate themes for light and dark terminal appearance",
 		},
-		...items,
+		...items.filter((item) => !isAdaptiveTheme(item.value)),
 	];
 }
 
@@ -342,7 +343,7 @@ class ThemeSubmenu extends Container {
 		this.mode = "single";
 		const menu = new SelectSubmenu(
 			"Theme",
-			"Select a theme, or choose automatic to follow terminal appearance.",
+			"Select a theme, or choose automatic to use separate light and dark themes.",
 			singleModeThemeItems(this.availableThemes, this.singleTheme),
 			this.singleTheme,
 			(value) => {

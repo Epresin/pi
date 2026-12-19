@@ -1,17 +1,21 @@
 # Customize Pi with themes
 
-Themes control the colors Pi uses in interactive mode and HTML exports. Pi includes the `system`, `dark`, and `light` themes. You can select one theme, follow your terminal's light or dark appearance, or create your own palette.
+Themes control the colors Pi uses in interactive mode and HTML exports. The built-in themes are `codex-theme` (default), `system`, `dark`, and `light`. You can also create your own palette.
 
 ## Use your terminal's colors
 
-The `system` theme is the default. It builds Pi's colors from your terminal's theme, so Pi matches the terminal instead of bringing its own palette:
+`codex-theme` adapts to your terminal without requiring a light/dark pair. It uses a blue accent, shades submitted messages relative to the terminal background, and switches syntax colors between Mocha and Latte palettes. It keeps the terminal foreground where readable and adjusts text colors against the actual panels, including on 256-color terminals.
+
+The theme is independent of the [compact tool layout](usage.md#follow-pis-work) provided by `builtin:codex-ui`. You can switch themes without changing the layout, or disable extensions without losing the theme.
+
+Choose `system` for Pi's original adaptive colors. It builds the palette that `codex-theme` uses for status colors, thinking-level borders and other shared roles:
 
 - Pi queries the terminal's default foreground and background colors and its 16 ANSI colors.
 - Each Pi color takes its hue from one ANSI color, for example errors from red and links from blue.
 - Pi sets each color's lightness so that it stands out from the background by a minimum contrast. Body text keeps at least a 4.5:1 WCAG contrast ratio on the background and every panel.
 - When the terminal switches between light and dark, Pi queries the colors again and rebuilds the theme.
 
-The theme adapts to what the terminal reports:
+Both themes use the same terminal detection:
 
 | Terminal reports | Result |
 |---|---|
@@ -19,7 +23,7 @@ The theme adapts to what the terminal reports:
 | Background only | Pi's own hues, placed for the actual background. |
 | Nothing | ANSI color indices and the terminal's default colors, which the terminal renders itself. Secondary text is faint, and panels have no background color. |
 
-Pi asks the terminal for its colors when it starts. Terminals usually answer within a few milliseconds, and Pi waits at most 100 ms before showing the startup header. If the terminal does not answer in time, Pi uses the ANSI color fallback, and it still applies the colors if they arrive later, for example over a slow SSH connection. `system` is a reserved name: a custom theme with that name is ignored.
+Pi asks the terminal for its colors when it starts. Terminals usually answer within a few milliseconds, and Pi waits at most 100 ms before showing the startup header. If the terminal does not answer in time, both adaptive themes use the same ANSI fallback. Pi still applies colors that arrive later, for example over a slow SSH connection. The names `codex-theme` and `system` are reserved: custom themes with those names are ignored.
 
 <a id="selecting-a-theme"></a>
 
@@ -35,7 +39,7 @@ The selection is saved as the `theme` [setting](settings.md#terminal-and-display
 }
 ```
 
-Without a `theme` setting, Pi uses `system`.
+Without a `theme` setting, Pi uses `codex-theme`. An existing selection takes precedence over the default.
 
 Automatic mode stores the light theme first and the dark theme second:
 
@@ -45,11 +49,13 @@ Automatic mode stores the light theme first and the dark theme second:
 }
 ```
 
-Pi decides whether the terminal is light or dark from its reported background and foreground colors. If the terminal does not report its background, Pi uses the terminal's light/dark notification, then the `COLORFGBG` environment variable, then dark. The same decision picks the theme of a light/dark pair and the appearance of `system`. When automatic mode is active, Pi changes themes when the terminal reports an appearance change. Theme names cannot contain `/` because Pi reserves it for this setting format.
+Pi decides whether the terminal is light or dark from its reported background and foreground colors. If the terminal does not report its background, Pi uses the terminal's light/dark notification, then the `COLORFGBG` environment variable, then dark. The same decision picks the theme of a light/dark pair and the appearance of both adaptive themes. When automatic mode is active, Pi changes themes when the terminal reports an appearance change. Theme names cannot contain `/` because Pi reserves it for this setting format.
 
 Use `--use-theme` to choose the initial theme for one invocation without changing the saved setting:
 
 ```bash
+pi --use-theme codex-theme
+pi --use-theme system
 pi --use-theme light
 pi --use-theme light/dark
 ```
@@ -58,7 +64,7 @@ See [CLI resources](cli.md#resources) for the command-line option.
 
 ## Create a custom theme
 
-Copy one of the [built-in themes](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/src/modes/interactive/theme) or create a new JSON file conforming to the [schema](https://pi.dev/schemas/theme.schema.json). The built-in themes use OKHSL colors, with variables for colors that several roles share, so you can adjust a hue, saturation, or lightness directly.
+Copy `dark.json` or `light.json` from the [built-in themes](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/src/modes/interactive/theme) or create a new JSON file conforming to the [schema](https://pi.dev/schemas/theme.schema.json). Both files use OKHSL colors, with variables for colors that several roles share, so you can adjust a hue, saturation, or lightness directly.
 
 1. Save the file as `<agent-dir>/themes/my-theme.json`. The agent directory defaults to `~/.pi/agent`.
 2. Set its `name` to `my-theme`.
@@ -72,7 +78,7 @@ Use the theme name as the filename. Pi hot-reloads the active user theme only fr
 | Property | Required | Responsibility |
 |---|---|---|
 | `$schema` | No | Enables editor validation and completion against Pi's published schema. |
-| `name` | Yes | Identifies the theme in selectors and settings. It must be unique, cannot contain `/`, and cannot be `system`. |
+| `name` | Yes | Identifies the theme in selectors and settings. It must be unique, cannot contain `/`, and cannot be `system` or `codex-theme`. |
 | `appearance` | No | `"dark"` or `"light"`: the background the theme is designed for. Pi detects it from the theme colors when omitted. |
 | `vars` | No | Defines reusable color values. Variables can reference other variables. |
 | `colors` | Yes | Assigns colors to terminal UI roles. The schema identifies required and optional roles. |

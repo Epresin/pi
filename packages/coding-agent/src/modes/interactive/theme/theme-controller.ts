@@ -1,8 +1,10 @@
 import type { RgbColor, TerminalColors, TUI } from "@earendil-works/pi-tui";
 import type { SettingsManager } from "../../../core/settings-manager.ts";
 import {
+	DEFAULT_THEME_NAME,
 	getTerminalTheme,
 	initTheme,
+	isAdaptiveTheme,
 	markTerminalColorsPending,
 	parseAutoThemeSetting,
 	resolveThemeSetting,
@@ -18,7 +20,7 @@ import {
 type ThemeResult = { success: boolean; error?: string };
 
 /**
- * How long the system theme stays grayscale before falling back to palette indices. Terminals answer
+ * How long adaptive themes stay grayscale before falling back to palette indices. Terminals answer
  * the trailing DA1 request right after the color replies, so this only matters for terminals that
  * answer neither. Replies arriving later still apply.
  */
@@ -52,7 +54,7 @@ function sameTerminalColors(a: TerminalColors, b: TerminalColors): boolean {
 
 /**
  * Applies the theme setting and keeps it in sync with the terminal. The theme applies immediately, and the
- * terminal's colors update it when they arrive; the system theme renders in grayscale until then. Callers
+ * terminal's colors update it when they arrive; adaptive themes render in grayscale until then. Callers
  * that bake theme colors into content can wait for the colors with `waitForTerminalColors()`.
  */
 export class InteractiveThemeController {
@@ -61,9 +63,11 @@ export class InteractiveThemeController {
 	private readonly showError: (message: string) => void;
 	private readonly onChanged: () => void;
 	private currentThemeSetting: string | undefined;
+	// A picker preview changes what is drawn, not the selected theme or its saved setting.
+	private previewSetting: string | undefined;
 	// Last reported colors; a query that times out keeps them instead of erasing them.
 	private terminalColors: TerminalColors | undefined;
-	private activeThemeName: string | undefined;
+	private activeThemeName: string;
 	private autoSyncEnabled = false;
 	private terminalColorSchemeUnsubscribe: (() => void) | undefined;
 	// Settles when the latest color query completed or timed out, and its colors applied.
@@ -84,7 +88,7 @@ export class InteractiveThemeController {
 		this.onChanged = options.onChanged;
 		this.currentThemeSetting = options.initialThemeSetting;
 		this.activeThemeName = this.resolveThemeName();
-		// The system theme starts in grayscale; color follows once the terminal reports its colors.
+		// Adaptive themes start in grayscale; color follows once the terminal reports its colors.
 		markTerminalColorsPending();
 		initTheme(this.activeThemeName, true);
 		this.bindTerminalColorSchemeListener();
@@ -98,13 +102,13 @@ export class InteractiveThemeController {
 
 	/**
 	 * Apply the theme setting now and query the terminal's colors, which update the theme when they arrive.
-	 * Theme pairs and the system theme follow terminal appearance changes.
+	 * Theme pairs and adaptive themes follow terminal appearance changes.
 	 */
 	applyFromSettings(): void {
 		const themeSetting = this.getThemeSetting();
 		const themeName = this.resolveThemeName();
-		this.setAutoSync(parseAutoThemeSetting(themeSetting) !== undefined || themeName === SYSTEM_THEME_NAME);
 		this.applyThemeName(themeName, themeSetting !== undefined);
+		this.setAutoSync(parseAutoThemeSetting(themeSetting) !== undefined || isAdaptiveTheme(this.activeThemeName));
 		this.queryTerminalColors();
 	}
 
@@ -117,15 +121,18 @@ export class InteractiveThemeController {
 		return this.terminalColorQuery;
 	}
 
-	getThemeSelection(): string | undefined {
-		return this.currentThemeSetting ?? this.getSettingsManager().getThemeSetting() ?? this.activeThemeName;
+	getThemeSelection(): string {
+		return this.getThemeSetting() ?? this.activeThemeName;
 	}
 
 	setThemeName(themeName: string, showError = false): ThemeResult {
-		this.setAutoSync(themeName === SYSTEM_THEME_NAME);
+		const wasFollowing = this.autoSyncEnabled;
 		const result = this.applyThemeName(themeName, showError);
+		this.setAutoSync(isAdaptiveTheme(this.activeThemeName));
 		if (result.success) {
 			this.currentThemeSetting = themeName;
+			// The terminal may have changed while a fixed theme was selected through the extension API.
+			if (!wasFollowing && this.autoSyncEnabled) this.queryTerminalColors();
 		}
 		return result;
 	}
@@ -137,6 +144,7 @@ export class InteractiveThemeController {
 
 	setThemeInstance(themeInstance: Theme): ThemeResult {
 		this.setAutoSync(false);
+		this.previewSetting = undefined;
 		setThemeInstance(themeInstance);
 		this.activeThemeName = "<in-memory>";
 		this.notifyChanged();
@@ -147,6 +155,7 @@ export class InteractiveThemeController {
 		const themeName = resolveThemeSetting(themeSettingOrName, getTerminalTheme()) ?? this.activeThemeName;
 		if (!themeName) return;
 		if (setTheme(themeName, true).success) {
+			this.previewSetting = themeSettingOrName === this.getThemeSelection() ? undefined : themeSettingOrName;
 			this.ui.invalidate();
 			this.ui.requestRender();
 		}
@@ -170,12 +179,13 @@ export class InteractiveThemeController {
 		return this.currentThemeSetting ?? this.getSettingsManager().getThemeSetting();
 	}
 
-	/** The theme for the current setting and terminal appearance. Without a setting, pi uses the system theme. */
+	/** The theme for the current setting and terminal appearance. */
 	private resolveThemeName(): string {
-		return resolveThemeSetting(this.getThemeSetting(), getTerminalTheme()) ?? SYSTEM_THEME_NAME;
+		return resolveThemeSetting(this.getThemeSetting(), getTerminalTheme()) ?? DEFAULT_THEME_NAME;
 	}
 
 	private applyThemeName(themeName: string, showError = false): ThemeResult {
+		this.previewSetting = undefined;
 		const result = setTheme(themeName, true);
 		this.activeThemeName = result.success ? themeName : SYSTEM_THEME_NAME;
 		this.notifyChanged();
@@ -191,8 +201,8 @@ export class InteractiveThemeController {
 	}
 
 	/**
-	 * Record reported colors: themes use the default colors for tokens set to "", the system theme is
-	 * generated from all of them, and light/dark detection uses them. Re-renders only when they changed.
+	 * Record reported colors for terminal-default tokens, adaptive themes and light/dark detection.
+	 * Re-render only when the colors change.
 	 */
 	private applyTerminalColors(reported: TerminalColors): void {
 		const previous = this.terminalColors;
@@ -211,13 +221,17 @@ export class InteractiveThemeController {
 	}
 
 	/**
-	 * Re-apply the setting after the terminal's colors or appearance changed: regenerate the system theme,
-	 * or switch the theme of a pair. Themes set through extensions or previews are left alone.
+	 * Re-apply the setting after the terminal's colors or appearance changed: regenerate an adaptive theme,
+	 * or switch the theme of a pair. A late reply must not dismiss the picker preview.
 	 */
 	private reapplyForTerminal(): void {
+		if (this.previewSetting !== undefined) {
+			this.preview(this.previewSetting);
+			return;
+		}
 		if (this.activeThemeName === "<in-memory>") return;
 		const themeName = this.resolveThemeName();
-		if (themeName === SYSTEM_THEME_NAME || themeName !== this.activeThemeName) {
+		if (isAdaptiveTheme(themeName) || themeName !== this.activeThemeName) {
 			this.applyThemeName(themeName);
 		}
 	}

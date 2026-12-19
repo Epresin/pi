@@ -118,7 +118,7 @@ describe("SettingsSelectorComponent", () => {
 			modelThinkingLevels: {},
 			currentTheme: "dark",
 			terminalTheme: "dark",
-			availableThemes: ["system", "dark", "light"],
+			availableThemes: ["system", "codex-theme", "dark", "light"],
 			warnings: {},
 		} as unknown as SettingsConfig;
 		const callbacks = { onThemePreview: vi.fn(), onCancel: () => {} } as unknown as SettingsCallbacks;
@@ -128,7 +128,7 @@ describe("SettingsSelectorComponent", () => {
 		list.handleInput("\r");
 		let output = stripAnsi(list.render(120).join("\n"));
 		expect(output).toMatch(
-			/ {4}system +Theme created from your terminal's colors\n {4}automatic +Use separate themes/,
+			/ {4}system +Theme created from your terminal's colors\n {4}codex-theme +Codex colors adapted to your terminal\n {4}automatic +Use separate themes/,
 		);
 		expect(output).toContain("→ ✓ dark");
 

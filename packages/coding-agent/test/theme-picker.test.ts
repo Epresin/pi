@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getAvailableThemes,
 	getAvailableThemesWithPaths,
+	getThemeByName,
+	getThemeExportColors,
+	loadThemeFromPath,
 	setRegisteredThemes,
 } from "../src/modes/interactive/theme/theme.ts";
 
@@ -29,6 +32,22 @@ describe("theme picker", () => {
 		setRegisteredThemes([]);
 		rmSync(tempRoot, { recursive: true, force: true });
 		vi.unstubAllEnvs();
+	});
+
+	it("keeps the built-in Codex theme selectable without a file even if a resource uses its name", () => {
+		const file = join(process.env.PI_CODING_AGENT_DIR!, "themes", "codex-theme.json");
+		const custom = JSON.parse(
+			readFileSync(new URL("../src/modes/interactive/theme/dark.json", import.meta.url), "utf-8"),
+		) as ThemeFile;
+		custom.name = "codex-theme";
+		writeFileSync(file, JSON.stringify(custom));
+		setRegisteredThemes([loadThemeFromPath(file)]);
+
+		expect(getAvailableThemesWithPaths().filter((item) => item.name === custom.name)).toEqual([
+			{ name: "codex-theme", path: undefined },
+		]);
+		expect(getThemeByName(custom.name)).toMatchObject({ name: "codex-theme", sourcePath: undefined });
+		expect(getThemeExportColors(custom.name)).toEqual({});
 	});
 
 	it("uses custom theme content names instead of file names", () => {

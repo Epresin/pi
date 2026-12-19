@@ -28,7 +28,14 @@ import type { SourceInfo } from "../../../core/source-info.ts";
 import { closeWatcher, watchWithErrorHandler } from "../../../utils/fs-watch.ts";
 import { getHighlightLanguageCount, highlight, supportsLanguage } from "../../../utils/syntax-highlight.ts";
 import { stripBom } from "../../../utils/text.ts";
-import { generateSystemThemeColors, SYSTEM_THEME_NAME, terminalAppearance } from "./system-theme.ts";
+import { CODEX_THEME_NAME, generateCodexThemeColors } from "./codex-theme.ts";
+import {
+	generateSystemThemeColors,
+	SYSTEM_THEME_NAME,
+	type SystemThemeColors,
+	type SystemThemeInput,
+	terminalAppearance,
+} from "./system-theme.ts";
 import {
 	type ResolvedThemeColorValues,
 	THEME_TOKENS,
@@ -38,7 +45,8 @@ import {
 	type ThemeToken,
 } from "./theme-tokens.ts";
 
-export { SYSTEM_THEME_NAME } from "./system-theme.ts";
+export { CODEX_THEME_NAME, SYSTEM_THEME_NAME };
+export const DEFAULT_THEME_NAME = CODEX_THEME_NAME;
 
 // ============================================================================
 // Types & Schema
@@ -131,14 +139,14 @@ export type ThemeAppearance = TerminalTheme;
 // The terminal's reported colors. Replaced (never mutated) on update, so themes can cache resolved colors
 // by identity.
 let terminalColors: TerminalColors = {};
-// While the terminal color query is in flight, the system theme renders in grayscale.
+// While the terminal color query is in flight, adaptive themes render in grayscale.
 let terminalColorsPending = false;
 // The terminal's last light/dark report (mode 2031). Only used while it has not reported a background.
 let terminalColorScheme: TerminalTheme | undefined;
 
 /**
  * Record the terminal's reported colors. Themes use the default colors for tokens set to "" (terminal
- * default); the system theme is generated from all of them. Ends the pending state.
+ * default); adaptive themes are generated from all of them. Ends the pending state.
  */
 export function setTerminalColors(colors: TerminalColors): void {
 	terminalColors = { ...colors };
@@ -150,7 +158,7 @@ export function setTerminalColorScheme(scheme: TerminalTheme | undefined): void 
 	terminalColorScheme = scheme;
 }
 
-/** Render the system theme in grayscale until `setTerminalColors()` reports the terminal's colors. */
+/** Render adaptive themes in grayscale until `setTerminalColors()` reports the terminal's colors. */
 export function markTerminalColorsPending(): void {
 	terminalColorsPending = true;
 }
@@ -376,6 +384,17 @@ export class Theme {
 // Theme Loading
 // ============================================================================
 
+type ThemeGenerator = (input: SystemThemeInput, mode: TerminalColorMode) => SystemThemeColors;
+const ADAPTIVE_THEMES = new Map<string, ThemeGenerator>([
+	[SYSTEM_THEME_NAME, generateSystemThemeColors],
+	[CODEX_THEME_NAME, generateCodexThemeColors],
+]);
+
+/** Adaptive themes follow the terminal even when selected as a single theme. */
+export function isAdaptiveTheme(name: string): boolean {
+	return ADAPTIVE_THEMES.has(name);
+}
+
 let BUILTIN_THEMES: Record<string, ThemeJson> | undefined;
 
 function getBuiltinThemes(): Record<string, ThemeJson> {
@@ -403,7 +422,7 @@ export interface ThemeInfo {
 export function getAvailableThemesWithPaths(): ThemeInfo[] {
 	const themesDir = getThemesDir();
 	const result: ThemeInfo[] = [];
-	const seen = new Set<string>();
+	const seen = new Set(ADAPTIVE_THEMES.keys());
 	const addTheme = (themeInfo: ThemeInfo) => {
 		if (seen.has(themeInfo.name)) {
 			return;
@@ -412,8 +431,7 @@ export function getAvailableThemesWithPaths(): ThemeInfo[] {
 		result.push(themeInfo);
 	};
 
-	// Built-in themes. The system theme is generated, so it has no file.
-	addTheme({ name: SYSTEM_THEME_NAME, path: undefined });
+	// Built-in JSON themes
 	for (const name of Object.keys(getBuiltinThemes())) {
 		addTheme({ name, path: path.join(themesDir, `${name}.json`) });
 	}
@@ -427,10 +445,11 @@ export function getAvailableThemesWithPaths(): ThemeInfo[] {
 		addTheme({ name, path: theme.sourcePath });
 	}
 
-	// The system theme comes first: it is the default and adapts to every terminal.
-	return result.sort((a, b) =>
-		a.name === SYSTEM_THEME_NAME ? -1 : b.name === SYSTEM_THEME_NAME ? 1 : a.name.localeCompare(b.name),
-	);
+	// Keep the generated themes together and ahead of file-based themes.
+	return [
+		...Array.from(ADAPTIVE_THEMES.keys(), (name) => ({ name, path: undefined })),
+		...result.sort((a, b) => a.name.localeCompare(b.name)),
+	];
 }
 
 function getCustomThemeInfos(): ThemeInfo[] {
@@ -533,16 +552,15 @@ function createTheme(themeJson: ThemeJson, mode?: TerminalColorMode, sourcePath?
 	});
 }
 
-/** Generate the system theme from the terminal's reported colors (grayscale while they are pending). */
-function createSystemTheme(mode?: TerminalColorMode): Theme {
-	const generated = generateSystemThemeColors({
-		...terminalColors,
-		saturation: terminalColorsPending ? 0 : 1,
-		appearanceHint: getTerminalTheme(),
-	});
-	const { fgColors, bgColors } = splitThemeColors(withThemeTokenFallbacks(generated.colors));
-	return new Theme(fgColors, bgColors, mode ?? getTerminalColorMode(), {
-		name: SYSTEM_THEME_NAME,
+/** Generate a theme from the terminal's reported colors (grayscale while they are pending). */
+function createAdaptiveTheme(name: string, generate: ThemeGenerator, mode = getTerminalColorMode()): Theme {
+	const generated = generate(
+		{ ...terminalColors, saturation: terminalColorsPending ? 0 : 1, appearanceHint: getTerminalTheme() },
+		mode,
+	);
+	const { fgColors, bgColors } = splitThemeColors(generated.colors);
+	return new Theme(fgColors, bgColors, mode, {
+		name,
 		appearance: generated.appearance,
 		dim: generated.dim,
 	});
@@ -555,8 +573,9 @@ export function loadThemeFromPath(themePath: string, mode?: TerminalColorMode): 
 }
 
 function loadTheme(name: string, mode?: TerminalColorMode): Theme {
-	// The system theme name is reserved: it takes precedence over custom themes of the same name.
-	if (name === SYSTEM_THEME_NAME) return createSystemTheme(mode);
+	// Adaptive theme names are reserved and take precedence over custom themes of the same name.
+	const generate = ADAPTIVE_THEMES.get(name);
+	if (generate) return createAdaptiveTheme(name, generate, mode);
 	const registeredTheme = registeredThemes.get(name);
 	if (registeredTheme) {
 		return registeredTheme;
@@ -685,7 +704,7 @@ export function setRegisteredThemes(themes: Theme[]): void {
 }
 
 export function initTheme(themeName?: string, enableWatcher: boolean = false): void {
-	const name = themeName ?? SYSTEM_THEME_NAME;
+	const name = themeName ?? DEFAULT_THEME_NAME;
 	currentThemeName = name;
 	try {
 		setGlobalTheme(loadTheme(name));
@@ -744,7 +763,7 @@ function startThemeWatcher(): void {
 		!currentThemeName ||
 		currentThemeName === "dark" ||
 		currentThemeName === "light" ||
-		currentThemeName === SYSTEM_THEME_NAME
+		isAdaptiveTheme(currentThemeName)
 	) {
 		return;
 	}
@@ -832,7 +851,7 @@ export function stopThemeWatcher(): void {
  * Used by HTML export to generate CSS custom properties.
  */
 export function getResolvedThemeColors(themeName?: string): Record<string, string> {
-	const colors = loadTheme(themeName ?? currentThemeName ?? SYSTEM_THEME_NAME).colors;
+	const colors = loadTheme(themeName ?? currentThemeName ?? DEFAULT_THEME_NAME, "truecolor").colors;
 	return Object.fromEntries(Object.entries(colors).map(([token, color]) => [token, colorToHex(color)]));
 }
 
@@ -840,7 +859,7 @@ export function getResolvedThemeColors(themeName?: string): Record<string, strin
  * Check if a theme is a "light" theme (for CSS that needs light/dark variants).
  */
 export function isLightTheme(themeName?: string): boolean {
-	return loadTheme(themeName ?? currentThemeName ?? SYSTEM_THEME_NAME).appearance === "light";
+	return loadTheme(themeName ?? currentThemeName ?? DEFAULT_THEME_NAME).appearance === "light";
 }
 
 /**
@@ -852,8 +871,8 @@ export function getThemeExportColors(themeName?: string): {
 	cardBg?: string;
 	infoBg?: string;
 } {
-	const name = themeName ?? currentThemeName ?? SYSTEM_THEME_NAME;
-	if (name === SYSTEM_THEME_NAME) return {};
+	const name = themeName ?? currentThemeName ?? DEFAULT_THEME_NAME;
+	if (isAdaptiveTheme(name)) return {};
 	try {
 		const themeJson = loadThemeJson(name);
 		const exportSection = themeJson.export;

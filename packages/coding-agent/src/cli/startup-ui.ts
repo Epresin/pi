@@ -20,8 +20,8 @@ import {
 	type FirstTimeSetupResult,
 } from "../modes/interactive/components/first-time-setup.ts";
 import { type BlockedStatus, dialogBlockedStatus } from "../modes/interactive/program-status-reporter.ts";
-import { SYSTEM_THEME_NAME } from "../modes/interactive/theme/system-theme.ts";
 import {
+	DEFAULT_THEME_NAME,
 	getTerminalTheme,
 	initTheme,
 	loadThemeFromPath,
@@ -89,9 +89,9 @@ async function loadStartupThemes(settingsManager: SettingsManager): Promise<Them
 export async function createStartupTui(settingsManager: SettingsManager): Promise<TUI> {
 	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
 	setRegisteredThemes(await loadStartupThemes(settingsManager));
-	// The system theme starts in grayscale until the terminal reports its colors.
+	// Adaptive themes start in grayscale until the terminal reports its colors.
 	markTerminalColorsPending();
-	initTheme(resolveThemeSetting(settingsManager.getThemeSetting(), getTerminalTheme()) ?? SYSTEM_THEME_NAME);
+	initTheme(resolveThemeSetting(settingsManager.getThemeSetting(), getTerminalTheme()));
 	setKeybindings(KeybindingsManager.create());
 	const ui: TUI = new TuiMainScreen(new ProcessTerminal(), settingsManager.getShowHardwareCursor(), getAgentDir());
 	ui.setClearOnShrink(settingsManager.getClearOnShrink());
@@ -102,13 +102,13 @@ export function startStartupTui(ui: TUI, settingsManager: SettingsManager): void
 	ui.start();
 	const themeSetting = settingsManager.getThemeSetting();
 	queryStartupTerminalColors(ui, () => {
-		setTheme(resolveThemeSetting(themeSetting, getTerminalTheme()) ?? SYSTEM_THEME_NAME);
+		setTheme(resolveThemeSetting(themeSetting, getTerminalTheme()) ?? DEFAULT_THEME_NAME);
 	});
 }
 
 /**
  * Query the terminal's colors without waiting for them. When they arrive, including after the timeout,
- * record them for the system theme and "" (terminal default) tokens, run `onColors`, and re-render.
+ * record them for adaptive themes and "" (terminal default) tokens, run `onColors`, and re-render.
  */
 function queryStartupTerminalColors(ui: TUI, onColors: () => void): void {
 	void requestTerminalColors(ui, (colors) => {

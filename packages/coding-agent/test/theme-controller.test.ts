@@ -1,4 +1,10 @@
-import type { TerminalColors, TUI } from "@earendil-works/pi-tui";
+import {
+	colorToHex,
+	resetCapabilitiesCache,
+	setCapabilities,
+	type TerminalColors,
+	type TUI,
+} from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import {
@@ -51,6 +57,7 @@ function createController(ui: TUI, getSettingsManager: () => SettingsManager, in
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 afterEach(() => {
+	resetCapabilitiesCache();
 	setTerminalColors({});
 	setTerminalColorScheme(undefined);
 	initTheme("dark");
@@ -75,7 +82,10 @@ describe("InteractiveThemeController", () => {
 		expect(flushSettings).not.toHaveBeenCalled();
 	});
 
-	it("applies the theme immediately and lets startup wait for the colors", async () => {
+	it.each([
+		{ setting: undefined, name: "codex-theme" },
+		{ setting: "system", name: "system" },
+	])("applies $name immediately and lets startup wait for the colors", async ({ setting, name }) => {
 		const { ui, queryTerminalColors } = createUi();
 		let answer: (colors: TerminalColors) => void = () => {};
 		queryTerminalColors.mockReturnValue(
@@ -83,19 +93,23 @@ describe("InteractiveThemeController", () => {
 				answer = resolve;
 			}),
 		);
-		const controller = createController(ui, () => SettingsManager.inMemory());
+		const manager = SettingsManager.inMemory({ theme: setting });
+		const controller = createController(ui, () => manager);
 		controller.applyFromSettings();
 
 		// Grayscale until the terminal answers.
-		expect(theme.name).toBe("system");
+		expect(theme.name).toBe(name);
+		expect(controller.getThemeSelection()).toBe(name);
 		expect(theme.getFgAnsi("error")).toBe("\x1b[39m");
 
 		answer(DARK);
 		await controller.waitForTerminalColors();
 		expect(theme.getFgAnsi("error")).toMatch(/^\x1b\[38;/);
+		expect(manager.getThemeSetting()).toBe(setting);
 	});
 
 	it("falls back to palette indices, then applies colors that arrive after the timeout", async () => {
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
 		const { ui, queryTerminalColors } = createUi();
 		let lateReply: (colors: TerminalColors) => void = () => {};
 		queryTerminalColors.mockImplementation(async (options) => {
@@ -109,6 +123,75 @@ describe("InteractiveThemeController", () => {
 
 		lateReply(DARK);
 		expect(theme.colors.error.kind).toBe("rgb");
+		expect(colorToHex(theme.colors.accent)).toBe("#63a8f8");
+	});
+
+	it("rebuilds a single Codex theme on terminal changes and stops following them for a fixed theme", async () => {
+		setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+		const { ui, queryTerminalColors, emitTerminalColorScheme, setTerminalColorSchemeNotifications } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const manager = SettingsManager.inMemory({ theme: "codex-theme" });
+		const controller = createController(ui, () => manager);
+		controller.applyFromSettings();
+		await controller.waitForTerminalColors();
+		expect(setTerminalColorSchemeNotifications).toHaveBeenLastCalledWith(true);
+		expect(colorToHex(theme.colors.accent)).toBe("#63a8f8");
+
+		queryTerminalColors.mockResolvedValue(LIGHT);
+		emitTerminalColorScheme("light");
+		await controller.waitForTerminalColors();
+		expect(theme.name).toBe("codex-theme");
+		expect(theme.appearance).toBe("light");
+		expect(colorToHex(theme.colors.accent)).toBe("#1c64c8");
+
+		controller.setThemeName("dark");
+		expect(setTerminalColorSchemeNotifications).toHaveBeenLastCalledWith(false);
+		queryTerminalColors.mockResolvedValue(DARK);
+		emitTerminalColorScheme("dark");
+		expect(queryTerminalColors).toHaveBeenCalledTimes(2);
+		expect(theme.name).toBe("dark");
+		controller.setThemeName("codex-theme");
+		expect(setTerminalColorSchemeNotifications).toHaveBeenLastCalledWith(true);
+		await controller.waitForTerminalColors();
+		expect(theme.appearance).toBe("dark");
+	});
+
+	it("can use Codex on just one side of an automatic pair", async () => {
+		const { ui, queryTerminalColors, emitTerminalColorScheme } = createUi();
+		queryTerminalColors.mockResolvedValue(DARK);
+		const controller = createController(ui, () => SettingsManager.inMemory(), "light/codex-theme");
+		controller.applyFromSettings();
+		await controller.waitForTerminalColors();
+		expect(theme.name).toBe("codex-theme");
+		queryTerminalColors.mockResolvedValue(LIGHT);
+		emitTerminalColorScheme("light");
+		await controller.waitForTerminalColors();
+		expect(theme.name).toBe("light");
+		expect(controller.getThemeSelection()).toBe("light/codex-theme");
+	});
+
+	it("does not replace a theme preview with the default when a terminal reply arrives late", async () => {
+		const { ui, queryTerminalColors } = createUi();
+		const manager = SettingsManager.inMemory();
+		const controller = createController(ui, () => manager);
+		controller.applyFromSettings();
+		await controller.waitForTerminalColors();
+		const lateReply = queryTerminalColors.mock.calls[0][0].onLateReply!;
+
+		controller.preview("light");
+		lateReply(DARK);
+		expect(theme.name).toBe("light");
+		expect(controller.getThemeSelection()).toBe("codex-theme");
+		controller.preview("system");
+		lateReply(LIGHT);
+		expect(theme.name).toBe("system");
+		expect(theme.appearance).toBe("light");
+		controller.preview(controller.getThemeSelection());
+		expect(theme.name).toBe("codex-theme");
+		expect(theme.appearance).toBe("light");
+		lateReply(DARK);
+		expect(theme.appearance).toBe("dark");
+		expect(manager.getThemeSetting()).toBeUndefined();
 	});
 
 	it("re-queries the colors on appearance changes and lets them decide", async () => {
@@ -127,18 +210,21 @@ describe("InteractiveThemeController", () => {
 		expect(theme.name).toBe("dark");
 	});
 
-	it("uses the reported scheme for the system theme when the terminal reports no colors", async () => {
-		vi.stubEnv("COLORFGBG", "");
-		const { ui, emitTerminalColorScheme } = createUi();
-		const controller = createController(ui, () => SettingsManager.inMemory());
-		controller.applyFromSettings();
-		await flush();
-		expect(theme.appearance).toBe("dark");
+	it.each(["system", "codex-theme"])(
+		"uses the reported scheme for %s when the terminal reports no colors",
+		async (name) => {
+			vi.stubEnv("COLORFGBG", "");
+			const { ui, emitTerminalColorScheme } = createUi();
+			const controller = createController(ui, () => SettingsManager.inMemory(), name);
+			controller.applyFromSettings();
+			await flush();
+			expect(theme.appearance).toBe("dark");
 
-		emitTerminalColorScheme("light");
-		expect(theme.appearance).toBe("light");
-		expect(controller.getTerminalTheme()).toBe("light");
-	});
+			emitTerminalColorScheme("light");
+			expect(theme.appearance).toBe("light");
+			expect(controller.getTerminalTheme()).toBe("light");
+		},
+	);
 
 	it("re-renders only when the reported colors change", async () => {
 		const { ui, queryTerminalColors } = createUi();
