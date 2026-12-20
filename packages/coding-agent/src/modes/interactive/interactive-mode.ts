@@ -131,6 +131,7 @@ import {
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+import type { TaskInspection } from "../../core/tasks/runtime.ts";
 import { isTaskSnapshot, taskNotice } from "../../core/tasks/transcript.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -181,6 +182,7 @@ import {
 import { piLogoLines, piWordmark, supportsPiLogo } from "./components/pi-logo.ts";
 import { createLoginMenuSelector } from "./components/radius-login-selector.ts";
 import { ScopedModelsSelectorComponent } from "./components/scoped-models-selector.ts";
+import { SessionPreview } from "./components/session-preview.ts";
 import { SessionSelectorComponent } from "./components/session-selector.ts";
 import { SettingsSelectorComponent } from "./components/settings-selector.ts";
 import { SkillInvocationMessageComponent } from "./components/skill-invocation-message.ts";
@@ -193,6 +195,7 @@ import {
 	WorkingStatusIndicator,
 } from "./components/status-indicator.ts";
 import { createTaskNoticeComponent } from "./components/task-notice.ts";
+import { TaskSelector } from "./components/task-selector.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
@@ -3511,6 +3514,12 @@ export class InteractiveMode {
 				this.editor.setText("");
 				return;
 			}
+			if (text === "/tasks" || text.startsWith("/tasks ")) {
+				this.editor.setText("");
+				if (text === "/tasks") this.showTaskSelector();
+				else this.showWarning("Usage: /tasks");
+				return;
+			}
 			if (text === "/changelog") {
 				this.handleChangelogCommand();
 				this.editor.setText("");
@@ -3656,9 +3665,14 @@ export class InteractiveMode {
 	}
 
 	private subscribeToAgent(): void {
-		this.unsubscribe = this.session.subscribe(async (event) => {
+		const unsubscribeAgent = this.session.subscribe(async (event) => {
 			await this.handleEvent(event);
 		});
+		const unsubscribeTasks = this.session.subscribeBackgroundTasks(() => this.ui.requestRender());
+		this.unsubscribe = () => {
+			unsubscribeAgent();
+			unsubscribeTasks();
+		};
 	}
 
 	private async handleEvent(event: AgentSessionEvent): Promise<void> {
@@ -4119,32 +4133,39 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
-	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
+	private addCustomEntryToChat(
+		entry: Extract<SessionEntry, { type: "custom" }>,
+		chat = this.chatContainer,
+		expanded = this.toolOutputExpanded,
+	): void {
 		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
 			return;
 		}
 		const component = new CustomEntryComponent(entry, renderer, this.outputPad);
-		component.setExpanded(this.toolOutputExpanded);
+		component.setExpanded(expanded);
 		if (!component.hasContent()) {
 			return;
 		}
 
-		if (this.streamingComponent) {
-			const streamingIndex = this.chatContainer.children.indexOf(this.streamingComponent);
+		if (chat === this.chatContainer && this.streamingComponent) {
+			const streamingIndex = chat.children.indexOf(this.streamingComponent);
 			if (streamingIndex >= 0) {
-				this.chatContainer.children.splice(streamingIndex, 0, component);
+				chat.children.splice(streamingIndex, 0, component);
 				return;
 			}
 		}
 
-		this.chatContainer.addChild(component);
+		chat.addChild(component);
 	}
 
 	private addMessageToChat(
 		message: AgentMessage,
 		options?: { populateHistory?: boolean; messageId?: string; timestamp?: string },
-	): void {
+		chat = this.chatContainer,
+		expanded = this.toolOutputExpanded,
+		hideThinking = this.hideThinkingBlock,
+	): AssistantMessageComponent | undefined {
 		switch (message.role) {
 			case "bashExecution": {
 				const component = new BashExecutionComponent(
@@ -4163,8 +4184,8 @@ export class InteractiveMode {
 					message.fullOutputPath,
 					message.fullOutputError,
 				);
-				component.setExpanded(this.toolOutputExpanded);
-				this.chatContainer.addChild(component);
+				component.setExpanded(expanded);
+				chat.addChild(component);
 				break;
 			}
 			case "custom": {
@@ -4188,13 +4209,13 @@ export class InteractiveMode {
 								options?.messageId,
 								options?.timestamp,
 							);
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
+					component.setExpanded(expanded);
+					chat.addChild(component);
 				}
 				break;
 			}
 			case "compactionSummary": {
-				this.chatContainer.addChild(new Spacer(1));
+				chat.addChild(new Spacer(1));
 				const component = new CompactionSummaryMessageComponent(
 					message,
 					this.getMarkdownThemeWithSettings(),
@@ -4203,12 +4224,12 @@ export class InteractiveMode {
 					options?.messageId,
 					options?.timestamp,
 				);
-				component.setExpanded(this.toolOutputExpanded);
-				this.chatContainer.addChild(component);
+				component.setExpanded(expanded);
+				chat.addChild(component);
 				break;
 			}
 			case "branchSummary": {
-				this.chatContainer.addChild(new Spacer(1));
+				chat.addChild(new Spacer(1));
 				const component = new BranchSummaryMessageComponent(
 					message,
 					this.getMarkdownThemeWithSettings(),
@@ -4217,8 +4238,8 @@ export class InteractiveMode {
 					options?.messageId,
 					options?.timestamp,
 				);
-				component.setExpanded(this.toolOutputExpanded);
-				this.chatContainer.addChild(component);
+				component.setExpanded(expanded);
+				chat.addChild(component);
 				break;
 			}
 			case "system":
@@ -4226,8 +4247,8 @@ export class InteractiveMode {
 			case "user": {
 				const textContent = this.getUserMessageText(message);
 				if (textContent) {
-					if (this.chatContainer.children.length > 0) {
-						this.chatContainer.addChild(new Spacer(1));
+					if (chat.children.length > 0) {
+						chat.addChild(new Spacer(1));
 					}
 					const skillBlock = parseSkillBlock(textContent);
 					if (skillBlock) {
@@ -4240,11 +4261,11 @@ export class InteractiveMode {
 							options?.messageId,
 							options?.timestamp,
 						);
-						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
+						component.setExpanded(expanded);
+						chat.addChild(component);
 						// Render user message separately if present
 						if (skillBlock.userMessage) {
-							this.chatContainer.addChild(new Spacer(1));
+							chat.addChild(new Spacer(1));
 							const userComponent = new UserMessageComponent(
 								skillBlock.userMessage,
 								this.getMarkdownThemeWithSettings(),
@@ -4253,7 +4274,7 @@ export class InteractiveMode {
 								options?.messageId,
 								options?.timestamp,
 							);
-							this.chatContainer.addChild(userComponent);
+							chat.addChild(userComponent);
 						}
 					} else {
 						const userComponent = new UserMessageComponent(
@@ -4264,7 +4285,7 @@ export class InteractiveMode {
 							options?.messageId,
 							options?.timestamp,
 						);
-						this.chatContainer.addChild(userComponent);
+						chat.addChild(userComponent);
 					}
 					if (options?.populateHistory) {
 						this.editor.addToHistory?.(textContent);
@@ -4275,7 +4296,7 @@ export class InteractiveMode {
 			case "assistant": {
 				const assistantComponent = new AssistantMessageComponent(
 					message,
-					this.hideThinkingBlock,
+					hideThinking,
 					this.getMarkdownThemeWithSettings(),
 					this.hiddenThinkingLabel,
 					this.outputPad,
@@ -4283,8 +4304,8 @@ export class InteractiveMode {
 					options?.messageId,
 					options?.timestamp,
 				);
-				this.chatContainer.addChild(assistantComponent);
-				break;
+				chat.addChild(assistantComponent);
+				return assistantComponent;
 			}
 			case "toolResult": {
 				// Tool results are rendered inline with tool calls, handled separately
@@ -5244,6 +5265,85 @@ export class InteractiveMode {
 		this.editorContainer.addChild(created.component);
 		this.ui.setFocus(created.focus);
 		this.ui.requestRender();
+	}
+
+	private showTaskSelector(): void {
+		this.showSelector((done) => {
+			const selector = new TaskSelector(this.session, this.ui, done, (source) => this.showTaskSession(source));
+			return { component: selector, focus: selector, dispose: () => selector.dispose() };
+		});
+	}
+
+	/** Only swap the mounted document. Parent events still update the original chat and pending tools. */
+	private showTaskSession(source: TaskInspection): SessionPreview {
+		const renderer = this.renderer;
+		const previous = [...renderer.children];
+		let scroll: TuiLayouts.ScrollView | undefined;
+		const mode = this;
+		const preview = new SessionPreview(source, {
+			ui: this.ui,
+			expanded: this.toolOutputExpanded,
+			hideThinking: this.hideThinkingBlock,
+			addMessage(chat, message, entry) {
+				return mode.addMessageToChat(
+					message,
+					{ messageId: entry?.id, timestamp: entry?.timestamp },
+					chat,
+					this.expanded,
+					this.hideThinking,
+				);
+			},
+			addCustom(chat, entry) {
+				mode.addCustomEntryToChat(entry, chat, this.expanded);
+			},
+			createTool(name, id, args) {
+				const row = new ToolExecutionComponent(
+					name,
+					id,
+					args,
+					mode.toolDisplayOptions,
+					mode.getRegisteredToolDefinition(name),
+					mode.ui,
+					mode.sessionManager.getCwd(),
+				);
+				row.setExpanded(this.expanded);
+				return row;
+			},
+			setExpanded(chat, expanded) {
+				for (const child of chat.children) if (isExpandable(child)) child.setExpanded(expanded);
+			},
+			scrollBy: (lines) => scroll?.scrollBy(lines),
+			restore: () => {
+				if (renderer instanceof TuiAltScreen) {
+					renderer.resetTextSelection();
+					renderer.setLayoutRoot(this.fullscreenLayoutRoot);
+				} else {
+					renderer.clear();
+					for (const child of previous) renderer.addChild(child);
+				}
+				this.ui.requestRender(true);
+			},
+		});
+		if (renderer instanceof TuiAltScreen) {
+			renderer.resetTextSelection();
+			scroll = new TuiLayouts.ScrollView(preview.chat, {
+				primary: true,
+				follow: "end",
+				scrollbar: this.settingsManager.getFullscreenScrollbar(),
+			});
+			renderer.setLayoutRoot(
+				new TuiLayouts.VStack([
+					{ component: scroll, basis: 0, grow: 1, minSize: 1 },
+					{ component: this.editorContainer, minSize: 3 },
+				]),
+			);
+		} else {
+			renderer.clear();
+			renderer.addChild(preview.chat);
+			renderer.addChild(this.editorContainer);
+		}
+		this.ui.requestRender(true);
+		return preview;
 	}
 
 	private showSettingsSelector(): void {

@@ -138,7 +138,8 @@ export const cancelRenderers: ToolRenderers = {
 	},
 	renderResult(result, _options, theme, context) {
 		const prefix = inline(context) ? cancelCall(context.args, theme) : "";
-		const { taskId, status, already } = (result.details ?? {}) as Record<string, unknown>;
+		const { taskId, status, already, cancelledByUser } = (result.details ?? {}) as Record<string, unknown>;
+		const byUser = status === "cancelled" && cancelledByUser === true;
 		const first = result.content[0];
 		if (
 			!context.isError &&
@@ -147,9 +148,9 @@ export const cancelRenderers: ToolRenderers = {
 			typeof already === "boolean" &&
 			result.content.length === 1 &&
 			first.type === "text" &&
-			first.text === cancelConfirmation(taskId, status, already)
+			first.text === cancelConfirmation(taskId, status, already, byUser)
 		) {
-			const summary = `${already ? "already " : ""}${taskLabel(status)}`;
+			const summary = `${already ? "already " : ""}${taskLabel(status)}${byUser ? " by user" : ""}`;
 			return new Text(prefix + theme.fg("muted", (prefix ? " · " : "") + summary), 0, 0);
 		}
 		const view = new Container();

@@ -32,6 +32,16 @@ The startup header lists the instructions and resources Pi loaded. The editor bo
 
 Pi does not ask before every tool call. Review commands and changed files, and use a sandbox for untrusted or unattended work. See [Security](security.md).
 
+## View background tasks
+
+The top right of the footer shows how many background tasks are running on the current conversation branch. Nested work counts once: a Codemode script running two Bash commands shows `1 background task`. The count disappears when no tasks are running in the background.
+
+Open `/tasks` while Pi is working or idle. Running tasks appear above recent results. Use `Left` and `Right` to filter by tool, `Up` and `Down` to select a task, and `Esc` to go back. This list is local to the running session, not restored from a saved conversation.
+
+For a subagent, `Enter` opens its live or finished conversation in read-only mode. The parent keeps working. `Ctrl+O` and `Ctrl+T` change only the preview. Bash and Codemode have no detail view. Opening the list or preview never consumes model output.
+
+**`x` requests cancellation without confirmation**, in either the list or the preview. `stopping` means cleanup is in progress. Once confirmed, Pi tells the model the task was cancelled by the user. This stops only that run and does not undo changes already made. A subagent can still continue from its last successful answer.
+
 ## Change direction
 
 You can send more input while Pi is working:

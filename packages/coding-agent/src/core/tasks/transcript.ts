@@ -35,7 +35,7 @@ export type TaskNotice = NoticeBody &
 	(
 		| { kind: "input"; rootTaskId: string; isError: false }
 		| { kind: "result"; elapsedMs: number; isError: boolean }
-		| { kind: "cancelled"; elapsedMs: number; isError: false }
+		| { kind: "cancelled"; elapsedMs: number; isError: false; cancelledByUser: boolean }
 	);
 
 export const NOTIFICATION_AVAILABLE = "Notification available.";
@@ -54,11 +54,18 @@ export function waitHeading(waitMs: number, running: number, finishing: number):
 	return `Wait timed out after ${waitMs} ms. ${running} running, ${finishing} finishing.`;
 }
 
-export function cancelConfirmation(taskId: string, status: string, already: boolean): string {
-	return `Task ${taskId} ${already ? "already " : ""}${status}.`;
+export function cancelConfirmation(taskId: string, status: string, already: boolean, cancelledByUser = false): string {
+	return `Task ${taskId} ${already ? "already " : ""}${status}${cancelledByUser ? " by user" : ""}.`;
 }
 
-export function resultHeading(taskId: string, tool: string, status: string, isError?: boolean): string {
+export function resultHeading(
+	taskId: string,
+	tool: string,
+	status: string,
+	isError?: boolean,
+	cancelledByUser = false,
+): string {
+	if (cancelledByUser) return `Task ${taskId} (${tool}) cancelled by user.`;
 	return `Task ${taskId} (${tool}) ${status}; ${isError ? "tool error" : "tool output"} follows`;
 }
 
@@ -85,8 +92,8 @@ export function taskReceipt(details: unknown, first?: { type: string; text?: str
 /** Decode only session-owned notices. A user pasting a notification, or XML in an answer, is just text. */
 export function taskNotice(message: CustomMessage): TaskNotice | undefined {
 	if (message.customType !== "task-result" && message.customType !== "task-input") return;
-	const { toolCallId, taskId, tool, rootTaskId, status, elapsedMs, isError, result } = (message.details ??
-		{}) as Record<string, unknown>;
+	const { toolCallId, taskId, tool, rootTaskId, status, elapsedMs, isError, result, cancelledByUser } =
+		(message.details ?? {}) as Record<string, unknown>;
 	if (typeof toolCallId !== "string" || typeof taskId !== "string" || typeof tool !== "string") return;
 	const { content } = message;
 	if (message.customType === "task-input") {
@@ -103,17 +110,27 @@ export function taskNotice(message: CustomMessage): TaskNotice | undefined {
 			output: { content: [{ type: "text", text: content.slice(prefix.length) }], details: undefined },
 		};
 	}
+	const byUser = status === "cancelled" && cancelledByUser === true;
 	if (
 		(status !== "completed" && status !== "failed" && status !== "cancelled") ||
 		typeof elapsedMs !== "number" ||
 		typeof content === "string" ||
 		content[0]?.type !== "text" ||
-		content[0].text !== resultHeading(taskId, tool, status, isError === true)
+		content[0].text !== resultHeading(taskId, tool, status, isError === true, byUser)
 	)
 		return;
 	const output = { content: content.slice(1), details: result };
 	if (status === "cancelled")
-		return { kind: "cancelled", toolCallId, taskId, tool, elapsedMs, output, isError: false };
+		return {
+			kind: "cancelled",
+			toolCallId,
+			taskId,
+			tool,
+			elapsedMs,
+			output,
+			isError: false,
+			cancelledByUser: byUser,
+		};
 	return {
 		kind: "result",
 		toolCallId,

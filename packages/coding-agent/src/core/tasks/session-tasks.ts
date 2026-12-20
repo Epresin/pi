@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import type { AgentMessage, AgentToolCallOutcome, AgentToolResult, ToolExecution } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, NestedToolCalls, Usage } from "@earendil-works/pi-ai";
 import { raceWithAbortSignal } from "../../utils/abort.ts";
+import { createEventBus, type EventBusController } from "../event-bus.ts";
 import type { ExtensionToolContext, ToolDefinition } from "../extensions/types.ts";
 import type { CustomMessage } from "../messages.ts";
 import type { NestedToolCallOptions } from "../nested-tool-calls.ts";
@@ -18,11 +19,13 @@ import {
 	TASK_CANCEL_TIMEOUT_MS,
 	type TaskAction,
 	TaskChildren,
+	type TaskInspection,
 	type TaskOutcome,
 	type TaskPolicy,
 	type TaskProgress,
 	type TaskReply,
 	type TaskStarter,
+	type TaskView,
 	type TaskWork,
 	type ToolTasks,
 } from "./runtime.ts";
@@ -39,6 +42,19 @@ import {
 
 type Result = AgentToolResult<unknown>;
 type Status = "starting" | "running" | "stopping" | TaskOutcome<unknown>["kind"];
+
+/** The receipt identifies this run even when the tool reuses the task ID for a later run. */
+export interface BackgroundTaskInfo {
+	readonly taskId: string;
+	readonly receiptId: string;
+	readonly tool: string;
+	readonly status: Exclude<Status, "starting">;
+	readonly startedAt: number;
+	readonly endedAt?: number;
+	readonly title: string;
+	readonly summary?: string;
+	readonly inspectable: boolean;
+}
 
 interface SessionTaskHost {
 	history: SessionManager;
@@ -87,6 +103,9 @@ interface Task {
 	actions?: StartedTask<unknown>["actions"];
 	onInput?: TaskAction;
 	progress?: StartedTask<unknown>["progress"];
+	view?: TaskView;
+	stoppedByUser?: boolean;
+	resultError?: boolean;
 	input?: CustomMessage;
 	action?: Promise<void>;
 	delivery?: TaskDelivery;
@@ -102,6 +121,7 @@ const MAX_NESTED = 128;
 const RECENT_LIMIT = 32;
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_SUMMARY_CHARS = 4096;
+const CANCELLED_TEXT = "Task cancelled.";
 
 export class SessionTasks {
 	readonly commits = new TaskCommits();
@@ -118,6 +138,8 @@ export class SessionTasks {
 	private readonly started = new WeakSet<ToolExecution>();
 	private readonly abandoned = new Set<Promise<void>>();
 	private readonly summaries = new WeakMap<CompactionEntry, string>();
+	private backgroundEvents?: EventBusController;
+	private backgroundCount?: { leaf: string | null; count: number };
 	private nextProgress?: string;
 	private closed = false;
 	private cleanupFailed = false;
@@ -146,6 +168,94 @@ export class SessionTasks {
 	get hasWork(): boolean {
 		for (const task of this.tasks.values()) if (!task.delivery || task.delivery.state === "pending") return true;
 		return false;
+	}
+
+	/** The footer reads this every frame. Only committed roots have their own delivery, just as in wait. */
+	get runningBackgroundCount(): number {
+		if (this.closed || !this.tasks.size) return 0;
+		const leaf = this.host.history.getLeafId();
+		if (this.backgroundCount?.leaf === leaf) return this.backgroundCount.count;
+		let branch: Set<string> | undefined;
+		let count = 0;
+		for (const task of this.tasks.values()) {
+			if (task.status !== "running" || task.delivery?.state !== "pending") continue;
+			if (task.delivery.source !== leaf) {
+				branch ??= this.branch();
+				if (!branch.has(task.delivery.source)) continue;
+			}
+			count++;
+		}
+		this.backgroundCount = { leaf, count };
+		return count;
+	}
+
+	/** A task can finish without a new transcript entry, e.g. while its result hook is running. */
+	subscribeBackgroundTasks(listener: () => void): () => void {
+		this.backgroundEvents ??= createEventBus();
+		return this.backgroundEvents.on("change", listener);
+	}
+
+	private backgroundChanged(): void {
+		this.backgroundCount = undefined;
+		this.backgroundEvents?.emit("change", undefined);
+	}
+
+	branchChanged(): void {
+		if (this.tasks.size) this.backgroundChanged();
+	}
+
+	/** Only roots with committed receipts appear in the operator's list, including recent results. */
+	backgroundTasks(): BackgroundTaskInfo[] {
+		if (this.closed || !this.tasks.size) return [];
+		const branch = this.branch();
+		const rows: BackgroundTaskInfo[] = [];
+		for (const task of this.tasks.values()) {
+			if (!task.delivery || task.status === "starting" || !this.visible(task, branch)) continue;
+			let summary: string | undefined;
+			try {
+				summary = task.view?.summary?.();
+			} catch {
+				// A broken tool summary must not disable cancellation of that tool.
+			}
+			rows.push({
+				taskId: task.id,
+				receiptId: task.delivery.source,
+				tool: task.tool.name,
+				status: task.resultError ? "failed" : task.status,
+				startedAt: task.startedAt,
+				endedAt: task.endedAt,
+				title: task.view?.title ?? task.tool.label,
+				summary,
+				inspectable: !!task.view?.inspect,
+			});
+		}
+		rows.sort((a, b) => {
+			if (a.endedAt === undefined) return b.endedAt === undefined ? 0 : -1;
+			return b.endedAt === undefined ? 1 : b.endedAt - a.endedAt;
+		});
+		// Pending deliveries stay in the registry, but a large batch must not grow the history in the picker.
+		const recent = rows.findIndex((row) => row.endedAt !== undefined);
+		if (recent !== -1 && rows.length > recent + RECENT_LIMIT) rows.length = recent + RECENT_LIMIT;
+		return rows;
+	}
+
+	private selected(row: BackgroundTaskInfo): Task | undefined {
+		const task = this.tasks.get(row.taskId);
+		if (this.closed || !task || task.delivery?.source !== row.receiptId || !this.visible(task, this.branch())) return;
+		return task;
+	}
+
+	inspectBackgroundTask(row: BackgroundTaskInfo): TaskInspection | undefined {
+		return this.selected(row)?.view?.inspect?.();
+	}
+
+	/** Unlike the model's cancel tool, a keypress has no tool result that could acknowledge delivery. */
+	cancelBackgroundTask(row: BackgroundTaskInfo): boolean {
+		const task = this.selected(row);
+		if (task?.status !== "running") return false;
+		task.stoppedByUser = true;
+		this.stop(task);
+		return true;
 	}
 
 	/** Freeze the task snapshot per compaction without persisting it or changing the cached prefix each turn. */
@@ -264,19 +374,22 @@ export class SessionTasks {
 				return failure(`${label} failed during cancellation. Cleanup could not be confirmed.`);
 			}
 		}
-		const already = !done || task.status !== "cancelled";
+		const byUser = task.status === "cancelled" && task.stoppedByUser;
+		const already = !done || task.status !== "cancelled" || !!byUser;
+		const confirmation = cancelConfirmation(task.id, task.status, already, byUser);
 		const result: Result = {
-			content: [{ type: "text", text: cancelConfirmation(task.id, task.status, already) }],
+			content: [{ type: "text", text: confirmation }],
 			details: { ...snapshot(task, this.host), already },
 		};
 		const delivery = task.delivery;
-		if (!done || task.status !== "cancelled" || !delivery) return result;
+		if ((!done && !byUser) || task.status !== "cancelled" || !delivery || delivery.state !== "pending") return result;
 		// Only a committed confirmation replaces the automatic notice. A lost reply leaves it due.
 		return this.commits.stage(execution, {
 			kind: "action",
 			result,
 			accept: (message) => {
 				if (message.isError || delivery.state !== "pending") return;
+				if (byUser && !message.content.some((part) => part.type === "text" && part.text === confirmation)) return;
 				delivery.state = "delivered";
 				delivery.withdrawCancellation?.();
 			},
@@ -474,6 +587,7 @@ export class SessionTasks {
 			if (previous) {
 				// A fresh insertion belongs at the end of the eviction order, not at the old ID's position.
 				this.tasks.delete(id);
+				this.backgroundChanged();
 				if (this.nextProgress === id) this.nextProgress = undefined;
 			} else this.reservedIds.add(id);
 		}
@@ -519,6 +633,7 @@ export class SessionTasks {
 			task.onInput = undefined;
 			task.progress = undefined;
 			this.clearInput(task);
+			if (task.delivery) this.backgroundChanged();
 			return outcome;
 		});
 		task.done = done;
@@ -541,6 +656,7 @@ export class SessionTasks {
 				// Formatting can involve file I/O. If the task ended in the meantime, nobody has
 				// accepted this snapshot and the foreground result still owns all of its output.
 				if (!work.signal.aborted && !task.scope.drained) {
+					task.view = instance.view;
 					const accepted = Promise.withResolvers<TaskDelivery | undefined>();
 					const receipt = this.receipt(execution, task, progress, accepted.resolve);
 					detached = true;
@@ -628,7 +744,14 @@ export class SessionTasks {
 				else roots++;
 			}
 		}
-		for (let i = 0; i < recent.length - RECENT_LIMIT; i++) this.tasks.delete(recent[i].id);
+		if (recent.length > RECENT_LIMIT) {
+			recent.sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0));
+			for (let i = 0; i < recent.length - RECENT_LIMIT; i++) {
+				recent[i].view = undefined;
+				this.tasks.delete(recent[i].id);
+			}
+			this.backgroundChanged();
+		}
 		if (nested ? children >= MAX_NESTED : roots >= MAX_RUNNING) throw new Error("Task capacity reached");
 	}
 
@@ -670,6 +793,7 @@ export class SessionTasks {
 				batch.accept(message);
 				task.delivery = { source, state: "pending" };
 				resolve(task.delivery);
+				this.backgroundChanged();
 				for (const current of this.tasks.values()) if (root(current) === task) this.announceInput(current);
 			},
 			abandon,
@@ -706,6 +830,10 @@ export class SessionTasks {
 		}
 		if (this.closed) return;
 		const { content, isError, usage, nestedCalls } = output;
+		if (outcome.kind === "completed" && isError) {
+			task.resultError = true;
+			this.backgroundChanged();
+		}
 		const delivered = (entryId?: string) => {
 			delivery.state = "delivered";
 			delivery.withdrawCancellation = undefined;
@@ -717,12 +845,18 @@ export class SessionTasks {
 			delivered();
 			return;
 		}
+		const byUser = outcome.kind === "cancelled" && task.stoppedByUser;
+		const heading = resultHeading(task.id, task.tool.name, task.status, isError, byUser);
+		const body =
+			byUser && content.length === 1 && content[0].type === "text" && content[0].text === CANCELLED_TEXT
+				? []
+				: content;
 		const message: CustomMessage = {
 			role: "custom",
 			customType: "task-result",
 			display: true,
 			timestamp: Date.now(),
-			content: [{ type: "text", text: resultHeading(task.id, task.tool.name, task.status, isError) }, ...content],
+			content: [{ type: "text", text: heading }, ...body],
 			details: {
 				...snapshot(task, this.host),
 				toolCallId: execution.toolCallId,
@@ -857,6 +991,7 @@ export class SessionTasks {
 		if (!active(task) || task.status === "stopping") return;
 		task.status = "stopping";
 		this.clearInput(task);
+		if (task.delivery) this.backgroundChanged();
 		task.controller.abort();
 	}
 
@@ -870,8 +1005,10 @@ export class SessionTasks {
 	}
 
 	/** Drain before invalidating a tool binding. A reload still owes any committed results. */
-	drain(): Promise<void> {
-		return this.stopAndJoin(this.tasks.values());
+	async drain(): Promise<void> {
+		await this.stopAndJoin(this.tasks.values());
+		for (const task of this.tasks.values()) task.view = undefined;
+		this.backgroundChanged();
 	}
 
 	private async stopAndJoin(tasks: Iterable<Task>): Promise<void> {
@@ -883,6 +1020,7 @@ export class SessionTasks {
 	/** Join all work, including already abandoned tasks, and report whether cancellation was clean. */
 	async close(): Promise<boolean> {
 		this.closed = true;
+		this.backgroundEvents?.clear();
 		this.host.queue.interruptWait();
 		await Promise.all([this.endTurn(), this.drain()]);
 		this.tasks.clear();
@@ -942,6 +1080,7 @@ function snapshot(task: Task, host: SessionTaskHost) {
 		taskId: task.id,
 		tool: task.tool.name,
 		status: task.status,
+		...(task.status === "cancelled" && task.stoppedByUser ? { cancelledByUser: true } : {}),
 		parentTaskId: task.parent?.id,
 		elapsedMs: Math.round((task.endedAt ?? performance.now()) - task.startedAt),
 		unconfirmed: task.delivery?.state === "unconfirmed",
@@ -987,7 +1126,7 @@ async function render<T>(outcome: TaskOutcome<T>, instance: StartedTask<T>): Pro
 		case "failed":
 			return { result: failure(outcome.error instanceof Error ? outcome.error.message : String(outcome.error)) };
 		case "cancelled":
-			return { result: failure("Task cancelled.") };
+			return { result: failure(CANCELLED_TEXT) };
 	}
 }
 

@@ -85,6 +85,7 @@ async function background(command = held) {
 		await setImmediate();
 		await vi.advanceTimersByTimeAsync(29_999);
 		expect(h.eventsOfType("tool_execution_end")).toHaveLength(0);
+		expect(h.session.getBackgroundTasks()).toEqual([]);
 		await vi.advanceTimersByTimeAsync(1);
 		const receipt = getMessageText(await started);
 		expect(receipt).toContain("first\n");
@@ -257,6 +258,7 @@ describe("Bash output and lifetime", () => {
 		expect(quiet).not.toMatch(/first|middle|No new output/);
 		const message = await finishWhileWaiting();
 		expect(message).toContain(`${task_id} (bash) completed; tool error follows`);
+		expect(h.session.getBackgroundTasks()).toMatchObject([{ taskId: task_id, status: "failed", inspectable: false }]);
 		expect(message).toMatch(/second\s+Command exited with code 7$/);
 		expect(message).not.toMatch(/first|middle/);
 		expect(outputs).toEqual([
@@ -282,6 +284,21 @@ describe("Bash output and lifetime", () => {
 		if (process.platform !== "win32") expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
 		expect(getMessageText(await call("wait", {}))).toBe("No background tasks to wait for.");
 		expect(notifications()).toEqual([]);
+	});
+
+	it("lets the operator stop a real job without exposing the configured prefix or requiring the cancel tool", async () => {
+		await setup({ excludedToolNames: ["cancel"], settings: { shellCommandPrefix: "export PRIVATE_PREFIX=yes" } });
+		const id = await background();
+		const [row] = h.session.getBackgroundTasks();
+		expect(row).toMatchObject({ taskId: id, tool: "bash", title: held, inspectable: false, status: "running" });
+		expect(h.session.inspectBackgroundTask(row)).toBeUndefined();
+		const pid = Number(readFileSync(join(h.tempDir, "pid"), "utf8"));
+		expect(h.session.cancelBackgroundTask(row)).toBe(true);
+		expect(h.session.cancelBackgroundTask(row)).toBe(false);
+		await vi.waitFor(() => expect(notifications()).toEqual([`Task ${id} (bash) cancelled by user.`]));
+		await h.session.waitForIdle();
+		expect(h.session.getBackgroundTasks()).toMatchObject([{ status: "cancelled" }]);
+		if (process.platform !== "win32") expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
 	});
 
 	it("delivers the remaining tail even when no wait tool is registered", async () => {

@@ -16,6 +16,7 @@ type AssistantUsage = {
 
 function createSession(options: {
 	sessionName: string;
+	runningBackgroundTaskCount?: number;
 	modelId?: string;
 	provider?: string;
 	reasoning?: boolean;
@@ -65,6 +66,7 @@ function createSession(options: {
 	}
 
 	const session = {
+		runningBackgroundTaskCount: options.runningBackgroundTaskCount ?? 0,
 		state: {
 			model: {
 				id: options.modelId ?? "test-model",
@@ -130,6 +132,35 @@ describe("FooterComponent width handling", () => {
 		const lines = footer.render(width);
 		for (const line of lines) {
 			expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+	});
+
+	it("right-aligns running tasks beside the path and hides the label when idle", () => {
+		const idle = createSession({ sessionName: "项目" });
+		const footer = new FooterComponent(idle, createFooterData(1));
+		const original = footer.render(80);
+		expect(stripAnsi(original[0])).toMatch(/\(main\) • 项目$/);
+		for (const count of [1, 3]) {
+			footer.setSession(createSession({ sessionName: "项目", runningBackgroundTaskCount: count }));
+			const lines = footer.render(80);
+			expect(visibleWidth(lines[0])).toBe(80);
+			expect(stripAnsi(lines[0])).toMatch(
+				count === 1 ? /项目 {2,}1 background task$/ : /项目 {2,}3 background tasks$/,
+			);
+			expect(lines.slice(1)).toEqual(original.slice(1));
+		}
+		footer.setSession(idle);
+		expect(footer.render(80)).toEqual(original);
+	});
+
+	it("truncates wide paths first, then shortens or hides the count on narrow terminals", () => {
+		const session = createSession({ sessionName: "项目".repeat(30), runningBackgroundTaskCount: 2 });
+		const footer = new FooterComponent(session, createFooterData(1));
+		expect(stripAnsi(footer.render(60)[0])).toMatch(/\.\.\. {2,}2 background tasks$/);
+		expect(stripAnsi(footer.render(20)[0])).toMatch(/\.\.\. {2,}2 tasks$/);
+		expect(stripAnsi(footer.render(9)[0])).not.toContain("tasks");
+		for (let width = 1; width <= 80; width++) {
+			expect(visibleWidth(footer.render(width)[0])).toBeLessThanOrEqual(width);
 		}
 	});
 

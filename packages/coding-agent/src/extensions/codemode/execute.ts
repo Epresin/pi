@@ -667,6 +667,7 @@ export async function executeCodemode(
 			await started.promise;
 			return {
 				done,
+				view: { title: code.trimStart().split("\n", 1)[0] },
 				progress: () => progress.snapshot(),
 				finish: async (result) => ({
 					...(await progress.finish(result)),

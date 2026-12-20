@@ -338,13 +338,16 @@ export { createTaskTools } from "./core/tasks/control.ts";
 export type {
 	StartedTask,
 	TaskAction,
+	TaskInspection,
 	TaskPolicy,
 	TaskProgress,
 	TaskReply,
 	TaskStarter,
+	TaskView,
 	TaskWork,
 	ToolTasks,
 } from "./core/tasks/runtime.ts";
+export type { BackgroundTaskInfo } from "./core/tasks/session-tasks.ts";
 export { type EditDiffResult, generateDiffString, generateUnifiedPatch } from "./core/tools/edit-diff.ts";
 // Tools
 export {

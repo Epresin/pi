@@ -149,7 +149,7 @@ import {
 	type SystemPromptModel,
 } from "./system-prompt.ts";
 import { createTaskTools } from "./tasks/control.ts";
-import { SessionTasks } from "./tasks/session-tasks.ts";
+import { type BackgroundTaskInfo, SessionTasks } from "./tasks/session-tasks.ts";
 import { SessionToolRegistry } from "./tool-registry.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
@@ -1620,6 +1620,31 @@ export class AgentSession {
 	/** Full agent state */
 	get state(): AgentState {
 		return this.agent.state;
+	}
+
+	/** Running background roots whose receipts are on the current conversation branch. */
+	get runningBackgroundTaskCount(): number {
+		return this._tasks.runningBackgroundCount;
+	}
+
+	/** Running and recent top-level jobs visible to the operator, not a model tool. */
+	getBackgroundTasks(): BackgroundTaskInfo[] {
+		return this._tasks.backgroundTasks();
+	}
+
+	/** Open the selected run's read-only source if its receipt is still visible. */
+	inspectBackgroundTask(task: BackgroundTaskInfo) {
+		return this._tasks.inspectBackgroundTask(task);
+	}
+
+	/** Request a user cancellation. The terminal notification confirms the actual outcome. */
+	cancelBackgroundTask(task: BackgroundTaskInfo): boolean {
+		return this._tasks.cancelBackgroundTask(task);
+	}
+
+	/** Invalidate live UI on background transitions without adding events to the transcript or RPC stream. */
+	subscribeBackgroundTasks(listener: () => void): () => void {
+		return this._tasks.subscribeBackgroundTasks(listener);
 	}
 
 	/** Current cache-warming state and the policy inputs that produced it. */
@@ -4353,6 +4378,7 @@ export class AgentSession {
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
 			this._restoreToolsFromTranscript();
+			this._tasks.branchChanged();
 
 			// The selected context is installed; session_tree handlers may now prompt or navigate again.
 			this._branchSummaryAbortController = undefined;

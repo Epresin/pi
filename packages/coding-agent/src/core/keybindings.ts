@@ -81,6 +81,9 @@ const APP_KEYBINDINGS = {
 	"app.session.tree": { defaultKeys: [], description: "Open session tree" },
 	"app.session.fork": { defaultKeys: [], description: "Fork current session" },
 	"app.session.resume": { defaultKeys: [], description: "Resume a session" },
+	"app.tasks.cancel": { defaultKeys: "x", description: "Cancel the selected background task" },
+	"app.tasks.previousFilter": { defaultKeys: "left", description: "Previous task filter" },
+	"app.tasks.nextFilter": { defaultKeys: "right", description: "Next task filter" },
 	"app.tree.foldOrUp": {
 		defaultKeys: process.platform === "darwin" ? ["alt+left", "ctrl+left"] : ["ctrl+left", "alt+left"],
 		description: "Fold tree branch or move up",

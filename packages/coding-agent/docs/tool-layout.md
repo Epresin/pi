@@ -52,3 +52,9 @@ Keep the tool's `renderTaskNotice` when wrapping `next()`. It draws the tool-spe
 The compact layout groups direct reads from the first argument delta and merges adjacent or overlapping ranges of the same file. Expanding a group shows each original call. Shell commands are classified only after their arguments are complete.
 
 When `wait` times out with several tasks, each ordinary progress sample gets one line. Input requests and images keep their own presentation. Expanding the wait shows the underlying samples without consuming any more output.
+
+### Local task viewer
+
+For [`/tasks`](usage.md#view-background-tasks), return an optional `view` on the `StartedTask` from `ctx.tasks.run`. This belongs to one run, not the tool definition or the transcript layout. `view: { title: command }` provides a list row without a detail view. `summary()` can add a short, synchronous status. Both must be safe to show locally and must not consume `progress()` or modify delivery state.
+
+Only supply `inspect()` if the run has a read-only session transcript. Return `{ kind: "session", entries }` for a finished run. For a live run, expose append-only entries, the current `streamingMessage` if any, and a `subscribe(listener)` that returns an unsubscribe function. The TUI renders the transcript using the normal message and tool components. Release the child session when work settles; keep only the entries needed for replay. The view is not written to session files or sent to the model.

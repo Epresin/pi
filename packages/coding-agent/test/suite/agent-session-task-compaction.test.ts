@@ -128,6 +128,8 @@ describe("active tasks at compaction", () => {
 	it("does not transfer the runtime snapshot to a new host or a branch without the receipt", async () => {
 		await setup();
 		const { root } = await launch();
+		// The nested counter belongs to the parent, not a second background job.
+		expect(h.session.runningBackgroundTaskCount).toBe(1);
 		const receipt = h.sessionManager
 			.getBranch()
 			.find((entry) => entry.type === "message" && entry.message.role === "toolResult");
@@ -135,16 +137,20 @@ describe("active tasks at compaction", () => {
 		await h.session.compact();
 		const checkpoint = h.sessionManager.getLeafId()!;
 		expect(await requestSummary()).toContain(root);
+		expect(h.session.runningBackgroundTaskCount).toBe(1);
 		await h.session.navigateTree(receipt.parentId);
+		expect(h.session.runningBackgroundTaskCount).toBe(0);
 		await requestSummary();
 		await h.session.compact();
 		expect(await requestSummary()).not.toContain(root);
 		await h.session.navigateTree(checkpoint);
+		expect(h.session.runningBackgroundTaskCount).toBe(1);
 		expect(await requestSummary()).toContain(root);
 		const manager = h.sessionManager;
 		await h.session.beginShutdown();
 		h.cleanup();
 		await setup(manager);
+		expect(h.session.runningBackgroundTaskCount).toBe(0);
 		const restarted = await requestSummary();
 		expect(restarted).toContain("checkpoint");
 		expect(restarted).not.toContain(root);

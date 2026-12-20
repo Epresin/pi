@@ -4,8 +4,8 @@ import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
 import type { AgentSession } from "../agent-session.ts";
 import { emitSessionShutdownEvent } from "../extensions/runner.ts";
 import type { AppendUsageHandler, ExtensionToolContext } from "../extensions/types.ts";
-import type { FileEntry, SessionManager } from "../session-manager.ts";
-import type { StartedTask, TaskWork } from "../tasks/runtime.ts";
+import type { FileEntry, SessionEntry, SessionManager } from "../session-manager.ts";
+import type { StartedTask, TaskInspection, TaskView, TaskWork } from "../tasks/runtime.ts";
 import { type Child, openChild } from "./child.ts";
 import { createChild } from "./models.ts";
 
@@ -52,7 +52,7 @@ export class Subagents {
 	): Promise<StartedTask<Outcome>> {
 		const session = await openChild(this.parent, child, cwd, signal);
 		const ready = Promise.withResolvers<void>();
-		const progress = trackProgress(session);
+		const view = new SubagentView(session, child, prompt);
 		let closing: Promise<void> | undefined;
 		const stop = () => {
 			closing ??= session.beginShutdown();
@@ -68,6 +68,7 @@ export class Subagents {
 			})
 			.finally(() => emitSessionShutdownEvent(session.extensionRunner, { type: "session_shutdown", reason: "quit" }))
 			.finally(() => {
+				view.settle();
 				session.dispose();
 				recordUsage(session.sessionManager, child, taskId, this.appendUsage);
 			})
@@ -79,7 +80,8 @@ export class Subagents {
 		await ready.promise;
 		return {
 			done,
-			progress,
+			view,
+			progress: () => view.progress(),
 			onInput(input) {
 				if (typeof input !== "string" || !input.trim()) throw new Error("A non-empty message is required");
 				session.steerFromParent(input);
@@ -137,24 +139,74 @@ export class Subagents {
 	}
 }
 
-/** Show only top-level tool names, not arguments, raw output, nested task IDs or private thoughts. */
-function trackProgress(session: AgentSession) {
-	const current: string[] = [];
-	let calls = 0;
-	session.subscribe((event) => {
-		if (event.type === "tool_execution_start" && event.parentToolCallId === undefined) {
-			calls++;
-			if (session.getToolDefinition(event.toolName)) current.push(event.toolName);
+/** The operator can inspect this run even when its transcript must not become a continuation checkpoint. */
+class SubagentView implements TaskView {
+	readonly title: string;
+	private readonly model: string;
+	private live?: AgentSession;
+	private entries: SessionEntry[] = [];
+	private readonly current: string[] = [];
+	private calls = 0;
+
+	constructor(session: AgentSession, child: Child, prompt: string) {
+		this.title = prompt;
+		this.model = `${child.model} · ${child.thinkingLevel}`;
+		this.live = session;
+		session.subscribe((event) => {
+			if (event.type === "tool_execution_start" && event.parentToolCallId === undefined) {
+				this.calls++;
+				if (session.getToolDefinition(event.toolName)) this.current.push(event.toolName);
+			}
+			if (event.type === "tool_execution_end" && event.parentToolCallId === undefined) {
+				const index = this.current.indexOf(event.toolName);
+				if (index !== -1) this.current.splice(index, 1);
+			}
+		});
+	}
+
+	/** Model progress never contains the transcript, arguments or nested IDs. */
+	progress() {
+		const { calls, current } = this;
+		return {
+			content: text(`Tool calls: ${calls}${current.length ? `; current: ${current.join(", ")}` : ""}`).content,
+			details: { calls, current: current.slice() },
+		};
+	}
+
+	summary(): string {
+		return `${this.model} · ${this.calls} ${this.calls === 1 ? "tool" : "tools"}`;
+	}
+
+	inspect(): TaskInspection {
+		if (!this.live) return { kind: "session", entries: this.entries };
+		const view = this;
+		return {
+			kind: "session",
+			get entries() {
+				return view.transcript();
+			},
+			streamingMessage: this.live.state.streamingMessage,
+			subscribe: (listener) => this.live?.subscribe(listener) ?? (() => {}),
+		};
+	}
+
+	/** Most events append one entry. Walk the branch only on attachment or after a group of commits. */
+	private transcript(): readonly SessionEntry[] {
+		const history = this.live?.sessionManager;
+		if (!history) return this.entries;
+		const leaf = history.getLeafEntry();
+		const last = this.entries.at(-1)?.id;
+		if (leaf && leaf.id !== last) {
+			if (leaf.parentId === last) this.entries.push(leaf);
+			else this.entries = history.getBranch();
 		}
-		if (event.type === "tool_execution_end" && event.parentToolCallId === undefined) {
-			const index = current.indexOf(event.toolName);
-			if (index !== -1) current.splice(index, 1);
-		}
-	});
-	return () => ({
-		content: text(`Tool calls: ${calls}${current.length ? `; current: ${current.join(", ")}` : ""}`).content,
-		details: { calls, current: current.slice() },
-	});
+		return this.entries;
+	}
+
+	settle(): void {
+		this.transcript();
+		this.live = undefined;
+	}
 }
 
 function text(value: string) {

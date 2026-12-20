@@ -29,7 +29,7 @@ export function createTaskNoticeComponent(
 					kind === "input"
 						? theme.fg("warning", "needs input")
 						: kind === "cancelled"
-							? theme.fg("muted", "cancelled")
+							? theme.fg("muted", notice.cancelledByUser ? "cancelled by user" : "cancelled")
 							: isError
 								? theme.fg("error", "failed")
 								: theme.fg("success", "completed");

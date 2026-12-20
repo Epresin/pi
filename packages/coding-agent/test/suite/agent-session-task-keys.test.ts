@@ -289,6 +289,8 @@ describe("reusing a task ID", () => {
 		const { id } = jobs[0];
 		await finish(jobs[0]);
 		await batch(...Array.from({ length: 32 }, () => note("other", undefined, true)));
+		expect(h.session.getBackgroundTasks()).toHaveLength(33);
+		expect(h.session.getBackgroundTasks().at(-1)?.taskId).toBe(id);
 		expect(getMessageText(await batch(note("full", id)))).toContain("capacity");
 		expect(jobs).toHaveLength(33);
 		h.setResponses([
@@ -301,6 +303,9 @@ describe("reusing a task ID", () => {
 		]);
 		await h.session.prompt("finish the rest");
 		expect(notices()).toHaveLength(33);
+		const recent = h.session.getBackgroundTasks();
+		expect(recent).toHaveLength(32);
+		expect(recent.some((row) => row.taskId === id)).toBe(false);
 		// Admission evicts the oldest delivered ID, but not its continuation.
 		await batch(note("advance"));
 		expect(getMessageText(await batch(fauxToolCall("inspect_tasks", {})))).not.toContain(id);

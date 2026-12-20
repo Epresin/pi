@@ -1,6 +1,13 @@
 // Start one piece of work. Waiting, user-facing receipts and transcript ownership live in the session.
-import type { AgentToolCallOutcome, AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
+import type {
+	AgentMessage,
+	AgentToolCallOutcome,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+} from "@earendil-works/pi-agent-core";
+import type { AgentSessionEventListener } from "../agent-session.ts";
 import type { ExecuteToolOptions } from "../extensions/types.ts";
+import type { SessionEntry } from "../session-manager.ts";
 
 /** Fixed foreground window chosen by Bash and Codemode, independent of subsequent wait calls. */
 export const TASK_INITIAL_WAIT_MS = 30_000;
@@ -58,10 +65,27 @@ export interface TaskProgress {
 	accept?(): void;
 }
 
+/** Read-only transcript for one execution. Only live transcripts have an event source. */
+export interface TaskInspection {
+	readonly kind: "session";
+	readonly entries: readonly SessionEntry[];
+	readonly streamingMessage?: AgentMessage;
+	subscribe?(listener: AgentSessionEventListener): () => void;
+}
+
+/** Local presentation only. Never sample progress or use a result cursor to populate this view. */
+export interface TaskView {
+	readonly title: string;
+	summary?(): string;
+	inspect?(): TaskInspection;
+}
+
 /** Returning this object confirms startup. Settle `done` after cleanup; reject with work.signal.reason on cancellation. */
 export interface StartedTask<T> {
 	/** For keyed work, report recoverable errors through finish(). A rejection other than cancellation blocks reuse. */
 	done: Promise<T>;
+	/** Bound to this run, not to the reusable task ID. Release live state when done settles. */
+	view?: TaskView;
 	/** The host samples a root on yield and wait timeout. No new output means no snapshot. */
 	progress?(signal: AbortSignal): TaskProgress | undefined | Promise<TaskProgress | undefined>;
 	/** Project the one business value after any outstanding progress delivery is resolved. */

@@ -22,6 +22,7 @@ import { createTaskNoticeComponent } from "../../src/modes/interactive/component
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { raceWithAbortSignal } from "../../src/utils/abort.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 import { expireWait, text } from "./task-fixtures.ts";
@@ -59,10 +60,12 @@ async function setup(style: "native" | "compact", extra: ExtensionFactory[] = []
 			throw new Error("Unexpected session replacement");
 		},
 	);
-	mode = new InteractiveMode(runtime, { terminal: new VirtualTerminal(120, 40), tuiMode: "fullscreen" });
+	const terminal = new VirtualTerminal(120, 40);
+	mode = new InteractiveMode(runtime, { terminal, tuiMode: "fullscreen" });
 	await mode.init();
 	chat = Reflect.get(mode, "chatContainer") as ChatContainer;
 	h.session.setActiveToolsByName([...h.session.getActiveToolNames(), "subagent", "bash", "codemode"]);
+	return terminal;
 }
 
 afterEach(async () => {
@@ -184,6 +187,7 @@ describe.each(["native", "compact"] as const)("%s task transcript", (style) => {
 		await setup(style, [jobs]);
 		await batch(fauxToolCall("alpha", {}), fauxToolCall("beta", {}));
 		await expireWait(() => batch(fauxToolCall("wait", { wait_ms: 1 })));
+		expect(h.session.runningBackgroundTaskCount).toBe(2);
 		await batch(...ids.map((task_id) => fauxToolCall("cancel", { task_id })));
 		const live = shown();
 		expect(live).toContain("wait 5s");
@@ -233,6 +237,60 @@ describe.each(["native", "compact"] as const)("%s task transcript", (style) => {
 		expect(live).toContain("subagent failed");
 		expect(live).not.toMatch(/output limit|tool error follows|\[task-result\]/);
 		expect(replay()).toBe(live);
+	});
+
+	it("updates the footer on receipt, cancellation and completion without waiting for result delivery", async () => {
+		const job = Promise.withResolvers<string>();
+		const deliver = Promise.withResolvers<void>();
+		let countAtDraft: number | undefined;
+		const terminal = await setup(style, [
+			(pi) => {
+				pi.registerTool({
+					name: "job",
+					label: "Job",
+					description: "Job",
+					parameters: Type.Object({}),
+					execute: (_args, { tasks }) =>
+						tasks.run({ yieldMs: 0 }, ({ signal }) => ({
+							done: raceWithAbortSignal(job.promise, signal),
+							finish: text,
+						})),
+				});
+				pi.on("message_end", ({ message }) => {
+					if (message.role === "toolResult" && message.toolName === "job") {
+						countAtDraft ??= h.session.runningBackgroundTaskCount;
+					}
+				});
+				pi.on("tool_result", async ({ toolName, isError }) => {
+					if (toolName === "job" && !isError) await deliver.promise;
+				});
+			},
+		]);
+		try {
+			await batch(fauxToolCall("job", {}), fauxToolCall("job", {}));
+			expect(countAtDraft).toBe(0);
+			await vi.waitFor(async () =>
+				expect((await terminal.flushAndGetViewport()).at(-2)).toMatch(/2 background tasks$/),
+			);
+			const result = getToolResult(h, "job");
+			const { taskId } = taskReceipt(result.details, result.content[0])!;
+			await batch(fauxToolCall("cancel", { task_id: taskId }));
+			await vi.waitFor(async () =>
+				expect((await terminal.flushAndGetViewport()).at(-2)).toMatch(/1 background task$/),
+			);
+			const leaf = h.sessionManager.getLeafId();
+			h.setResponses([fauxAssistantMessage("received")]);
+			job.resolve("finished");
+			await vi.waitFor(async () =>
+				expect((await terminal.flushAndGetViewport()).at(-2)).not.toContain("background task"),
+			);
+			expect(h.sessionManager.getLeafId()).toBe(leaf);
+		} finally {
+			job.resolve("finished");
+			deliver.resolve();
+		}
+		await vi.waitFor(() => expect(shown()).toContain("job completed"));
+		await h.session.waitForIdle();
 	});
 });
 

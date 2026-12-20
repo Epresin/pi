@@ -429,6 +429,7 @@ describe("Codemode task controls", () => {
 			`const r = await tools.bash({command:${JSON.stringify(command)}}); return r.output;`,
 			"bash",
 		);
+		expect(h.session.getBackgroundTasks()).toMatchObject([{ tool: "codemode", taskId: task_id, inspectable: false }]);
 		await vi.waitFor(() =>
 			expect(
 				h.eventsOfType("tool_execution_update").some((e) => getMessageText(e.partialResult).includes("early")),
@@ -576,7 +577,10 @@ describe("Codemode output and store commits", () => {
 		await background('store("origin", true); await tools.gate({}); return "origin";');
 		const receipt = h.sessionManager.getBranch().find((e) => e.type === "message" && e.message.role === "toolResult");
 		if (!receipt?.parentId) throw new Error("Missing receipt");
+		const [row] = h.session.getBackgroundTasks();
 		await h.session.navigateTree(receipt.parentId);
+		expect(h.session.getBackgroundTasks()).toEqual([]);
+		expect(h.session.cancelBackgroundTask(row)).toBe(false);
 		release.resolve();
 		await finished.promise;
 		await setImmediate();

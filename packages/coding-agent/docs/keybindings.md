@@ -145,6 +145,16 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.session.delete` | `ctrl+d` | Delete session |
 | `app.session.deleteNoninvasive` | `ctrl+backspace` | Delete session when query is empty |
 
+### Background tasks
+
+In `/tasks`, use the selection keys to move, open an available viewer or go back. Cancellation is immediate and does not ask for confirmation.
+
+| Keybinding id | Default | Description |
+|--------|---------|-------------|
+| `app.tasks.previousFilter` | `left` | Select the previous tool filter |
+| `app.tasks.nextFilter` | `right` | Select the next tool filter |
+| `app.tasks.cancel` | `x` | Request cancellation of the selected running task, including from its viewer |
+
 ### Models and Thinking
 
 | Keybinding id | Default | Description |

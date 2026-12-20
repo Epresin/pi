@@ -283,7 +283,22 @@ export class FooterComponent implements Component {
 		const remainder = statsLine.slice(statsLeft.length); // padding + rightSide
 		const dimRemainder = theme.fg("dim", remainder);
 
-		const pwdLine = truncateToWidth(theme.fg("dim", pwd), width, theme.fg("dim", "..."));
+		// Task state can change independently of the cached usage totals.
+		const running = this.session.runningBackgroundTaskCount;
+		let taskLabel = "";
+		if (running > 0) {
+			const noun = running === 1 ? "task" : "tasks";
+			const room = width - minPadding - 3; // Leave at least the path ellipsis.
+			const full = `${running} background ${noun}`;
+			const short = `${running} ${noun}`;
+			taskLabel = full.length <= room ? full : short.length <= room ? short : "";
+		}
+		const pwdWidth = taskLabel ? width - taskLabel.length - minPadding : width;
+		let pwdLine = truncateToWidth(theme.fg("dim", pwd), pwdWidth, theme.fg("dim", "..."));
+		if (taskLabel) {
+			const padding = " ".repeat(width - visibleWidth(pwdLine) - taskLabel.length);
+			pwdLine += padding + theme.fg("dim", taskLabel);
+		}
 		const lines = [pwdLine, dimStatsLeft + dimRemainder];
 
 		// Add extension statuses on a single line, sorted by key alphabetically

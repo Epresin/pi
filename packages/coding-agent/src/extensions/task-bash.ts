@@ -54,7 +54,7 @@ export function createTaskBashExtension(options: { timeoutSeconds?: number } = {
 			execute(args, ctx) {
 				const { shellPath, shellCommandPrefix } = pi.getSettings();
 				const spawn = resolveSpawnContext(args.command, ctx.cwd, { commandPrefix: shellCommandPrefix }, ctx);
-				return runBash(spawn, shellPath, options.timeoutSeconds, ctx);
+				return runBash(spawn, args.command, shellPath, options.timeoutSeconds, ctx);
 			},
 			...withTaskRenderers({
 				renderCall: shellCall("$"),
@@ -83,6 +83,7 @@ export function createTaskBashExtension(options: { timeoutSeconds?: number } = {
 
 async function runBash(
 	spawn: BashSpawnContext,
+	command: string,
 	shellPath: string | undefined,
 	timeout: number | undefined,
 	ctx: ExtensionToolContext,
@@ -143,7 +144,12 @@ async function runBash(
 		// The backend rejects before spawn on invalid settings, cwd or executable. No receipt in that case.
 		void done.catch(spawned.reject);
 		await spawned.promise;
-		return { done, progress, finish: (value: BashResult) => renderOutput(output.readSince(seen), seen, value) };
+		return {
+			done,
+			view: { title: command },
+			progress,
+			finish: (value: BashResult) => renderOutput(output.readSince(seen), seen, value),
+		};
 	}
 
 	try {

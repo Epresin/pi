@@ -279,6 +279,18 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Resume a session"
     },
+    "app.tasks.cancel": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Cancel the selected background task"
+    },
+    "app.tasks.previousFilter": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Previous task filter"
+    },
+    "app.tasks.nextFilter": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Next task filter"
+    },
     "app.tree.foldOrUp": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Fold tree branch or move up"
