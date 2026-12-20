@@ -8,7 +8,7 @@
 | `cancel({task_id})` | 取消任务及其子任务，前台最多等 60 秒确认清理；取消会丢弃尚未交付的输出 | 不可调用 |
 | `bash({command:"pwd"})` | 启动非交互命令，返回结果或回执 | `await tools.bash({command:"pwd"})` 等到结束，得到结构化结果 |
 | `codemode` | 执行 JavaScript，首行选项仅支持 `max_output_tokens` | 不可递归调用 |
-| `subagent({prompt,task_id?})` | 不带 ID 新建，运行时追加，成功交付后用同一个 ID 续跑 | 不可调用 |
+| `subagent({prompt,model?,task_id?})` | 不带 ID 新建并选定模型，运行时追加，成功交付后用同一个 ID 续跑 | 不可调用 |
 | `counter__run({count:5, wait_ms:10000})` | 启动计数，返回结果或回执，`wait_ms` 可省略 | `await tools.counter.run({count:5})` 始终得到完整的 `{values:[1,2,3,4,5]}` |
 | `counter__send({task_id,input:"yes"})` | 回应暂停请求 | 不可调用 |
 
@@ -49,6 +49,8 @@ cancel({task_id:"T1"})                               → 清理本轮，保留�
 ```
 
 若首轮在追加前已经成功交付，第二行会开始新一轮。收尾中、尚未确认交付、清理失败或当前分支不可见时拒绝操作，不自动重试。一次批量调用中，同一个 ID 只能操作一次。子代理退出前会清理内部工作；取消不能回滚已产生的文件改动。历史只保存在当前会话的内存中，重载扩展或重启后不能续跑。
+
+用 `/subagent-model` 分别设置 `fast`、`balanced`、`super`。省略 `model` 会选 `balanced`，初始为 `Inherit parent`（创建时继承父模型及推理强度）。选 `Not configured` 会禁用该档，包含 `balanced` 在内都不会回退。也可直接指定 `model:"neon:high"` 等唯一简称；歧义时返回候选项，不创建任务。更改预设后用 T1 续跑，仍使用最初的选择，不能同时传 `model`。
 
 ## 文件工具
 

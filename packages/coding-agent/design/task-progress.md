@@ -12,7 +12,7 @@
 | --- | --- |
 | `bash({command})` | 非交互命令，直接调用和脚本调用都只接受 `command`。 |
 | `codemode` | 原始 JS 函数体，首行选项仅支持 `max_output_tokens`。 |
-| `subagent({prompt, task_id?})` | 新建或续跑时启动后立即让出；给运行中的同一 ID 追加指令只返回确认。 |
+| `subagent({prompt, model?, task_id?})` | 仅新建时可选模型，默认 `balanced`。新建或续跑时启动后立即让出；给运行中的同一 ID 追加指令只返回确认。 |
 | `wait({wait_ms?})` | 单独调用，默认等 30 秒。等当前分支任一可见事件，不指定 ID。 |
 | `cancel({task_id})` | 前台取消并等待清理，最长 60 秒；不新建任务。 |
 

@@ -133,6 +133,14 @@ describe.each(["native", "compact"] as const)("%s tool previews", (style) => {
 		expect(shown()).toMatch(/Full output: \/tmp\/log[\s\S]*exited with code 7/);
 	});
 
+	it("shows the requested subagent model in both views without treating it as terminal markup", () => {
+		const call = row("subagent", { prompt: "review this", model: "\x1b[2Jneon:high" });
+		expect(shown()).toContain("subagent neon:high");
+		expect(chat.render(80).join("")).not.toContain("\x1b[2J");
+		call.setExpanded(true);
+		expect(shown()).toMatch(/subagent neon:high\s+review this/);
+	});
+
 	it("keeps a single task ID on steering and folds a subagent's answer independently", () => {
 		row("subagent", { prompt: "check the tests", task_id: taskId }).updateResult(
 			output(`Message queued for ${taskId}.`),

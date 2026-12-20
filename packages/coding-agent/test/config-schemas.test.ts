@@ -120,6 +120,11 @@ describe("generated configuration schemas", () => {
 			artifact: "schemas/settings.schema.json",
 			valid: {
 				theme: "dark",
+				subagentModels: {
+					fast: null,
+					balanced: "inherit",
+					super: { provider: "test", model: "large", thinkingLevel: "max" },
+				},
 				cacheWarming: "idle",
 				extensionSetting: { enabled: true },
 				queueMode: "all",
@@ -330,6 +335,9 @@ describe("generated configuration schemas", () => {
 			{ httpIdleTimeoutMs: "bogus" },
 			{ websocketConnectTimeoutMs: "30000" },
 			{ codemode: { inlineBudget: -1 } },
+			{ subagentModels: { balanced: "unknown" } },
+			{ subagentModels: { fast: { provider: "test", model: "lite" } } },
+			{ subagentModels: { super: { provider: "test", model: "large", thinkingLevel: "invalid" } } },
 		]) {
 			expect(validator.Check(invalid)).toBe(false);
 		}
@@ -345,6 +353,38 @@ describe("generated configuration schemas", () => {
 				codemode: { inlineBudget: 0 },
 			}),
 		).toBe(true);
+	});
+
+	it("merges independent tier edits, keeps an explicit null and ignores project choices", async () => {
+		const directory = createTemporaryDirectory();
+		const other = SettingsManager.create(directory, join(directory, ".pi"));
+		other.setSubagentModel("balanced", "inherit");
+		other.setSubagentModel("super", null);
+		await other.flush();
+		const first = SettingsManager.create(directory, directory);
+		const second = SettingsManager.create(directory, directory);
+		expect(first.getSubagentModel("balanced")).toBe("inherit");
+		expect(first.getSubagentModel("fast")).toBeNull();
+		const pinned = { provider: "faux", model: "large", thinkingLevel: "max" } as const;
+		first.setSubagentModel("super", pinned);
+		await first.flush();
+		second.setSubagentModel("balanced", null);
+		second.setSubagentModel("fast", "inherit");
+		await second.flush();
+		await first.reload();
+		expect(first.getSubagentModel("balanced")).toBeNull();
+		expect(first.getSubagentModel("fast")).toBe("inherit");
+		expect(first.getSubagentModel("super")).toEqual(pinned);
+		expect(first.getGlobalSettings()).toEqual({ subagentModels: { fast: "inherit", balanced: null, super: pinned } });
+	});
+
+	it("does not turn a malformed tier from disk into an implicit fallback", () => {
+		const directory = createTemporaryDirectory();
+		writeFileSync(
+			join(directory, "settings.json"),
+			JSON.stringify({ subagentModels: { balanced: { model: "bad" } } }),
+		);
+		expect(SettingsManager.create(directory, directory).getSubagentModel("balanced")).toBeNull();
 	});
 
 	it("describes legacy settings migrations accurately", () => {

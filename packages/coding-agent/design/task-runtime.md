@@ -22,13 +22,14 @@
 - 上轮收尾（`joined`）和终态提交都已完成才能继续。通知入队不等于提交；取消确认也可能早于原结果钩子结束。忙时直接拒绝，不排队。同一批调用对同一个可复用 ID 最多执行一次启动、业务动作或取消；不同 ID 可以并行。
 - 同一会话、同一工具绑定、当前分支包含最近一次成功结果条目才允许继续。回执只授权当前轮的操作。复用资格独立于最近 32 条任务缓存，不跨进程恢复。
 
-通用机制由[测试笔记本](../test/suite/agent-session-task-keys.test.ts)验证。正式的 [subagent 工具](../src/extensions/subagent.ts)只有 `subagent({prompt, task_id?})` 一个入口，按需启用。它通过[子会话管理器](../src/core/subagents/manager.ts)将任务 ID 关联到上次成功的历史；[离线测试](../test/suite/agent-session-subagents.test.ts)覆盖从创建到回收、续跑的完整流程。
+通用机制由[测试笔记本](../test/suite/agent-session-task-keys.test.ts)验证。正式的 [subagent 工具](../src/extensions/subagent.ts)只有 `subagent({prompt, model?, task_id?})` 一个入口，按需启用。它通过[子会话管理器](../src/core/subagents/manager.ts)将任务 ID 关联到上次成功的历史；[离线测试](../test/suite/agent-session-subagents.test.ts)覆盖从创建到回收、续跑的完整流程。
 
 ### 子会话的执行边界
 
 例如 T1 首轮成功、第二轮被取消，第三轮仍从首轮的对话和 Codemode 存储继续。每次都创建新的 `AgentSession`，只在父会话确认成功结果后更新内存里的历史。首轮尚未成功时仍能用回执向正在运行的子代理发送消息或取消，但没有可恢复的历史。
 
 - 父子共享工作目录和模型认证，不共享聊天、扩展实例、任务表和通知队列。续跑沿用首次模型和推理档位，工具按父会话当前权限重新筛选。子代理及其脚本都不能委派。
+- 新建时由子代理[解析模型](../src/core/subagents/models.ts)，省略 `model` 等价于 `balanced`。预设、继承或模型简称都只解析一次，每个新会话独立保存供应商、模型 ID 和推理强度。带 `task_id` 时不再接受 `model`，校验发生在追加消息之前；Task 运行时不参与模型选择。
 - 不传 ID 时，新会话接受指令后立即交出回执。带 ID 时，`ctx.tasks.actIfRunning(id, prompt)` 同步选中当前实例的 `onInput`，返回的 Promise 只代表本次追加。只有同步返回 `undefined` 才检查已保存的历史并尝试续跑；不能把追加失败当成空闲。
 - 追加原文可以唤醒子会话自己的 `wait`。收尾前已接受的消息在本轮处理，收尾开始后拒绝追加。已结束但父会话尚未确认最终交付时也不能启动下一轮。
 - 正常结束、失败或取消都要先停止并等待内部工作，再关闭扩展和会话。清理无法确认时不报告成功，也不复用该 ID。父代理只收到最终答复或错误，进度仅含工具次数和当前工具名；费用只记本轮新增用量。

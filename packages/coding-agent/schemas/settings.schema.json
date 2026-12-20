@@ -42,6 +42,27 @@
       },
       "description": "Per-model default thinking level overrides keyed by \"provider/modelId\"."
     },
+    "subagentModels": {
+      "type": "object",
+      "properties": {
+        "fast": {
+          "$ref": "#/$defs/SubagentModel"
+        },
+        "balanced": {
+          "$ref": "#/$defs/SubagentModel"
+        },
+        "super": {
+          "$ref": "#/$defs/SubagentModel"
+        }
+      },
+      "description": "Model tiers for new subagents. Configure with /subagent-model. Global only.",
+      "default": {
+        "fast": null,
+        "balanced": "inherit",
+        "super": null
+      },
+      "additionalProperties": false
+    },
     "transport": {
       "anyOf": [
         {
@@ -818,6 +839,41 @@
         "high",
         "xhigh",
         "max"
+      ]
+    },
+    "SubagentModel": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "inherit",
+          "description": "Use the parent model and thinking level when starting the conversation."
+        },
+        {
+          "type": "null",
+          "description": "Leave this tier unconfigured."
+        },
+        {
+          "type": "object",
+          "required": [
+            "provider",
+            "model",
+            "thinkingLevel"
+          ],
+          "properties": {
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "thinkingLevel": {
+              "$ref": "#/$defs/ModelThinkingLevel"
+            }
+          },
+          "additionalProperties": false
+        }
       ]
     }
   }

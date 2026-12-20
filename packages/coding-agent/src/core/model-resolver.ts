@@ -189,6 +189,33 @@ export function findExactModelReferenceMatch(
 	return result.status === "resolved" ? result.model : undefined;
 }
 
+/** Unattended selection: never guess between fuzzy matches or route a provider/id through a namesake gateway. */
+export function resolveUniqueModelReference(text: string, available: readonly Model<Api>[]): ModelReferenceResult {
+	const reference = text.trim();
+	const qualified = splitProviderPrefix(reference, available);
+	if (!qualified && reference.includes("/")) return { status: "not-found" };
+	const pool = qualified ? available.filter((model) => model.provider === qualified.provider) : available;
+	const query = (qualified?.modelText ?? reference).toLowerCase();
+	const exact = (id: string) => pool.filter((model) => model.id.toLowerCase() === id);
+	// A literal ID (including a colon) wins. Only then interpret a single trailing effort.
+	let matches = exact(query);
+	const suffix = matches.length ? undefined : splitThinkingSuffix(query);
+	const base = (suffix?.base ?? query).trim();
+	if (!base) return { status: "not-found" };
+	if (suffix) matches = exact(base);
+	if (!matches.length) matches = fuzzyMatches(base, pool);
+	if (!matches.length) return { status: "not-found" };
+	if (matches.length > 1) {
+		return {
+			status: "ambiguous",
+			candidates: matches,
+			usableCount: matches.length,
+			thinkingLevel: suffix?.thinkingLevel,
+		};
+	}
+	return { status: "resolved", model: matches[0], thinkingLevel: suffix?.thinkingLevel };
+}
+
 function resolveText(
 	text: string,
 	request: ModelReferenceRequest,

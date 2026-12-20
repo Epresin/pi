@@ -15,6 +15,7 @@ import {
 	resolveCliModel,
 	resolveModelReference,
 	resolveModelScopeWithDiagnostics,
+	resolveUniqueModelReference,
 } from "../src/core/model-resolver.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
@@ -355,6 +356,51 @@ describe("resolveModelReference", () => {
 				else expect(result.warning).toBeUndefined();
 			}
 		}
+	});
+});
+
+describe("resolveUniqueModelReference", () => {
+	const models = [
+		...referenceCatalog,
+		{ ...referenceModel("alias", "demo-v1"), name: "Neon Preview" },
+		referenceModel("alias", "literal:high"),
+		referenceModel("alias", "literal"),
+	];
+
+	test.each([
+		[" NeOn:HIGH ", "alias/demo-v1", "high"],
+		["ANTHROPIC/EXACT", "anthropic/exact", undefined],
+		["gw-a/shared:low", "gw-a/shared", "low"],
+		["claude-sonnet-4-5", "anthropic/claude-sonnet-4-5", undefined],
+		["literal:high", "alias/literal:high", undefined],
+		["openrouter/qwen/qwen3-coder:exacto:max", "openrouter/qwen/qwen3-coder:exacto", "max"],
+		["llama=http://host:10800/unsloth/qwen-gguf:BF16:off", "llama=http://host:10800/unsloth/qwen-gguf:BF16", "off"],
+	] as const)("resolves %s without depending on catalog order", (text, expected, effort) => {
+		for (const pool of [models, [...models].reverse()]) {
+			const match = resolveUniqueModelReference(text, pool);
+			if (match.status !== "resolved") throw new Error(`Unexpected ${match.status}`);
+			expect(modelRef(match.model)).toBe(expected);
+			expect(match.thinkingLevel).toBe(effort);
+		}
+	});
+
+	test.each(["shared:high", "sonnet", "anthropic/sonnet", "27b"])("reports every matching choice for %s", (text) => {
+		const match = resolveUniqueModelReference(text, models);
+		expect(match.status).toBe("ambiguous");
+		if (match.status === "ambiguous") expect(match.candidates).toHaveLength(text === "27b" ? 3 : 2);
+	});
+
+	test.each(["", ":high", "gw-a/", "neon:bogus", "anthropic/future", "unknown/provider"])(
+		"never invents a model or switches providers for %s",
+		(text) => {
+			expect(resolveUniqueModelReference(text, models).status).toBe("not-found");
+		},
+	);
+
+	test("does not reinterpret an unavailable provider as part of another provider's model ID", () => {
+		const gateway = [referenceModel("proxy", "private/worker")];
+		expect(resolveUniqueModelReference("private/worker", gateway).status).toBe("not-found");
+		expect(resolveUniqueModelReference("proxy/private/worker", gateway).status).toBe("resolved");
 	});
 });
 

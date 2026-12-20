@@ -5,6 +5,7 @@ import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
+import { Check } from "typebox/value";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
@@ -26,6 +27,7 @@ import type {
 	TuiMode,
 	WarningSettings,
 } from "./settings-schema.ts";
+import { SubagentModelSchema, type SubagentModelSetting, type SubagentTier } from "./settings-schema.ts";
 
 export type {
 	BranchSummarySettings,
@@ -46,6 +48,8 @@ export type {
 	RetrySettings,
 	SessionShareDestination,
 	Settings,
+	SubagentModelSetting,
+	SubagentTier,
 	TerminalSettings,
 	ThinkingBudgetsSettings,
 	TransportSetting,
@@ -817,6 +821,23 @@ export class SettingsManager {
 
 	getAllModelThinkingLevels(): Record<string, ThinkingLevel> {
 		return { ...(this.settings.modelThinkingLevels ?? {}) };
+	}
+
+	/** Only the user may select which provider receives delegated work. Null explicitly disables a tier. */
+	getSubagentModel(tier: SubagentTier): SubagentModelSetting {
+		// Settings files are not validated on load. Never turn a malformed choice into inheritance.
+		const tiers: unknown = this.globalSettings.subagentModels;
+		if (tiers !== undefined && !isMergeableObject(tiers)) return null;
+		const entry = tiers?.[tier];
+		if (entry === undefined) return SETTINGS_DEFAULTS.subagentModels[tier];
+		if (!Check(SubagentModelSchema, entry)) return null;
+		return entry === null || entry === "inherit" ? entry : { ...entry };
+	}
+
+	setSubagentModel(tier: SubagentTier, selection: SubagentModelSetting): void {
+		this.globalSettings.subagentModels = { ...this.globalSettings.subagentModels, [tier]: selection };
+		this.markModified("subagentModels", tier);
+		this.save();
 	}
 
 	private updateModelThinkingLevel(provider: string, modelId: string, level: ThinkingLevel): void {

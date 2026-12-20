@@ -6,6 +6,7 @@ import { executeToolDirect } from "@earendil-works/pi-agent-core";
 import {
 	type FauxResponseFactory,
 	fauxAssistantMessage,
+	fauxProvider,
 	fauxText,
 	fauxThinking,
 	fauxToolCall,
@@ -67,12 +68,16 @@ async function batch(...calls: ToolCall[]) {
 	return getToolResult(h, calls.at(-1)!.name);
 }
 
-function launch(prompt: string, taskId?: string | null) {
-	return fauxToolCall(runName, { prompt, ...(taskId !== undefined && { task_id: taskId }) });
+function launch(prompt: string, taskId?: string | null, model?: string | null) {
+	return fauxToolCall(runName, {
+		prompt,
+		...(model !== undefined && { model }),
+		...(taskId !== undefined && { task_id: taskId }),
+	});
 }
 
-async function run(prompt: string, taskId?: string | null) {
-	const receipt = await batch(launch(prompt, taskId));
+async function run(prompt: string, taskId?: string | null, model?: string | null) {
+	const receipt = await batch(launch(prompt, taskId, model));
 	const body = getMessageText(receipt);
 	const id = body.match(/^Task (task_\w+)/)?.[1];
 	if (!id || receipt.isError) throw new Error(`No receipt: ${body}`);
@@ -135,7 +140,7 @@ function heldTask(cleanup: () => Promise<void>) {
 }
 
 describe("the model-facing subagent tool", () => {
-	it("offers one opt-in declaration with just prompt and optional task_id in the full CLI loadout", async () => {
+	it("offers a single opt-in declaration with optional model and task_id in the full CLI loadout", async () => {
 		const names = ["read", "write", "edit", "bash", "codemode", "web_run", "subagent", "wait", "cancel"];
 		h = await createHarness({
 			extensionFactories: builtInExtensions.filter(
@@ -167,11 +172,12 @@ describe("the model-facing subagent tool", () => {
 		);
 		if (strict?.type !== "function" || !strict.parameters) throw new Error("Missing subagent parameters");
 		expect(strict.strict).toBe(true);
-		expect(Object.keys(strict.parameters.properties ?? {})).toEqual(["prompt", "task_id"]);
+		expect(Object.keys(strict.parameters.properties ?? {})).toEqual(["prompt", "model", "task_id"]);
 		const validator = compile(strict.parameters);
-		expect(validator.errors({ prompt: "start", task_id: null })).toEqual([]);
-		expect(validator.errors({ prompt: "continue", task_id: "task_123" })).toEqual([]);
-		expect(validator.errors({ prompt: "start", task_id: null, mode: "background" })).not.toEqual([]);
+		expect(validator.errors({ prompt: "start", task_id: null, model: null })).toEqual([]);
+		expect(validator.errors({ prompt: "start", task_id: null, model: "neon:high" })).toEqual([]);
+		expect(validator.errors({ prompt: "continue", task_id: "task_123", model: null })).toEqual([]);
+		expect(validator.errors({ prompt: "start", task_id: null, model: null, mode: "background" })).not.toEqual([]);
 	});
 
 	it("treats optional null as omitted but never turns malformed input or another tool's ID into a launch", async () => {
@@ -182,6 +188,7 @@ describe("the model-facing subagent tool", () => {
 		for (const call of [
 			launch(""),
 			launch("first", ""),
+			launch("empty model", null, "   "),
 			launch("wrong", other.jobs[0].taskId),
 			fauxToolCall(runName, { message: "extra" }),
 			fauxToolCall(runName, { prompt: "wrong", action: "run" }),
@@ -190,7 +197,7 @@ describe("the model-facing subagent tool", () => {
 			expect((await batch(call)).isError).toBe(true);
 		expect(other.jobs[0].signal.aborted).toBe(false);
 		expect(invoked).not.toHaveBeenCalled();
-		const id = await run("first", null);
+		const id = await run("first", null, null);
 		expect(await delivered(1)).toContain(`Task ${id} (subagent) completed`);
 		expect(invoked).toHaveBeenCalledTimes(1);
 	});
@@ -247,6 +254,164 @@ describe("the model-facing subagent tool", () => {
 		} finally {
 			unregisterApiProviders(h.faux.api);
 		}
+	});
+});
+
+describe("model selection for a new conversation", () => {
+	it("advertises configured tiers, not the user's model IDs, and refreshes after a setting changes", async () => {
+		await setup(() => fauxAssistantMessage("ok"));
+		const declaration = () => getCurrentTools(h.session.messages).find((tool) => tool.name === runName)?.parameters;
+		await h.session.prompt("show tools");
+		expect(declaration()).toMatchObject({
+			properties: { model: { description: expect.stringMatching(/Defaults to balanced.*neon:high/) } },
+		});
+		expect(declaration()).toMatchObject({
+			properties: { model: { description: expect.not.stringMatching(/fast|super/) } },
+		});
+		h.settingsManager.setSubagentModel("fast", { provider: "faux", model: "other", thinkingLevel: "off" });
+		h.settingsManager.setSubagentModel("balanced", null);
+		h.settingsManager.setSubagentModel("super", "inherit");
+		await h.session.prompt("show tools again");
+		expect(declaration()).toMatchObject({
+			properties: { model: { description: expect.stringMatching(/fast.*super.*No default/) } },
+		});
+		expect(declaration()).toMatchObject({
+			properties: { model: { description: expect.not.stringMatching(/balanced|faux/) } },
+		});
+	});
+
+	it("resolves balanced once, including on omission, and pins each task across changes to the parent and tiers", async () => {
+		const seen: string[] = [];
+		await setup(
+			(_ctx, opts, _state, model) => {
+				seen.push(`${model.id}:${opts?.reasoning ?? "off"}`);
+				return fauxAssistantMessage("answer");
+			},
+			[],
+			{
+				models: [
+					{ id: "original", reasoning: true },
+					{ id: "worker", reasoning: true },
+				],
+			},
+		);
+		h.settingsManager.setSubagentModel("balanced", { provider: "faux", model: "worker", thinkingLevel: "low" });
+		h.settingsManager.setSubagentModel("fast", "inherit");
+		const first = await run("default");
+		await delivered(1);
+		const second = await run("explicit", null, " BALANCED ");
+		expect(second).not.toBe(first);
+		await delivered(2);
+		const inherited = await run("start with parent", null, "fast");
+		await delivered(3);
+		h.settingsManager.setSubagentModel("balanced", "inherit");
+		h.settingsManager.setSubagentModel("fast", null);
+		h.session.setThinkingLevel("minimal");
+		await run("new default");
+		await delivered(4);
+		expect(await run("continue worker", first, null)).toBe(first);
+		await delivered(5);
+		expect(await run("continue inherited", inherited)).toBe(inherited);
+		await delivered(6);
+		expect(seen).toEqual([
+			"worker:low",
+			"worker:low",
+			"original:high",
+			"original:minimal",
+			"worker:low",
+			"original:high",
+		]);
+		expect(
+			h.sessionManager
+				.getEntries()
+				.filter((entry) => entry.type === "usage")
+				.map((entry) => entry.model),
+		).toEqual(["worker", "worker", "original", "original", "worker", "original"]);
+	});
+
+	it("supports a unique fragment and an explicit effort without changing the parent or per-model settings", async () => {
+		const seen: string[] = [];
+		await setup(
+			(_ctx, opts, _state, model) => {
+				seen.push(`${model.id}:${opts?.reasoning ?? "off"}`);
+				return fauxAssistantMessage("answer");
+			},
+			[],
+			{ models: [{ id: "original", reasoning: true }, { id: "demo-neon", reasoning: true }, { id: "plain" }] },
+		);
+		h.settingsManager.setDefaultThinkingLevel("medium");
+		h.settingsManager.setModelThinkingLevel("faux", "demo-neon", "low");
+		h.settingsManager.setSubagentModel("super", { provider: "faux", model: "demo-neon", thinkingLevel: "minimal" });
+		for (const [index, model] of ["Neon:high", "faux/demo-neon", "original", "super", "plain:high"].entries()) {
+			await run("choose a model", null, model);
+			await delivered(index + 1);
+		}
+		expect(seen).toEqual(["demo-neon:high", "demo-neon:low", "original:medium", "demo-neon:minimal", "plain:off"]);
+		expect(h.session.model?.id).toBe("original");
+		expect(h.session.thinkingLevel).toBe("high");
+		expect(h.settingsManager.getAllModelThinkingLevels()).toEqual({ "faux/demo-neon": "low" });
+	});
+
+	it("uses the requested provider for a shared model ID and never resumes it on a namesake", async () => {
+		const invoked = vi.fn(() => fauxAssistantMessage("wrong provider"));
+		await setup(invoked);
+		const alternate = fauxProvider({ provider: "alternate", models: [{ id: "original", reasoning: true }] });
+		alternate.setResponses([(_ctx, options) => fauxAssistantMessage(`alternate:${options?.reasoning}`)]);
+		const runtime = h.session.modelRuntime;
+		runtime.registerNativeProvider(alternate.provider);
+		await runtime.refresh({ allowNetwork: false });
+		const conflict = await batch(launch("ambiguous", null, "original:low"));
+		expect(getMessageText(conflict)).toMatch(/Ambiguous.*\nalternate\/original\nfaux\/original/);
+		const id = await run("specified", null, "alternate/original:low");
+		expect(await delivered(1)).toContain("alternate:low");
+		expect(h.sessionManager.getEntries().filter((entry) => entry.type === "usage")).toMatchObject([
+			{ provider: "alternate", model: "original", note: id },
+		]);
+		runtime.unregisterProvider("alternate");
+		expect(getMessageText(await batch(launch("again", id)))).toContain("model unavailable: alternate/original");
+		expect(invoked).not.toHaveBeenCalled();
+	});
+
+	it("rejects ambiguous, missing or disabled choices before a receipt, never fuzzy-matching a preset", async () => {
+		const invoked = vi.fn(() => fauxAssistantMessage("unexpected"));
+		await setup(invoked, [], { models: [{ id: "original", reasoning: true }, { id: "a-flash" }, { id: "b-flash" }] });
+		h.settingsManager.setSubagentModel("balanced", null);
+		h.settingsManager.setSubagentModel("super", { provider: "faux", model: "a-fla", thinkingLevel: "low" });
+		for (const [model, message] of [
+			[undefined, /balanced.*not configured/],
+			["fast", /fast.*not configured/],
+			["super", /unavailable.*faux\/a-fla/],
+			["flash:high", /Ambiguous.*\nfaux\/a-flash\nfaux\/b-flash/],
+			["unknown", /unavailable/],
+			["original:invalid", /unavailable/],
+			["balanced:high", /without a suffix/],
+		] as const) {
+			const result = await batch(launch("test", null, model));
+			expect(result.isError).toBe(true);
+			expect(getMessageText(result)).toMatch(message);
+		}
+		expect(invoked).not.toHaveBeenCalled();
+		expect(notices()).toEqual([]);
+	});
+
+	it("rejects model with task_id before either steering or continuing", async () => {
+		const release = Promise.withResolvers<void>();
+		const invoked = vi.fn(async () => {
+			await release.promise;
+			return fauxAssistantMessage("answer");
+		});
+		await setup(invoked);
+		const id = await run("first");
+		try {
+			expect(getMessageText(await batch(launch("invalid", id, "other")))).toContain("Omit model with task_id");
+		} finally {
+			release.resolve();
+		}
+		await delivered(1);
+		expect(getMessageText(await batch(launch("invalid", id, "balanced")))).toContain("Omit model with task_id");
+		expect(invoked).toHaveBeenCalledTimes(1);
+		expect(await run("valid", id)).toBe(id);
+		await delivered(2);
 	});
 });
 

@@ -7,12 +7,13 @@ import type { AppendUsageHandler, ExtensionToolContext } from "../extensions/typ
 import type { FileEntry, SessionManager } from "../session-manager.ts";
 import type { StartedTask, TaskWork } from "../tasks/runtime.ts";
 import { type Child, openChild } from "./child.ts";
+import { createChild } from "./models.ts";
 
 type Outcome = { kind: "answer"; text: string; history: FileEntry[] } | { kind: "error"; message: string };
 
 /** Bind delegated work and its successful checkpoints to one parent and one tool registration. */
 export class Subagents {
-	private readonly parent: AgentSession;
+	readonly parent: AgentSession;
 	private readonly appendUsage: AppendUsageHandler;
 	private readonly saved = new Map<string, Child>();
 
@@ -24,18 +25,16 @@ export class Subagents {
 	/** A live run takes the prompt even before its first checkpoint. Only an idle ID may resume. */
 	run(
 		ctx: Pick<ExtensionToolContext, "tasks" | "cwd" | "sessionManager">,
-		prompt: string,
-		taskId?: string,
+		{ prompt, model, task_id: taskId }: { prompt: string; model?: string; task_id?: string },
 	): Promise<AgentToolResult<unknown>> {
 		if (ctx.sessionManager !== this.parent.sessionManager) throw new Error("Subagent belongs to a different session");
 		if (!prompt.trim()) throw new Error("A non-empty subagent prompt is required");
 		const tasks = ctx.tasks;
 		let child: Child;
 		if (taskId === undefined) {
-			const model = this.parent.model;
-			if (!model) throw new Error("No parent model selected");
-			child = { provider: model.provider, model: model.id, thinkingLevel: this.parent.thinkingLevel };
+			child = createChild(this.parent, model);
 		} else {
+			if (model !== undefined) throw new Error("Omit model with task_id. An existing subagent keeps its model.");
 			const pending = tasks.actIfRunning(taskId, prompt);
 			if (pending) return pending;
 			const saved = this.saved.get(taskId);

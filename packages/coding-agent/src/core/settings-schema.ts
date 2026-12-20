@@ -10,6 +10,19 @@ function timeoutSetting(options?: TSchemaOptions) {
 	return Type.Union([Type.Number({ minimum: 0 }), Type.Literal("disabled")], options);
 }
 
+export const SubagentModelSchema = Type.Union([
+	Type.Literal("inherit", { description: "Use the parent model and thinking level when starting the conversation." }),
+	Type.Null({ description: "Leave this tier unconfigured." }),
+	Type.Object(
+		{
+			provider: Type.String({ minLength: 1 }),
+			model: Type.String({ minLength: 1 }),
+			thinkingLevel: ModelThinkingLevelSchema,
+		},
+		{ additionalProperties: false },
+	),
+]);
+
 const CompactionModelOverrideSchema = Type.Object({
 	reserveTokens: Type.Optional(nonNegativeSafeInteger()),
 	keepRecentTokens: Type.Optional(nonNegativeSafeInteger()),
@@ -249,6 +262,20 @@ export const SettingsSchema = Type.Object(
 			Type.Record(Type.String(), ModelThinkingLevelSchema, {
 				description: 'Per-model default thinking level overrides keyed by "provider/modelId".',
 			}),
+		),
+		subagentModels: Type.Optional(
+			Type.Object(
+				{
+					fast: Type.Optional(SubagentModelSchema),
+					balanced: Type.Optional(SubagentModelSchema),
+					super: Type.Optional(SubagentModelSchema),
+				},
+				{
+					description: "Model tiers for new subagents. Configure with /subagent-model. Global only.",
+					default: SETTINGS_DEFAULTS.subagentModels,
+					additionalProperties: false,
+				},
+			),
 		),
 		transport: Type.Optional(
 			Type.Union(
@@ -492,6 +519,8 @@ export const SettingsSchema = Type.Object(
 
 type SettingsInput = Static<typeof SettingsSchema>;
 
+export type SubagentModelSetting = Static<typeof SubagentModelSchema>;
+export type SubagentTier = keyof NonNullable<SettingsInput["subagentModels"]>;
 export interface CompactionModelOverride extends Static<typeof CompactionModelOverrideSchema> {}
 export interface CompactionSettings extends Static<typeof CompactionSettingsSchema> {}
 export interface BranchSummarySettings extends Static<typeof BranchSummarySettingsSchema> {}

@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { Container, type Focusable, type TUI } from "@earendil-works/pi-tui";
 import type { ModelRuntime } from "../../../core/model-runtime.ts";
-import { ModelSelectorComponent } from "./model-selector.ts";
+import { type ModelSelectorAction, ModelSelectorComponent } from "./model-selector.ts";
 import { ThinkingSelectorComponent } from "./thinking-selector.ts";
 
 export interface ModelEffortSelection {
@@ -24,6 +24,8 @@ export interface ModelEffortSelectorOptions {
 	scopedModels?: readonly { model: Model<Api> }[];
 	defaultModel?: Pick<Model<Api>, "provider" | "id">;
 	initialSearchInput?: string;
+	/** Optional first-page actions. These finish the picker without selecting a model or effort. */
+	actions?: readonly ModelSelectorAction[];
 	getInitialLevel(model: Model<Api>): ThinkingLevel;
 	getDefaultLevel?(model: Model<Api>): ThinkingLevel;
 	onSelect(selection: ModelEffortSelection): void;
@@ -54,6 +56,13 @@ export class ModelEffortSelector extends Container implements Focusable {
 			onSelectAsDefault && ((model) => this.chooseEffort(model, options, onSelectAsDefault, "set as default")),
 			options.defaultModel,
 			"step",
+			options.actions?.map((action) => ({
+				...action,
+				onSelect: () => {
+					this.dispose();
+					action.onSelect();
+				},
+			})),
 		);
 		this.page = this.models;
 		this.addChild(this.page);

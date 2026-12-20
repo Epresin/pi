@@ -7,13 +7,16 @@ import { getTextOutput, renderToolPreview, str } from "../tools/render-utils.ts"
 
 export const subagentRenderers = withTaskRenderers({
 	renderCall(raw, theme, context) {
-		const args = raw as { prompt?: unknown; task_id?: unknown } | undefined;
+		const args = raw as { prompt?: unknown; model?: unknown; task_id?: unknown } | undefined;
 		const prompt = str(args?.prompt) ?? "";
+		const model = str(args?.model);
 		const id = str(args?.task_id);
 		// Both a receipt and a live instruction's acknowledgement already include the ID.
 		const showId = id && (context.expanded || context.isError || context.isPartial);
 		const title =
-			theme.fg("toolTitle", theme.bold("subagent")) + (showId ? theme.fg("muted", ` ${taskLabel(id)}`) : "");
+			theme.fg("toolTitle", theme.bold("subagent")) +
+			(model ? theme.fg("muted", ` ${taskLabel(model)}`) : "") +
+			(showId ? theme.fg("muted", ` ${taskLabel(id)}`) : "");
 		if (context.expanded) {
 			return new Text(`${title}\n${theme.fg("toolOutput", prompt.split("\n").map(taskLabel).join("\n"))}`, 0, 0);
 		}

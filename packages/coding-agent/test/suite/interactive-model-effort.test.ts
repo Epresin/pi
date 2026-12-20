@@ -10,7 +10,7 @@ import { ENV_AGENT_DIR } from "../../src/config.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import type { ExtensionUIContext } from "../../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
-import { ModelEffortSelector } from "../../src/index.ts";
+import { createSubagentExtension, ModelEffortSelector } from "../../src/index.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
@@ -40,6 +40,7 @@ beforeEach(async () => {
 	h = await createHarness({
 		models: [{ id: "first", reasoning: true }, { id: "second", reasoning: true }, { id: "plain" }],
 		settings: { defaultThinkingLevel: "medium", modelThinkingLevels: { "faux/second": "low" } },
+		extensionFactories: [createSubagentExtension()],
 	});
 	const { session, settingsManager, tempDir } = h;
 	h.getModel("second")!.thinkingLevelMap = { off: null, minimal: null, xhigh: "xhigh", max: "max" };
@@ -80,6 +81,86 @@ function input(...keys: string[]) {
 function text() {
 	return stripAnsi(view.editorContainer.render(105).join("\n"));
 }
+
+describe("/subagent-model", () => {
+	it("configures a tier through both pages without changing the parent session or its defaults", async () => {
+		const command = h.session.prompt("/subagent-model");
+		await vi.waitFor(() => expect(text()).toContain("Subagent models"));
+		expect(text()).toMatch(/fast +Not configured[\s\S]*balanced +Inherit parent[\s\S]*super +Not configured/);
+		input(down, enter);
+		expect(text()).toContain("Subagent model · balanced");
+		expect(text()).toContain("→ ✓ Inherit parent");
+		expect(text()).not.toContain("set as default");
+		input(..."second", enter);
+		expect(text()).toContain("Thinking Level for second");
+		expect(text()).toContain("→   low");
+		input(..."max", esc);
+		expect(text()).toContain("→   second");
+		expect(text()).not.toContain("Inherit parent");
+		input(esc);
+		expect(h.settingsManager.getSubagentModel("balanced")).toBe("inherit");
+		input(enter, ..."sec", enter, ..."max", enter);
+		expect(text()).toMatch(/balanced +faux\/second · max/);
+		input(enter);
+		expect(text()).toContain("→ ✓ second");
+		input(enter);
+		expect(text()).toContain("→ ✓ max");
+		input(esc, esc, esc);
+		await command;
+		await h.settingsManager.reload();
+		expect(h.settingsManager.getSubagentModel("balanced")).toEqual({
+			provider: "faux",
+			model: "second",
+			thinkingLevel: "max",
+		});
+		expect(h.settingsManager.getAllModelThinkingLevels()).toEqual({ "faux/second": "low" });
+		expect(h.settingsManager.getDefaultModel()).toBeUndefined();
+		expect(h.session.model?.id).toBe("first");
+		expect(h.session.thinkingLevel).toBe("off");
+		expect(h.sessionManager.getEntries()).toEqual([]);
+		await view.handleModelCommand();
+		expect(text()).not.toMatch(/Inherit parent|Not configured/);
+		input(esc);
+	});
+
+	it("saves inheritance, explicit disabling and a one-level model immediately, even across catalog refresh", async () => {
+		const command = h.session.prompt("/subagent-model");
+		await vi.waitFor(() => expect(text()).toContain("Subagent models"));
+		input(enter);
+		expect(text()).toContain("→ ✓ Not configured");
+		input(up);
+		await vi.waitFor(() => expect(text()).toContain("Model catalogs refreshed"));
+		expect(text()).toContain("→   Inherit parent");
+		input(enter);
+		expect(text()).toMatch(/fast +Inherit parent/);
+		input(down, enter, down, enter);
+		expect(text()).toMatch(/balanced +Not configured/);
+		input(down, enter, ..."plain", enter);
+		expect(text()).toMatch(/super +faux\/plain · off/);
+		input(esc);
+		await command;
+		await h.settingsManager.reload();
+		expect(h.settingsManager.getSubagentModel("fast")).toBe("inherit");
+		expect(h.settingsManager.getSubagentModel("balanced")).toBeNull();
+		expect(h.settingsManager.getSubagentModel("super")).toEqual({
+			provider: "faux",
+			model: "plain",
+			thinkingLevel: "off",
+		});
+	});
+
+	it("shows an unavailable preset and allows clearing it without an available catalog", async () => {
+		vi.mocked(h.session.modelRuntime.getAvailableSnapshot).mockReturnValue([]);
+		h.settingsManager.setSubagentModel("fast", { provider: "old", model: "retired", thinkingLevel: "low" });
+		const command = h.session.prompt("/subagent-model");
+		await vi.waitFor(() => expect(text()).toContain("old/retired · low [unavailable]"));
+		input(enter, esc);
+		expect(text()).toContain("old/retired · low [unavailable]");
+		input(enter, down, enter, esc);
+		await command;
+		expect(h.settingsManager.getSubagentModel("fast")).toBeNull();
+	});
+});
 
 describe("model and effort selection", () => {
 	it("returns the selection without requiring a session or a save action", () => {

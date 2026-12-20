@@ -15,7 +15,7 @@ import type { TSchema } from "typebox";
 import { KeybindingsSchema, KeybindingValueSchema } from "../src/core/keybindings-schema.ts";
 import { McpConfigSchema, McpExposureSchema, McpOAuthSchema } from "../src/core/mcp-config-schema.ts";
 import { ModelsConfigSchema } from "../src/core/model-config.ts";
-import { SettingsSchema } from "../src/core/settings-schema.ts";
+import { SettingsSchema, SubagentModelSchema } from "../src/core/settings-schema.ts";
 import { ColorValueSchema, ThemeJsonSchema } from "../src/modes/interactive/theme/theme-schema.ts";
 
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url));
@@ -45,7 +45,7 @@ const schemaArtifacts: readonly SchemaArtifact[] = [
 	{
 		filename: "settings.schema.json",
 		schema: SettingsSchema,
-		definitions: { ModelThinkingLevel: ModelThinkingLevelSchema },
+		definitions: { ModelThinkingLevel: ModelThinkingLevelSchema, SubagentModel: SubagentModelSchema },
 	},
 	{
 		filename: "keybindings.schema.json",

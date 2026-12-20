@@ -170,11 +170,24 @@ Use `pi --tools +subagent` to add delegation to the current defaults. To include
 pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
 ```
 
-The parent model uses one tool, `subagent({prompt, task_id?})`. Include the necessary context in `prompt`: the child does not receive the parent's conversation.
+The parent model uses one tool, `subagent({prompt, model?, task_id?})`. Include the necessary context in `prompt`: the child does not receive the parent's conversation.
 
 - Omit `task_id` to start a separate conversation. Work starts in the background and reports its answer automatically. Use the ID in the receipt or result for subsequent calls.
 - While that ID is running, a prompt adds instructions to the same run. The reply confirms the message was queued. There is no second task or result.
 - After the answer arrives and cleanup finishes, a prompt with the same ID continues from the last successful answer. `cancel({task_id})` stops just the current run. A cancelled or unsuccessful answer does not replace a previous success.
+
+Run `/subagent-model` in interactive mode to set `fast`, `balanced` and `super`. Pick a model, then its thinking level, or select **Inherit parent** (copy both at launch) or **Not configured** (disable the tier). The choices are saved in [user settings](settings.md#model-and-thinking), not as chat defaults. Only `balanced` is configured initially, set to **Inherit parent**.
+
+```js
+subagent({ prompt: "Review the diff" })                           // balanced
+subagent({ prompt: "Trace the race", model: "super" })           // configured tier
+subagent({ prompt: "Verify independently", model: "neon:high" }) // unique model fragment and effort
+subagent({ prompt: "Also check cancellation", task_id: "…" })   // keep the original selection
+```
+
+`model` is for new conversations only. Omission selects `balanced`; disabling it requires an explicit choice. A tier already includes its thinking level. For a specific model, use `provider/id`, an exact ID or a unique substring of the ID or name, optionally followed by `:<thinking>`. A literal model ID wins over a suffix. A provider prefix restricts the search to that provider. Ambiguity returns candidate IDs instead of starting a task. Without a suffix, an explicitly named model uses its per-model or global default. Pi limits thinking to the model's capabilities.
+
+Do not pass `model` with `task_id`. Changing a tier or the parent model only affects new conversations. Stored models must still be available; Pi never substitutes a similar model for a saved one.
 
 Send at most one operation per ID in a tool batch. A prompt during shutdown or pending delivery fails instead of silently starting another run. An ID requires the same live session and tool registration, the branch containing the most recent success, and confirmed cleanup. Restarting or reloading the extension loses saved conversations.
 
