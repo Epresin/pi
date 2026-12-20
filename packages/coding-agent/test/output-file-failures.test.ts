@@ -56,14 +56,14 @@ import { executeBashWithOperations } from "../src/core/bash-executor.ts";
 import { type BashExecutionMessage, bashExecutionToText } from "../src/core/messages.ts";
 import {
 	type BashOperations,
-	type BashToolDetails,
 	type BashToolOutput,
 	createBashTool,
 	createBashToolDefinition,
 } from "../src/core/tools/bash.ts";
 import type { TruncationResult } from "../src/core/tools/truncate.ts";
 import { BashExecutionComponent } from "../src/modes/interactive/components/bash-execution.ts";
-import { initTheme, theme } from "../src/modes/interactive/theme/theme.ts";
+import { ToolExecutionComponent } from "../src/modes/interactive/components/tool-execution.ts";
+import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../src/utils/ansi.ts";
 import { createOutputFileStream, type OutputFileStream } from "../src/utils/output-files.ts";
 
@@ -237,15 +237,21 @@ describe("bash tool", () => {
 		const code = failOutputFiles("open");
 		const operations = printing(LONG);
 		const result = await executeToolDirect(createBashTool(tempRoot, { operations }), { command: "seq 300000" });
-		const component = createBashToolDefinition(tempRoot, { operations }).renderResult!(
-			result as { content: (typeof result)["content"]; details: BashToolDetails },
-			{ expanded: false, isPartial: false },
-			theme,
-			{ state: {}, showImages: false, executionStarted: true, invalidate: () => {} } as never,
+		const component = new ToolExecutionComponent(
+			"bash",
+			"id",
+			{ command: "seq 300000" },
+			{ showImages: false },
+			createBashToolDefinition(tempRoot, { operations }),
+			tuiStub,
+			tempRoot,
 		);
+		component.updateResult({ ...result, isError: false });
 
 		// The notice holds the temp file path, so it wraps when the temp dir path is long (macOS).
 		const rendered = stripAnsi(component.render(200).join("\n")).replace(/\s+/g, " ");
+		expect(rendered).toContain("299999 300000");
+		expect(rendered.match(/Could not save the full output/g)).toHaveLength(1);
 		expect(rendered).not.toContain("[Showing lines");
 		expect(rendered).toMatch(new RegExp(`\\[Could not save the full output: .*${code}.*\\. Truncated: `));
 	});

@@ -51,9 +51,26 @@ describe("CodeHighlighter", () => {
 		expect(highlight).toHaveBeenCalledTimes(1);
 	});
 
-	it("write highlights unchanged first lines and a complete file only once", () => {
+	it("a folded write ignores hidden deltas and highlights the full file only on first expansion", () => {
 		const content = Array.from({ length: 60 }, (_, i) => `const v${i} = ${i};`).join("\n");
 		const row = new ToolExecutionComponent("write", "w", { path: "a.ts", content }, {}, writeRenderers, tui, "/");
+		const highlight = vi.spyOn(syntaxHighlight, "highlight");
+		row.updateArgs({ path: "a.ts", content: `${content} // more` });
+		row.render(80);
+		row.setArgsComplete();
+		expect(highlight).not.toHaveBeenCalled();
+		row.setExpanded(true);
+		expect(row.render(80).join("\n")).toContain("// more");
+		row.setExpanded(false);
+		expect(row.render(80).join("\n")).not.toContain("// more");
+		row.setExpanded(true);
+		expect(highlight).toHaveBeenCalledTimes(1);
+	});
+
+	it("an expanded write highlights unchanged first lines and a complete file only once", () => {
+		const content = Array.from({ length: 60 }, (_, i) => `const v${i} = ${i};`).join("\n");
+		const row = new ToolExecutionComponent("write", "w", { path: "a.ts", content }, {}, writeRenderers, tui, "/");
+		row.setExpanded(true);
 		row.updateArgs({ path: "a.ts", content: `${content} //` });
 		row.render(80);
 		const highlight = vi.spyOn(syntaxHighlight, "highlight");

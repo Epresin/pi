@@ -287,11 +287,12 @@ export const editRenderers: ToolRenderers = {
 		}
 
 		const output = formatEditResult(renderArgs, callComponent?.preview, typedResult, theme, context.isError);
-		const component = (context.lastComponent as Container | undefined) ?? new Container();
+		const component = (context.lastComponent as Box | undefined) ?? new Box(0, 0);
 		component.clear();
 		if (!output) {
 			return component;
 		}
+		component.setPaddingX(context.unframed ? 0 : context.outputPad);
 		component.addChild(new Spacer(1));
 		component.addChild(renderToolPreview(output, theme, context, DIFF_PREVIEW_LINES));
 		return component;

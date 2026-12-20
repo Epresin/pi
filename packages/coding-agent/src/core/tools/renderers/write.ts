@@ -31,9 +31,10 @@ type WriteHighlightCache = {
 	highlightedLines: string[];
 };
 class WriteCallRenderComponent extends Container {
-	// Line by line highlighting of a call whose content is still streaming.
+	// Only expanded, streaming writes need line-by-line updates.
 	cache?: WriteHighlightCache;
-	// Reuse the highlighted prefix while the rest of a large write streams in.
+	// Folding the row must not evict the full file's highlighting, or vice versa.
+	readonly previewHighlighter = new CodeHighlighter();
 	readonly highlighter = new CodeHighlighter();
 }
 const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 50;
@@ -131,13 +132,16 @@ export const writeRenderers: ToolRenderers = {
 				: sliceHead(fileContent, 16 * 1024)
 						.split("\n", WRITE_PREVIEW_LINES + 1)
 						.join("\n");
-			component.cache = context.argsComplete
-				? undefined
-				: updateWriteHighlightCacheIncremental(component.cache, rawPath, source, component.highlighter);
+			component.cache =
+				context.expanded && !context.argsComplete
+					? updateWriteHighlightCacheIncremental(component.cache, rawPath, source, component.highlighter)
+					: undefined;
+			const highlighter =
+				source.length === fileContent.length ? component.highlighter : component.previewHighlighter;
 			const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
 			const lines = lang
 				? (component.cache?.highlightedLines ??
-					component.highlighter.highlight(replaceTabs(normalizeDisplayText(source)), lang))
+					highlighter.highlight(replaceTabs(normalizeDisplayText(source)), lang))
 				: normalizeDisplayText(source).split("\n");
 			const body = (source.length === fileContent.length ? trimTrailingEmptyLines(lines) : lines)
 				.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line))))
