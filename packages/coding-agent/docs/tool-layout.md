@@ -21,11 +21,23 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-`layout(items, theme, context)` returns a TUI component. A run can contain just one call. Visible assistant text, user messages, notices and tools with different layouts separate runs. Hidden thinking without a label does not. Calls stay in transcript order even if their results arrive in a different order.
+`layout(items, theme, context)` returns a TUI component. A run can contain just one call. Visible assistant text, user messages, ordinary custom messages and tools with different layouts separate runs. Hidden thinking without a label does not. Calls and task notifications stay in transcript order even if results arrive in a different order.
 
 - `item.component` is the original call and result without the default box or leading blank line. The layout owns spacing and decoration. Existing `renderShell: "self"` tools keep their framing. Native call and result renderers can check `context.unframed`.
-- Read `item.toolCallId`, `toolName`, `cwd`, `args`, `argsComplete`, `isPartial`, `result`, `expanded` and `outputPad` as a snapshot. Arguments can be incomplete while streaming. A final tool result can be a running task receipt. Don't hide errors, receipts or images in a summary.
+- Read `item.toolCallId`, `toolName`, `cwd`, `args`, `argsComplete`, `isPartial`, `result`, `expanded` and `outputPad` as a snapshot. Arguments can be incomplete while streaming. Don't hide errors, task deliveries or images in a summary.
 - Use `item.setExpanded(true)` on the calls represented by a clickable summary. Global expansion still operates on the original calls. Use `context.keyText()` and `context.keyHint()` for configured shortcuts.
 - The TUI reuses the component until the snapshots change. Handle width changes in `render(width)`. `context.mode` and `context.rows` follow the current terminal. In regular mode, animating a header in scrollback can force a full redraw. Use `context.requestRender()` for a repaint. Keep the layout free of side effects; a run can split, join or disappear on any frame.
 
 Layouts do not alter saved history, model input, HTML exports or tool execution. `builtin:codex-ui` uses this interface. Disable it to test your layout against Pi's defaults. SDK hosts can opt in with `createCodexUiExtension()`.
+
+## Background tasks
+
+Use `item.task` for decoration. Leave `item.component` in place to keep the native prompt, progress and result previews. Don't parse the model's receipt text or notification XML.
+
+- `undefined`: an ordinary call, including a foreground result, `wait` or `cancel`.
+- `"receipt"`: the foreground call has returned (`isPartial` is false), but its task continues in the background.
+- `"input"`, `"result"` or `"cancelled"`: a separate notification row. Its `toolCallId` refers to the source call, not a new execution. There are no call arguments. Use `item.result?.isError` to distinguish failed results from successful ones.
+
+Keep the tool's `renderTaskNotice` when wrapping `next()`. It draws the tool-specific body of a progress sample or final result without restarting the original timer. A timeout can show progress from several tools; a wake-up does not consume the notification. An explicit `registerMessageRenderer` for `task-input` or `task-result` takes precedence over the native notification row.
+
+The compact layout groups direct reads from the first argument delta and merges adjacent or overlapping ranges of the same file. Expanding a group shows each original call. Shell commands are classified only after their arguments are complete.
