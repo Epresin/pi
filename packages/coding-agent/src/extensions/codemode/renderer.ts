@@ -8,8 +8,8 @@
  */
 
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
-import type { ToolDefinition } from "../../core/extensions/types.ts";
-import { getTextOutput, replaceTabs, startToolTimer, str, toolTimerText } from "../../core/tools/render-utils.ts";
+import { withTaskRenderers } from "../../core/tasks/renderer.ts";
+import { getTextOutput, replaceTabs, startToolTimer, str } from "../../core/tools/render-utils.ts";
 import { keyHint } from "../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import { CodeHighlighter, type Theme } from "../../modes/interactive/theme/theme.ts";
@@ -19,7 +19,7 @@ const CODE_PREVIEW_LINES = 10;
 const CALL_PREVIEW_COUNT = 8;
 const OUTPUT_PREVIEW_LINES = 5;
 const COLLAPSED_ARGS_CHARS = 80;
-const SCRIPT_HEADER = /^Script (completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/;
+const SCRIPT_HEADER = /^Script (completed|failed)\nWall time [\d.]+ seconds(?:\nOutput:\n)?$/;
 
 /** Renderer state of a codemode row. */
 interface CodemodeRenderState {
@@ -68,7 +68,7 @@ function formatCall(call: CodemodeNestedCall, theme: Theme, expanded: boolean): 
 	return line;
 }
 
-export const codemodeRenderers: Pick<ToolDefinition<any, unknown>, "renderCall" | "renderResult"> = {
+export const codemodeRenderers = withTaskRenderers({
 	renderCall(args, theme, context) {
 		startToolTimer(context);
 		// The code includes the `// @options:` line, so options show as part of the script.
@@ -100,16 +100,16 @@ export const codemodeRenderers: Pick<ToolDefinition<any, unknown>, "renderCall" 
 		}
 		return component;
 	},
-	renderResult(result, options, theme, context) {
-		const timerText = toolTimerText(context, options.isPartial);
+	renderOutput(result, theme, context) {
+		const { expanded, isPartial, timerText } = context;
 		const component = (context.lastComponent as Container | undefined) ?? new Container();
 		component.clear();
-		// Persisted receipts and errors have no script summary.
+		// Rejected input and runtime errors may have no script summary.
 		const details = result.details as Partial<CodemodeToolDetails> | undefined;
 		const calls = details?.calls ?? [];
 		if (calls.length > 0) {
-			const shown = options.expanded ? calls : calls.slice(-CALL_PREVIEW_COUNT);
-			const lines = shown.map((call) => formatCall(call, theme, options.expanded));
+			const shown = expanded ? calls : calls.slice(-CALL_PREVIEW_COUNT);
+			const lines = shown.map((call) => formatCall(call, theme, expanded));
 			if (shown.length < calls.length) {
 				lines.unshift(
 					`${theme.fg("muted", `... (${calls.length - shown.length} earlier calls,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
@@ -129,7 +129,7 @@ export const codemodeRenderers: Pick<ToolDefinition<any, unknown>, "renderCall" 
 		// has no header.
 		const [first, ...rest] = result.content;
 		const hasHeader = first?.type === "text" && SCRIPT_HEADER.test(first.text);
-		const output = options.isPartial
+		const output = isPartial
 			? ""
 			: getTextOutput({ ...result, content: hasHeader ? rest : result.content }, context.showImages).trim();
 		if (output) {
@@ -139,7 +139,7 @@ export const codemodeRenderers: Pick<ToolDefinition<any, unknown>, "renderCall" 
 				.map((line) => theme.fg(color, line))
 				.join("\n");
 			component.addChild(new Spacer(1));
-			if (options.expanded) {
+			if (expanded) {
 				component.addChild(new Text(styled, 0, 0));
 			} else {
 				// Limit wrapped lines, not logical ones: script output is often one long JSON line.
@@ -162,4 +162,4 @@ export const codemodeRenderers: Pick<ToolDefinition<any, unknown>, "renderCall" 
 		}
 		return component;
 	},
-};
+});

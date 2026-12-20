@@ -131,6 +131,7 @@ import {
 import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
+import { isTaskSnapshot, taskNotice } from "../../core/tasks/transcript.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
@@ -191,6 +192,7 @@ import {
 	type StatusIndicator,
 	WorkingStatusIndicator,
 } from "./components/status-indicator.ts";
+import { createTaskNoticeComponent } from "./components/task-notice.ts";
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
@@ -2467,6 +2469,17 @@ export class InteractiveMode {
 		);
 	}
 
+	private readonly getTaskRenderer = (name: string) => this.getRegisteredToolDefinition(name)?.renderTaskNotice;
+
+	private get toolDisplayOptions() {
+		return {
+			showImages: this.settingsManager.getShowImages(),
+			imageWidthCells: this.settingsManager.getImageWidthCells(),
+			outputPad: this.outputPad,
+			getTaskRenderer: this.getTaskRenderer,
+		};
+	}
+
 	private getMarkdownTransformers(): MarkdownTransformer[] {
 		return [this.mermaidMarkdownTransformer, ...this.session.extensionRunner.getMarkdownTransformers()];
 	}
@@ -3747,10 +3760,7 @@ export class InteractiveMode {
 				break;
 
 			case "message_start":
-				if (event.message.role === "custom") {
-					this.addMessageToChat(event.message);
-					this.ui.requestRender();
-				} else if (event.message.role === "user") {
+				if (event.message.role === "user") {
 					this.addMessageToChat(event.message);
 					this.updatePendingMessagesDisplay();
 					this.ui.requestRender();
@@ -3782,11 +3792,7 @@ export class InteractiveMode {
 									content.name,
 									content.id,
 									content.arguments,
-									{
-										showImages: this.settingsManager.getShowImages(),
-										imageWidthCells: this.settingsManager.getImageWidthCells(),
-										outputPad: this.outputPad,
-									},
+									this.toolDisplayOptions,
 									this.getRegisteredToolDefinition(content.name),
 									this.ui,
 									this.sessionManager.getCwd(),
@@ -3808,6 +3814,16 @@ export class InteractiveMode {
 
 			case "message_end":
 				if (event.message.role === "user") break;
+				// Custom messages don't stream. Display the accepted content, not a draft that a hook can redact.
+				if (event.message.role === "custom") this.addMessageToChat(event.message);
+				if (event.message.role === "toolResult") {
+					const { toolCallId } = event.message;
+					const row = this.pendingTools.get(toolCallId);
+					if (row) {
+						row.updateResult(event.message);
+						this.pendingTools.delete(toolCallId);
+					}
+				}
 				if (this.streamingComponent && event.message.role === "assistant") {
 					// Retry wording is for display only. The session owns the completed message.
 					this.streamingMessage =
@@ -3854,11 +3870,7 @@ export class InteractiveMode {
 						event.toolName,
 						event.toolCallId,
 						event.args,
-						{
-							showImages: this.settingsManager.getShowImages(),
-							imageWidthCells: this.settingsManager.getImageWidthCells(),
-							outputPad: this.outputPad,
-						},
+						this.toolDisplayOptions,
 						this.getRegisteredToolDefinition(event.toolName),
 						this.ui,
 						this.sessionManager.getCwd(),
@@ -3885,6 +3897,9 @@ export class InteractiveMode {
 				if (event.isError) this.maybeShowInstallChangeWarning();
 				const component = this.pendingTools.get(event.toolCallId);
 				if (component) {
+					// Where a hook decides which progress is delivered, wait for its accepted blocks, as replay does.
+					if (isTaskSnapshot(event.result?.details) && this.session.extensionRunner.hasHandlers("message_end"))
+						break;
 					component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });
 					this.pendingTools.delete(event.toolCallId);
 					this.ui.requestRender();
@@ -3901,6 +3916,10 @@ export class InteractiveMode {
 					this.chatContainer.removeChild(this.streamingComponent);
 					this.streamingComponent = undefined;
 					this.streamingMessage = undefined;
+				}
+				// A failed transcript write may have prevented message_end. Retire any remaining live timers.
+				for (const row of this.pendingTools.values()) {
+					row.updateResult({ content: [{ type: "text", text: "Tool result not committed." }], isError: true });
 				}
 				this.pendingTools.clear();
 
@@ -4151,15 +4170,24 @@ export class InteractiveMode {
 			case "custom": {
 				if (message.display) {
 					const renderer = this.session.extensionRunner.getMessageRenderer(message.customType);
-					const component = new CustomMessageComponent(
-						message,
-						renderer,
-						this.getMarkdownThemeWithSettings(),
-						this.outputPad,
-						this.getMarkdownTransformers(),
-						options?.messageId,
-						options?.timestamp,
-					);
+					const notice = renderer ? undefined : taskNotice(message);
+					const component = notice
+						? createTaskNoticeComponent(
+								notice,
+								this.getRegisteredToolDefinition(notice.tool),
+								this.toolDisplayOptions,
+								this.ui,
+								this.sessionManager.getCwd(),
+							)
+						: new CustomMessageComponent(
+								message,
+								renderer,
+								this.getMarkdownThemeWithSettings(),
+								this.outputPad,
+								this.getMarkdownTransformers(),
+								options?.messageId,
+								options?.timestamp,
+							);
 					component.setExpanded(this.toolOutputExpanded);
 					this.chatContainer.addChild(component);
 				}
@@ -4315,11 +4343,7 @@ export class InteractiveMode {
 							content.name,
 							content.id,
 							content.arguments,
-							{
-								showImages: this.settingsManager.getShowImages(),
-								imageWidthCells: this.settingsManager.getImageWidthCells(),
-								outputPad: this.outputPad,
-							},
+							this.toolDisplayOptions,
 							this.getRegisteredToolDefinition(content.name),
 							this.ui,
 							this.sessionManager.getCwd(),

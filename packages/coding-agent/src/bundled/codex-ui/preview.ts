@@ -1,47 +1,14 @@
-// Compact Codemode and background rows. The original component remains available on expansion.
+// Compact Codemode rows. The original component remains available on expansion.
 import { parseStreamingJson } from "@earendil-works/pi-ai";
 import { type Component, Container, Text, TruncatedText } from "@earendil-works/pi-tui";
 import type { KeybindingHints, ToolLayoutItem } from "../../core/extensions/types.ts";
 import { formatReadLineRange, formatToolDuration } from "../../core/tools/render-utils.ts";
 import type { CodemodeNestedCall } from "../../extensions/codemode/tool.ts";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { displayPath, fields, oneLine } from "./exploration.ts";
 
 const PREVIEW_CALLS = 8;
 type Call = Pick<CodemodeNestedCall, "name" | "args" | "status" | "error" | "cost">;
-
-/** A receipt ends the foreground wait, not the task. Its first line must survive long progress previews. */
-export function receiptId(item: ToolLayoutItem): string | undefined {
-	const details = fields(item.result?.details);
-	return !item.isPartial && !item.result?.isError && details.status === "running" && typeof details.taskId === "string"
-		? details.taskId
-		: undefined;
-}
-
-export function receiptPreview(item: ToolLayoutItem, id: string, theme: Theme, hints: KeybindingHints): Component {
-	const view = new Container();
-	const title = callTitle(item.toolName, fields(item.args), item.cwd, theme);
-	view.addChild(new Text(`${title}  ${theme.fg("warning", `background · ${oneLine(id)}`)}`, 0, 0));
-	const progress = item.result?.content.map((block) => block.text).join("\n") ?? "";
-	const firstBreak = progress.indexOf("\n");
-	const text = progress.startsWith(`Task ${id} (`) ? (firstBreak < 0 ? "" : progress.slice(firstBreak + 1)) : progress;
-	if (text.trim()) {
-		view.addChild(
-			new VisualLinePreview({
-				text: text
-					.split("\n")
-					.map((line) => theme.fg("toolOutput", oneLine(line)))
-					.join("\n"),
-				maxVisualLines: 5,
-				keep: "end",
-				formatHint: (hidden) =>
-					theme.fg("muted", `… ${hidden} earlier lines, `) + hints.keyHint("app.tools.expand", "to expand"),
-			}),
-		);
-	}
-	return view;
-}
 
 export function scriptPreview(item: ToolLayoutItem, theme: Theme, hints: KeybindingHints): Component {
 	const details = fields(item.result?.details);

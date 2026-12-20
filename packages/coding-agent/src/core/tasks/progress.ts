@@ -13,7 +13,8 @@ export class ProgressBatch {
 	private images = 0;
 	private readonly sections = new Map<string, TaskProgress | undefined>();
 
-	add(id: string, status: string, progress?: TaskProgress): void {
+	/** Only an admitted snapshot may contribute its tool's display metadata. */
+	add(id: string, status: string, progress?: TaskProgress): unknown {
 		this.content.push({ type: "text", text: status });
 		this.sections.set(status, undefined);
 		if (!progress?.content.length) return;
@@ -37,6 +38,7 @@ export class ProgressBatch {
 		// Message hooks may edit the draft in place. Keep the source for cursor acknowledgement unchanged.
 		for (const block of progress.content) this.content.push({ ...block });
 		if (progress.accept) this.sections.set(status, progress);
+		return progress.details;
 	}
 
 	accept(message: ToolResultMessage): void {

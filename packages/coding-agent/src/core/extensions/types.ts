@@ -523,6 +523,8 @@ export interface ToolRenderContext<TState = any, TArgs = any> extends Keybinding
 	outputPad: number;
 	/** A transcript layout owns the padding and status decoration around this row. */
 	unframed?: boolean;
+	/** Resolve a sampled tool's presentation in this session, without loading its execution state. */
+	getTaskRenderer?: (toolName: string) => ToolRenderers["renderTaskNotice"];
 }
 
 /**
@@ -722,12 +724,22 @@ export interface ToolDefinition<
 		theme: Theme,
 		context: ToolRenderContext<TState, Static<TParams>>,
 	) => Component;
+
+	/** An independent task delivery has no live call, arguments, or renderer state to resume. */
+	renderTaskNotice?: (
+		kind: "progress" | "result",
+		output: AgentToolResult<unknown>,
+		theme: Theme,
+		context: Pick<ToolRenderContext, "expanded" | "showImages" | "isError" | "unframed" | "keyText" | "keyHint">,
+	) => Component;
 }
 
 type AnyToolDefinition = ToolDefinition<any, any, any>;
 
-/** A snapshot of one top-level call, with its original, unboxed TUI component. */
+/** A snapshot of one call or independent task notice, with its original, unboxed TUI component. */
 export interface ToolLayoutItem {
+	/** Only set on a background receipt or a separate delivery, never on a foreground result. */
+	readonly task?: "receipt" | "input" | "result" | "cancelled";
 	readonly toolCallId: string;
 	readonly toolName: string;
 	readonly cwd: string;
@@ -757,7 +769,10 @@ export interface ToolLayoutContext extends KeybindingHints {
 /** Lay out adjacent calls sharing this function. The TUI rebuilds the view when the items change. */
 export type ToolLayout = (items: readonly ToolLayoutItem[], theme: Theme, context: ToolLayoutContext) => Component;
 
-export type ToolRenderers = Pick<AnyToolDefinition, "renderShell" | "renderCall" | "renderResult"> & {
+export type ToolRenderers = Pick<
+	AnyToolDefinition,
+	"renderShell" | "renderCall" | "renderResult" | "renderTaskNotice"
+> & {
 	/** TUI only. Reuse one function across calls. It owns spacing and framing; self-framed tools opt out. */
 	layout?: ToolLayout;
 };

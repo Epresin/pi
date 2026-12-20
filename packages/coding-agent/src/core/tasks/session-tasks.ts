@@ -26,6 +26,16 @@ import {
 	type TaskWork,
 	type ToolTasks,
 } from "./runtime.ts";
+import {
+	cancelConfirmation,
+	inputPrefix,
+	NOTIFICATION_AVAILABLE,
+	receiptHeading,
+	resultHeading,
+	type TaskReceipt,
+	type WaitSection,
+	waitHeading,
+} from "./transcript.ts";
 
 type Result = AgentToolResult<unknown>;
 type Status = "starting" | "running" | "stopping" | TaskOutcome<unknown>["kind"];
@@ -254,11 +264,10 @@ export class SessionTasks {
 				return failure(`${label} failed during cancellation. Cleanup could not be confirmed.`);
 			}
 		}
+		const already = !done || task.status !== "cancelled";
 		const result: Result = {
-			content: [
-				{ type: "text", text: `${label} ${done && task.status === "cancelled" ? "" : "already "}${task.status}.` },
-			],
-			details: snapshot(task, this.host),
+			content: [{ type: "text", text: cancelConfirmation(task.id, task.status, already) }],
+			details: { ...snapshot(task, this.host), already },
 		};
 		const delivery = task.delivery;
 		if (!done || task.status !== "cancelled" || !delivery) return result;
@@ -291,7 +300,7 @@ export class SessionTasks {
 		if (!pending) return waitReply("idle", "No background tasks to wait for.");
 		const reason = await this.host.queue.wait(ms, execution.signal);
 		if (reason === "interrupted") return waitReply(reason, "Wait interrupted by a message.");
-		if (reason === "notification") return waitReply(reason, "Notification available.");
+		if (reason === "notification") return waitReply(reason, NOTIFICATION_AVAILABLE);
 		return this.reportProgress(ms, execution);
 	}
 
@@ -306,13 +315,18 @@ export class SessionTasks {
 		const running = pending.filter((task) => task.status === "running");
 		const finishing = pending.length - running.length;
 		const batch = new ProgressBatch();
-		batch.content.push({
-			type: "text",
-			text: `Wait timed out after ${ms} ms. ${running.length} running, ${finishing} finishing.`,
-		});
+		const sections: WaitSection[] = [];
+		batch.content.push({ type: "text", text: waitHeading(ms, running.length, finishing) });
 		const result = {
 			content: batch.content,
-			details: { reason: "timeout", waitMs: ms, running: running.length, finishing },
+			details: {
+				kind: "task-progress",
+				reason: "timeout",
+				waitMs: ms,
+				running: running.length,
+				finishing,
+				sections,
+			},
 		};
 		// Reserve before starting any asynchronous formatting. Work can finish meanwhile but cannot
 		// render its tail until the one wait reply has either committed or been abandoned.
@@ -325,15 +339,19 @@ export class SessionTasks {
 		};
 		try {
 			const statuses = pending.map((task) => {
-				const status = describe(snapshot(task, this.host));
-				return `Task ${status}${active(task) ? "" : "; notification pending"}`;
+				const info = snapshot(task, this.host);
+				const heading = `Task ${describe(info)}${active(task) ? "" : "; notification pending"}`;
+				return { info, heading };
 			});
 			const items = await Promise.all(
 				pending.map((task) => (reserved.has(task) ? sample(task, execution.signal) : undefined)),
 			);
 			execution.signal?.throwIfAborted();
-			for (const [index, task] of pending.entries()) {
-				batch.add(task.id, statuses[index], items[index]);
+			for (const [i, { info, heading }] of statuses.entries()) {
+				const { taskId, tool, status, elapsedMs, needsInput } = info;
+				const index = batch.content.length;
+				const progress = batch.add(taskId, heading, items[i]);
+				sections.push({ index, heading, tool, taskId, status, elapsedMs, needsInput, progress });
 			}
 			if (!reserved.size || this.closed) {
 				release();
@@ -594,7 +612,7 @@ export class SessionTasks {
 					}),
 				);
 			},
-			requestInput: (message, action) => this.requestInput(task, message, action),
+			requestInput: (message, action) => this.requestInput(task, execution.toolCallId, message, action),
 		};
 	}
 
@@ -621,8 +639,14 @@ export class SessionTasks {
 		resolve: (delivery?: TaskDelivery) => void,
 	): Result {
 		const batch = new ProgressBatch();
-		const elapsed = formatToolDuration(performance.now() - task.startedAt);
-		batch.add(task.id, `${statusText(task)}. Result will arrive automatically. Elapsed ${elapsed}.`, progress);
+		const details: TaskReceipt = {
+			kind: "task-receipt",
+			taskId: task.id,
+			tool: task.tool.name,
+			status: "running",
+			elapsedMs: performance.now() - task.startedAt,
+		};
+		details.progress = batch.add(task.id, receiptHeading(details), progress);
 		const abandon = () => {
 			this.stop(task);
 			if (task.slot) task.slot.state = "blocked";
@@ -632,10 +656,7 @@ export class SessionTasks {
 		};
 		return this.commits.stage(execution, {
 			kind: "receipt",
-			result: {
-				content: batch.content,
-				details: { taskId: task.id, status: "running" },
-			},
+			result: { content: batch.content, details },
 			accept: (message, source) => {
 				// A message_end replacement that erased the receipt cannot authorize later output.
 				if (
@@ -701,12 +722,10 @@ export class SessionTasks {
 			customType: "task-result",
 			display: true,
 			timestamp: Date.now(),
-			content: [
-				{ type: "text", text: `${statusText(task)}; ${isError ? "tool error" : "tool output"} follows` },
-				...content,
-			],
+			content: [{ type: "text", text: resultHeading(task.id, task.tool.name, task.status, isError) }, ...content],
 			details: {
 				...snapshot(task, this.host),
+				toolCallId: execution.toolCallId,
 				isError,
 				result: output.details,
 				...(nestedCalls ? { nestedCalls } : {}),
@@ -785,7 +804,7 @@ export class SessionTasks {
 		}
 	}
 
-	private requestInput(task: Task, message: string, action?: string): () => void {
+	private requestInput(task: Task, toolCallId: string, message: string, action?: string): () => void {
 		const owner = root(task);
 		if (!owner.canYield) throw new Error("Input requires a root task that can yield");
 		if (action !== undefined && !controlFor(task, action, this.host)) {
@@ -797,8 +816,8 @@ export class SessionTasks {
 			customType: "task-input",
 			display: true,
 			timestamp: Date.now(),
-			content: `Task ${task.id} (${task.tool.name}) needs input${owner !== task ? ` (root ${owner.id})` : ""}: ${message}`,
-			details: { taskId: task.id, tool: task.tool.name, rootTaskId: owner.id },
+			content: inputPrefix(task.id, task.tool.name, owner.id) + message,
+			details: { taskId: task.id, tool: task.tool.name, rootTaskId: owner.id, toolCallId },
 		};
 		task.input = input;
 		this.announceInput(task);
@@ -901,10 +920,6 @@ function root(task: Task): Task {
 
 function active(task: Task): boolean {
 	return task.status === "starting" || task.status === "running" || task.status === "stopping";
-}
-
-function statusText(task: Task): string {
-	return `Task ${task.id} (${task.tool.name}) ${task.status}`;
 }
 
 /** A name or namespace alone must never let a replacement inherit a running task's controls. */

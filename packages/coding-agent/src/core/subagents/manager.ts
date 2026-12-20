@@ -152,7 +152,10 @@ function trackProgress(session: AgentSession) {
 			if (index !== -1) current.splice(index, 1);
 		}
 	});
-	return () => text(`Tool calls: ${calls}${current.length ? `; current: ${current.join(", ")}` : ""}`);
+	return () => ({
+		content: text(`Tool calls: ${calls}${current.length ? `; current: ${current.join(", ")}` : ""}`).content,
+		details: { calls, current: current.slice() },
+	});
 }
 
 function text(value: string) {

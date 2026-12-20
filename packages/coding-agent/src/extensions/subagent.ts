@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { defineTool, type ExtensionFactory } from "../core/extensions/types.ts";
 import { SUBAGENT_TOOL_NAME, subagentBindings } from "../core/subagents/binding.ts";
 import { Subagents } from "../core/subagents/manager.ts";
+import { subagentRenderers } from "../core/subagents/renderer.ts";
 
 const parameters = Type.Object(
 	{
@@ -34,6 +35,7 @@ export function createSubagentExtension(): ExtensionFactory {
 			description:
 				"Delegate work in a separate conversation in the same working directory. New runs start in the background and report their answer automatically. Pass a task_id to add instructions to a running subagent or continue from its last successful answer. Adding instructions returns an acknowledgement, not a second task.",
 			parameters,
+			...subagentRenderers,
 			execute({ prompt, task_id }, ctx) {
 				if (!children) throw new Error("Subagent requires a parent session");
 				return children.run(ctx, prompt, task_id);

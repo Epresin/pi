@@ -17,6 +17,7 @@ import type {
 	ToolRenderContext,
 	ToolRenderers,
 } from "../../../core/extensions/types.ts";
+import { taskReceipt } from "../../../core/tasks/transcript.ts";
 
 /** What this component needs from a tool: how to draw it, without executing it. */
 export type { ToolRenderers };
@@ -32,6 +33,9 @@ export interface ToolExecutionOptions {
 	showImages?: boolean;
 	imageWidthCells?: number;
 	outputPad?: number;
+	getTaskRenderer?: ToolRenderContext["getTaskRenderer"];
+	/** An independent notification uses the tool shell, but never starts a live execution. */
+	taskNotice?: Exclude<ToolLayoutItem["task"], "receipt">;
 }
 
 export class ToolExecutionComponent extends Container {
@@ -70,6 +74,8 @@ export class ToolExecutionComponent extends Container {
 	};
 	private hideComponent = false;
 	private layoutItem?: ToolLayoutItem;
+	private task?: ToolLayoutItem["task"];
+	private readonly getTaskRenderer?: ToolRenderContext["getTaskRenderer"];
 
 	constructor(
 		toolName: string,
@@ -88,6 +94,8 @@ export class ToolExecutionComponent extends Container {
 		this.showImages = options.showImages ?? true;
 		this.imageWidthCells = options.imageWidthCells ?? 60;
 		this.outputPad = options.outputPad ?? 1;
+		this.task = options.taskNotice;
+		this.getTaskRenderer = options.getTaskRenderer;
 		this.ui = ui;
 		this.cwd = cwd;
 
@@ -134,6 +142,7 @@ export class ToolExecutionComponent extends Container {
 	getLayoutItem(): ToolLayoutItem {
 		if (this.argsPending) this.updateDisplay();
 		this.layoutItem ??= {
+			task: this.task,
 			toolCallId: this.toolCallId,
 			toolName: this.toolName,
 			cwd: this.cwd,
@@ -173,6 +182,7 @@ export class ToolExecutionComponent extends Container {
 			durationMs: this.isPartial ? undefined : this.result?.durationMs,
 			outputPad: this.outputPad,
 			unframed: !!this.layout,
+			getTaskRenderer: this.getTaskRenderer,
 			keyText,
 			keyHint,
 		};
@@ -240,6 +250,10 @@ export class ToolExecutionComponent extends Container {
 	): void {
 		this.result = result;
 		this.isPartial = isPartial;
+		if (!this.task || this.task === "receipt") {
+			this.task =
+				!isPartial && !result.isError && taskReceipt(result.details, result.content[0]) ? "receipt" : undefined;
+		}
 		this.updateDisplay();
 	}
 
@@ -316,11 +330,12 @@ export class ToolExecutionComponent extends Container {
 	private updateDisplay(): void {
 		this.argsPending = false;
 		this.layoutItem = undefined;
-		const bgFn = this.isPartial
-			? (text: string) => theme.bg("toolPendingBg", text)
-			: this.result?.isError
-				? (text: string) => theme.bg("toolErrorBg", text)
-				: (text: string) => theme.bg("toolSuccessBg", text);
+		const bgFn =
+			this.isPartial || this.task === "receipt" || this.task === "input" || this.task === "cancelled"
+				? (text: string) => theme.bg("toolPendingBg", text)
+				: this.result?.isError
+					? (text: string) => theme.bg("toolErrorBg", text)
+					: (text: string) => theme.bg("toolSuccessBg", text);
 
 		let hasContent = false;
 		this.hideComponent = false;

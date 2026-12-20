@@ -2,7 +2,7 @@
 import { type Component, Container, Spacer, Text, type TuiMouseEvent, truncateToWidth } from "@earendil-works/pi-tui";
 import type { ToolLayout, ToolLayoutItem } from "../../core/extensions/types.ts";
 import { describeExploration, type Exploration, explorationSummary } from "./exploration.ts";
-import { receiptId, receiptPreview, scriptPreview } from "./preview.ts";
+import { scriptPreview } from "./preview.ts";
 
 type PendingDot = (redraw: () => void) => string;
 type Marker = string | ((height: number) => string);
@@ -27,8 +27,11 @@ export function createCodexLayout(pendingDot: PendingDot): ToolLayout {
 			const first = cache.get(group[0])!;
 			if (!first.row?.matches(group)) {
 				const running = group.some((item) => item.isPartial);
+				// A direct read stays in the same layout from the first argument delta, even if no second call arrives.
 				const body =
-					group.length === 1 ? group[0].component : new Text(explorationSummary(actions, running, theme), 0, 0);
+					group.length === 1 && group[0].toolName !== "read"
+						? group[0].component
+						: new Text(explorationSummary(actions, running, theme), 0, 0);
 				first.row = new ToolRow(group, body, running ? pending : success);
 			}
 			block.addChild(first.row);
@@ -50,19 +53,20 @@ export function createCodexLayout(pendingDot: PendingDot): ToolLayout {
 				block.addChild(entry.row);
 				continue;
 			}
-			const id = receiptId(item);
 			let body = item.component;
-			if (!item.expanded && !item.result?.content.some((block) => block.type === "image")) {
-				if (id) body = receiptPreview(item, id, theme, context);
-				else if (item.toolName === "codemode") body = scriptPreview(item, theme, context);
+			if (
+				item.toolName === "codemode" &&
+				!item.task &&
+				!item.expanded &&
+				!item.result?.content.some((block) => block.type === "image")
+			) {
+				body = scriptPreview(item, theme, context);
 			}
-			const marker = item.result?.isError
-				? theme.fg("error", theme.bold("•"))
-				: id
-					? theme.fg("warning", "↗")
-					: item.isPartial
-						? pending
-						: success;
+			let marker: Marker = item.isPartial ? pending : success;
+			if (item.task === "receipt") marker = theme.fg("warning", "↗");
+			else if (item.task === "input") marker = theme.fg("warning", "?");
+			else if (item.task === "cancelled") marker = theme.fg("muted", "⊘");
+			else if (item.result?.isError) marker = theme.fg("error", theme.bold("•"));
 			entry.row = new ToolRow([item], body, marker);
 			block.addChild(entry.row);
 		}

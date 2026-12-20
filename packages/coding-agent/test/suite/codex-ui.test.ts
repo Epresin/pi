@@ -16,6 +16,7 @@ import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
+import { receiptHeading, type TaskReceipt } from "../../src/core/tasks/transcript.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
 import { ChatContainer } from "../../src/modes/interactive/components/chat-container.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
@@ -74,12 +75,15 @@ describe("builtin:codex-ui", () => {
 		).toBe(true);
 	}
 
-	it("renders a single native row, then groups complete arguments across partial and out-of-order results", () => {
-		const first = add("read", { path: "src/main.ts" });
+	it("keeps the exploration layout from the first read delta through out-of-order results", () => {
+		const first = add("read", {});
+		expect(lines()).toEqual(["", " • Exploring", "   └ Read …"]);
+		first.updateArgs({ path: "src/main.ts" });
+		expect(lines()).toEqual(["", " • Exploring", "   └ Read src/main.ts"]);
 		first.setArgsComplete();
-		expect(lines()).toEqual(["", " • read src/main.ts"]);
+		expect(lines()).toEqual(["", " • Exploring", "   └ Read src/main.ts"]);
 		const second = add("bash", { command: "rg -n" });
-		expect(lines()).not.toContain(" • Exploring");
+		expect(lines().slice(1, 4)).toEqual([" • Exploring", "   └ Read src/main.ts", " • $ rg -n"]);
 		second.updateArgs({ command: 'rg -n "wait_ms" src' });
 		second.markExecutionStarted();
 		expect(lines()).toEqual(["", " • Exploring", "   └ Read src/main.ts", "     Search wait_ms in src"]);
@@ -93,6 +97,26 @@ describe("builtin:codex-ui", () => {
 		first.setExpanded(false);
 		second.setExpanded(false);
 		expect(lines()[1]).toContain("Explored");
+	});
+
+	it("merges only neighboring ranges of the same file and restores every original range on expansion", () => {
+		const path = "/etc/os-release";
+		for (const offset of [1, 3, 5, 7, 9]) {
+			const row = add("read", { path, offset, limit: 2 });
+			row.setArgsComplete();
+			expect(lines()).toEqual(["", " • Exploring", `   └ Read ${path}:1-${offset + 1}`]);
+			row.updateResult(ok);
+			expect(lines()).toEqual(["", " • Explored", `   └ Read ${path}:1-${offset + 1}`]);
+		}
+		add("read", { path, offset: 12, limit: 2 }).updateResult(ok);
+		add("read", { path: "x", limit: 2 }).updateResult(ok);
+		add("read", { path, offset: 14, limit: 2 }).updateResult(ok);
+		const summary = lines(120).join("\n");
+		expect(summary).toContain(`Read ${path}:1-10, ${path}:12-13, x:1-2, ${path}:14-15`);
+		click(2);
+		const expanded = lines().join("\n");
+		for (const offset of [1, 3, 5, 7, 9, 12, 14]) expect(expanded).toContain(`${path}:${offset}-${offset + 1}`);
+		expect(expanded.match(/file contents/g)).toHaveLength(8);
 	});
 
 	it("deduplicates reads but preserves ranges, commas, order, commands and native edit diffs", () => {
@@ -130,7 +154,8 @@ describe("builtin:codex-ui", () => {
 		for (const command of commands) add("bash", { command }).updateResult(ok);
 		add("read", { path: "b" }).updateResult(ok);
 		const text = lines().join("\n");
-		expect(text).not.toContain("Explored");
+		expect(text.match(/Explored/g)).toHaveLength(2);
+		expect(text).not.toContain("Read a, b");
 		expect(text.match(/• \$/g)).toHaveLength(commands.length);
 	});
 
@@ -141,23 +166,34 @@ describe("builtin:codex-ui", () => {
 			isError: true,
 		});
 		add("read", { path: "image.png" }).updateResult({ ...ok, details: { imageUnsupportedByModel: "test-model" } });
+		const details: TaskReceipt = {
+			kind: "task-receipt",
+			tool: "bash",
+			taskId: "t42",
+			status: "running",
+			elapsedMs: 30_000,
+		};
 		add("bash", { command: "cat log" }).updateResult({
 			content: [
-				{ type: "text", text: "Task t42 (bash) running. Result will arrive automatically.\n1\n2\n3\n4\n5\n6\n7" },
+				{ type: "text", text: receiptHeading(details) },
+				{ type: "text", text: "first\n2\n3\n4\n5\n6\n7" },
 			],
-			details: { taskId: "t42", status: "running" },
+			details,
 			isError: false,
 		});
 		add("read", { path: "b" }).updateResult(ok);
 		const text = lines().join("\n");
-		expect(text).not.toContain("Explored");
+		expect(text.match(/Explored/g)).toHaveLength(2);
+		expect(text).not.toContain("Read log");
 		expect(text).toContain("permission denied");
 		expect(text).toContain("test-model does not support images");
-		expect(text).toContain("↗ $ cat log  background · t42");
+		expect(text).toContain("↗ $ cat log\n   background · t42");
+		expect(text).not.toContain("first");
 		expect(text).toContain("earlier lines");
 		expect(chat.render(74).join("")).toContain(theme.fg("error", theme.bold("•")));
 		click(lines().findIndex((line) => line.includes("t42")));
-		expect(lines().join("\n")).toContain("Result will arrive automatically.");
+		expect(lines().join("\n")).toContain("first");
+		expect(lines().join("\n")).not.toContain("Result will arrive automatically.");
 	});
 
 	it("shows Codemode actions instead of script and output until expanded, and prioritizes failures and edits", () => {
@@ -216,7 +252,12 @@ describe("builtin:codex-ui", () => {
 		add("read", { path: "b.ts" }).updateResult(ok);
 		const before = chat.render(74).find((line) => line.includes("\x1b_G"));
 		expect(before).toBeDefined();
-		expect(lines().join("\n")).not.toContain("Explored");
+		expect(
+			lines()
+				.join("\n")
+				.match(/Explored/g),
+		).toHaveLength(2);
+		expect(lines().join("\n")).not.toContain("Read a.ts, b.ts");
 		image.setExpanded(true);
 		expect(chat.render(74).find((line) => line.includes("\x1b_G"))).toBe(before);
 		image.setShowImages(false);

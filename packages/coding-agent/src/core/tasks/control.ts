@@ -1,6 +1,7 @@
 // The shared, model-only task controls. Individual tools define all business interactions.
 import { Type } from "typebox";
 import { defineTool } from "../extensions/types.ts";
+import { cancelRenderers, waitRenderers } from "./control-renderers.ts";
 import { TASK_CANCEL_TIMEOUT_MS, TASK_WAIT_MS } from "./runtime.ts";
 
 const metadata = {
@@ -27,6 +28,7 @@ export function createTaskTools() {
 				"You can continue independent work while tasks run in the background. To wait for a task event, call wait on its own.",
 			],
 			parameters: Type.Object({ wait_ms: Type.Optional(waitMs) }, { additionalProperties: false }),
+			...waitRenderers,
 			execute: ({ wait_ms }, { tasks }) => tasks.wait(wait_ms ?? TASK_WAIT_MS.default),
 		}),
 		defineTool({
@@ -36,6 +38,7 @@ export function createTaskTools() {
 			description: `Cancel a running task and its children. Waits up to ${TASK_CANCEL_TIMEOUT_MS / 1000} seconds for cleanup and reports an error if it cannot be confirmed. Cancellation discards undelivered output.`,
 			promptSnippet: "Cancel a running task",
 			parameters: Type.Object({ task_id: taskId }, { additionalProperties: false }),
+			...cancelRenderers,
 			execute: ({ task_id }, { tasks }) => tasks.cancel(task_id),
 		}),
 	];

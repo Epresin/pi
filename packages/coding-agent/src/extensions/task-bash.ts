@@ -1,6 +1,7 @@
 // Session-managed non-interactive Bash. The CLI registers bash inactive by default.
 import { type Static, Type } from "typebox";
 import type { ExtensionFactory, ExtensionToolContext } from "../core/extensions/types.ts";
+import { withTaskRenderers } from "../core/tasks/renderer.ts";
 import { TASK_INITIAL_WAIT_MS, type TaskWork } from "../core/tasks/runtime.ts";
 import {
 	type BashSpawnContext,
@@ -12,7 +13,7 @@ import {
 	ShellTimeoutError,
 } from "../core/tools/bash.ts";
 import type { OutputDelta } from "../core/tools/output-accumulator.ts";
-import { createShellRenderers } from "../core/tools/renderers/bash.ts";
+import { renderShellOutput, shellCall } from "../core/tools/renderers/bash.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../core/tools/truncate.ts";
 import { stripAnsi } from "../utils/ansi.ts";
 import { normalizePath } from "../utils/paths.ts";
@@ -54,7 +55,7 @@ export function createTaskBashExtension(options: { timeoutSeconds?: number } = {
 				const spawn = resolveSpawnContext(args.command, ctx.cwd, { commandPrefix: shellCommandPrefix }, ctx);
 				return runBash(spawn, shellPath, options.timeoutSeconds, ctx);
 			},
-			...createShellRenderers("$"),
+			...withTaskRenderers({ renderCall: shellCall("$"), renderOutput: renderShellOutput }),
 		});
 	};
 }

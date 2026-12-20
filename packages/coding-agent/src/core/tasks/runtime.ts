@@ -53,6 +53,8 @@ export type TaskAction = (input: unknown, signal?: AbortSignal) => TaskReply | P
 /** Model-safe output only. Capture the range now; advance its cursor only in accept. */
 export interface TaskProgress {
 	content: AgentToolResult<unknown>["content"];
+	/** Display metadata for this snapshot only. Never duplicate the output or store a live cursor here. */
+	details?: unknown;
 	accept?(): void;
 }
 

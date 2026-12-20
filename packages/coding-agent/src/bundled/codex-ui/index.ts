@@ -30,7 +30,12 @@ export function createCodexUiExtension(): ExtensionFactory {
 			) {
 				return native;
 			}
-			return { renderCall: native?.renderCall, renderResult: native?.renderResult, layout };
+			return {
+				renderCall: native?.renderCall,
+				renderResult: native?.renderResult,
+				renderTaskNotice: native?.renderTaskNotice,
+				layout,
+			};
 		});
 
 		function title(ctx: ExtensionContext) {

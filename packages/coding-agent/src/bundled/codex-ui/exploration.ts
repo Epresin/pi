@@ -5,8 +5,14 @@ import { formatReadLineRange, str } from "../../core/tools/render-utils.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { getCwdRelativePath, shortenHomePath } from "../../utils/paths.ts";
 
+interface ReadRange {
+	path: string;
+	start: number;
+	end: number;
+}
+
 export type Exploration =
-	| { kind: "read"; target: string }
+	| { kind: "read"; target: string; range?: ReadRange }
 	| { kind: "list"; target: string }
 	| { kind: "search"; query: string; path: string };
 
@@ -23,12 +29,12 @@ export function displayPath(path: string, cwd: string): string {
 	return oneLine(getCwdRelativePath(path, cwd) ?? shortenHomePath(path));
 }
 
-/** Only summarize complete arguments. Errors, images, warnings and receipts must stay visible. */
+/** Only a direct read is unambiguous before argument completion. Keep exceptional results visible. */
 export function describeExploration(item: ToolLayoutItem): Exploration | undefined {
-	if (!item.argsComplete || item.expanded || item.result?.isError) return undefined;
+	if ((!item.argsComplete && item.toolName !== "read") || item.expanded || item.result?.isError || item.task)
+		return undefined;
 	const details = fields(item.result?.details);
 	if (
-		details.taskId ||
 		details.imageUnsupportedByModel ||
 		details.fullOutputPath ||
 		details.fullOutputError ||
@@ -46,10 +52,25 @@ export function describeExploration(item: ToolLayoutItem): Exploration | undefin
 	const args = fields(item.args);
 	const path = str(args.path ?? args.file_path);
 	switch (item.toolName) {
-		case "read":
-			return path
-				? { kind: "read", target: displayPath(path, item.cwd) + formatReadLineRange(args.offset, args.limit) }
-				: undefined;
+		case "read": {
+			if (!path) return item.argsComplete ? undefined : { kind: "read", target: "…" };
+			const target = displayPath(path, item.cwd);
+			const start = args.offset ?? 1;
+			const count = args.limit;
+			if (
+				item.argsComplete &&
+				typeof start === "number" &&
+				typeof count === "number" &&
+				Number.isSafeInteger(start) &&
+				Number.isSafeInteger(count) &&
+				start > 0 &&
+				count > 0 &&
+				Number.isSafeInteger(start + count - 1)
+			) {
+				return { kind: "read", target, range: { path, start, end: start + count - 1 } };
+			}
+			return { kind: "read", target: target + formatReadLineRange(args.offset, args.limit) };
+		}
 		case "ls":
 			return { kind: "list", target: displayPath(path || ".", item.cwd) };
 		case "find":
@@ -129,13 +150,29 @@ function describeShell(command: string, cwd: string): Exploration | undefined {
 export function explorationSummary(actions: readonly Exploration[], pending: boolean, theme: Theme): string {
 	const lines = [theme.fg("toolTitle", theme.bold(pending ? "Exploring" : "Explored"))];
 	const reads = new Set<string>();
+	let span: (ReadRange & { target: string }) | undefined;
+	const finishRange = () => {
+		if (!span) return;
+		reads.add(`${span.target}:${span.start}-${span.end}`);
+		span = undefined;
+	};
 	const flush = () => {
+		finishRange();
 		if (reads.size) lines.push(`${theme.fg("muted", "Read")} ${[...reads].join(theme.fg("dim", ", "))}`);
 		reads.clear();
 	};
 	for (const action of actions) {
 		if (action.kind === "read") {
-			reads.add(action.target);
+			const { range, target } = action;
+			// Compare raw paths, not sanitized labels. Never mutate the cached per-call ranges.
+			if (span && range && range.path === span.path && range.start <= span.end + 1 && range.end >= span.start - 1) {
+				span.start = Math.min(span.start, range.start);
+				span.end = Math.max(span.end, range.end);
+			} else {
+				finishRange();
+				if (range) span = { ...range, target };
+				else reads.add(target);
+			}
 			continue;
 		}
 		flush();
