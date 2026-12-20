@@ -53,12 +53,13 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 	}
 
 	constructor(
-		currentLevel: ThinkingLevel,
+		currentLevel: ThinkingLevel | undefined,
 		availableLevels: ThinkingLevel[],
 		onSelect: (level: ThinkingLevel) => void,
 		onCancel: () => void,
 		onSelectAsDefault?: (level: ThinkingLevel) => void,
 		defaultThinkingLevel?: ThinkingLevel,
+		step?: { title: string; preselect: ThinkingLevel; confirmLabel: string },
 	) {
 		super();
 		this.onSelect = onSelect;
@@ -75,9 +76,11 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		// Add top border
 		this.addChild(new DynamicBorder());
 		this.addChild(new Spacer(1));
-		this.addChild(new Text("Thinking Level", 0, 0));
-		this.addChild(new Spacer(1));
-		this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
+		this.addChild(new Text(step?.title ?? "Thinking Level", 0, 0));
+		if (!step) {
+			this.addChild(new Spacer(1));
+			this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
+		}
 		this.addChild(new Spacer(1));
 
 		this.searchInput = new Input();
@@ -86,20 +89,14 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		this.addChild(new Spacer(1));
 
 		// Create selector
-		this.selectList = this.buildSelectList(this.allItems, currentLevel);
+		this.selectList = this.buildSelectList(this.allItems, step?.preselect ?? currentLevel);
 		this.selectListChildIndex = this.children.length;
 		this.addChild(this.selectList);
 		this.addChild(new Spacer(1));
-		this.addChild(
-			new Text(
-				theme.fg(
-					"dim",
-					`  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.thinking.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`,
-				),
-				0,
-				0,
-			),
-		);
+		const hints = [`${keyDisplayText("tui.select.confirm")} to ${step?.confirmLabel ?? "select"}`];
+		if (onSelectAsDefault) hints.push(`${keyDisplayText("app.thinking.save")} to set as default`);
+		hints.push(`${keyDisplayText("tui.select.cancel")} to ${step ? "go back" : "cancel"}`);
+		this.addChild(new Text(theme.fg("dim", `  ${hints.join(" · ")}`), 0, 0));
 
 		// Add bottom border
 		this.addChild(new DynamicBorder());
@@ -120,8 +117,10 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		const filtered = query
 			? fuzzyFilter(this.allItems, query, (item) => `${item.value} ${item.description ?? ""}`)
 			: this.allItems;
-		const selectedValue = this.selectList.getSelectedItem()?.value as ThinkingLevel | undefined;
-		const newList = this.buildSelectList(filtered, selectedValue);
+		// An exact search for high must win over a previously highlighted xhigh.
+		const exact = query.trim().toLowerCase();
+		const match = filtered.find((item) => item.value === exact) ?? this.selectList.getSelectedItem();
+		const newList = this.buildSelectList(filtered, match?.value as ThinkingLevel | undefined);
 		this.children[this.selectListChildIndex] = newList;
 		this.selectList = newList;
 	}
@@ -137,6 +136,8 @@ export class ThinkingSelectorComponent extends Container implements Focusable {
 		const isNav =
 			kb.matches(keyData, "tui.select.up") ||
 			kb.matches(keyData, "tui.select.down") ||
+			kb.matches(keyData, "tui.select.pageUp") ||
+			kb.matches(keyData, "tui.select.pageDown") ||
 			kb.matches(keyData, "tui.select.confirm") ||
 			kb.matches(keyData, "tui.select.cancel");
 		if (isNav) {

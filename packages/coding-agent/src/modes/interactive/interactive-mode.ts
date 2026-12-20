@@ -170,7 +170,7 @@ import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./c
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
 import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
-import { ModelSelectorComponent } from "./components/model-selector.ts";
+import { type ModelEffortSelection, ModelEffortSelector } from "./components/model-effort-selector.ts";
 import {
 	type AuthSelectorProvider,
 	type AuthSelectorStatus,
@@ -5613,14 +5613,12 @@ export class InteractiveMode {
 		}
 
 		try {
-			if ((await this.session.modelRuntime.checkAuth("anthropic"))?.type === "oauth") {
-				this.anthropicSubscriptionWarningShown = true;
-				this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
-				return;
-			}
-			const apiKey = (await this.session.modelRuntime.getAuth(model.provider))?.auth.apiKey;
-			if (!isAnthropicSubscriptionAuthKey(apiKey)) {
-				return;
+			const session = this.session;
+			const credential = await session.modelRuntime.checkAuth("anthropic");
+			if (this.session !== session) return;
+			if (credential?.type !== "oauth") {
+				const apiKey = (await session.modelRuntime.getAuth(model.provider))?.auth.apiKey;
+				if (this.session !== session || !isAnthropicSubscriptionAuthKey(apiKey)) return;
 			}
 			this.anthropicSubscriptionWarningShown = true;
 			this.showWarning(ANTHROPIC_SUBSCRIPTION_AUTH_WARNING);
@@ -5682,36 +5680,46 @@ export class InteractiveMode {
 
 	private showModelSelector(initialSearchInput?: string): void {
 		this.showSelector((done) => {
-			const selectModel = async (model: Model<any>, persist: boolean) => {
+			const session = this.session;
+			const apply = async ({ model, thinkingLevel }: ModelEffortSelection, persist: boolean) => {
 				try {
-					await this.session.setModel(model, { persist });
+					await session.setModel(model, { persist, thinkingLevel });
+					if (this.session !== session) return;
 					this.updateAvailableProviderCount();
 					this.footer.invalidate();
 					this.updateEditorBorderColor();
 					done();
-					this.showStatus(persist ? `Default model: ${model.provider}/${model.id}` : `Model: ${model.id}`);
+					this.showStatus(
+						`${persist ? "Default model" : "Model"}: ${model.provider}/${model.id} · ${session.thinkingLevel}`,
+					);
 					void this.maybeWarnAboutAnthropicSubscriptionAuth(model);
 				} catch (error) {
+					if (this.session !== session) return;
 					done();
 					this.showError(error instanceof Error ? error.message : String(error));
 				}
 			};
-			const defaultProvider = this.settingsManager.getDefaultProvider();
-			const defaultModel = this.settingsManager.getDefaultModel();
-			const selector = new ModelSelectorComponent(
-				this.ui,
-				this.session.model,
-				this.session.modelRuntime,
-				this.session.scopedModels,
-				(model) => selectModel(model, false),
-				() => {
+			const defaultProvider = session.settingsManager.getDefaultProvider();
+			const defaultModel = session.settingsManager.getDefaultModel();
+			const selector = new ModelEffortSelector(this.ui, {
+				modelRuntime: session.modelRuntime,
+				currentModel: session.model,
+				currentLevel: session.thinkingLevel,
+				scopedModels: session.scopedModels,
+				defaultModel: defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
+				initialSearchInput,
+				getInitialLevel: (model) => session.getThinkingLevelForModel(model),
+				getDefaultLevel: (model) =>
+					session.settingsManager.getModelThinkingLevel(model.provider, model.id) ??
+					session.settingsManager.getDefaultThinkingLevel() ??
+					DEFAULT_THINKING_LEVEL,
+				onSelect: (selection) => apply(selection, false),
+				onSelectAsDefault: (selection) => apply(selection, true),
+				onCancel: () => {
 					done();
 					this.ui.requestRender();
 				},
-				initialSearchInput,
-				(model) => selectModel(model, true),
-				defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
-			);
+			});
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
 	}

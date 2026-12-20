@@ -350,6 +350,12 @@ export interface ModelMutationOptions {
 	persist?: boolean;
 }
 
+/** Options for selecting a model and, optionally, its thinking level together. */
+export interface SetModelOptions extends ModelMutationOptions {
+	/** Overrides the model's default. When persisted, only this model gets the effective level. */
+	thinkingLevel?: ThinkingLevel;
+}
+
 /** Result from cycleModel() */
 export interface ModelCycleResult {
 	model: Model<any>;
@@ -714,25 +720,27 @@ export class AgentSession {
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
 	private _recordSelection(): void {
 		const branch = this.sessionManager.getBranch();
-		this._recordModelSelection(branch);
+		this._recordModelSelection(branch, "prompt");
 		this._recordThinkingLevel(branch);
 	}
 
 	/**
 	 * Record the model on the current branch when the branch implies another one. Tree navigation
 	 * can leave the latest `model_change` on another branch; responses cannot record a virtual
-	 * selection because they name physical models. Responses do record a physical selection unless
-	 * the branch holds a virtual one; checking a physical selection against responses would record
-	 * it on every prompt while `prepareRequest` redirects to another model.
+	 * selection because they name physical models. On a prompt, let the response record a physical
+	 * selection unless the branch holds a virtual one, or redirects in `prepareRequest` would add a
+	 * change on every prompt. An explicit confirmation must be restorable even before another prompt.
 	 */
-	private _recordModelSelection(branch: SessionEntry[]): void {
+	private _recordModelSelection(branch: SessionEntry[], source: "prompt" | "set"): void {
 		const model = this.model;
 		if (!model) return;
 		const getModel = (provider: string, modelId: string) => this._modelRuntime.getModel(provider, modelId);
 		const recorded = getBranchSelection(branch, getModel);
 		if (!recorded || (recorded.provider === model.provider && recorded.modelId === model.id)) return;
-		const recordedModel = getModel(recorded.provider, recorded.modelId);
-		if (!isVirtualModel(model) && !(recordedModel && isVirtualModel(recordedModel))) return;
+		if (source === "prompt" && !isVirtualModel(model)) {
+			const recordedModel = getModel(recorded.provider, recorded.modelId);
+			if (!recordedModel || !isVirtualModel(recordedModel)) return;
+		}
 		this.sessionManager.appendModelChange(model.provider, model.id);
 	}
 
@@ -2748,24 +2756,34 @@ export class AgentSession {
 	 * Persists to global defaults only when options.persist is true.
 	 * @throws Error if no auth is configured for the model
 	 */
-	async setModel(model: Model<any>, options: ModelMutationOptions = {}): Promise<void> {
+	async setModel(model: Model<any>, options: SetModelOptions = {}): Promise<void> {
 		if (!(await this._modelRuntime.checkAuth(model.provider))) {
 			throw new Error(`No API key for ${model.provider}/${model.id}`);
 		}
 
 		const previousModel = this.model;
-		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
+		const explicitLevel =
+			options.thinkingLevel === undefined ? undefined : clampThinkingLevel(model, options.thinkingLevel);
+		const thinkingLevel = explicitLevel ?? this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
-		this.sessionManager.appendModelChange(model.provider, model.id);
+
+		// After /tree, even an unchanged live selection can differ from what this branch would restore.
+		const branch = explicitLevel === undefined ? undefined : this.sessionManager.getBranch();
+		if (branch && modelsAreEqual(previousModel, model)) {
+			this._recordModelSelection(branch, "set");
+		} else {
+			this.sessionManager.appendModelChange(model.provider, model.id);
+		}
 		if (options.persist) {
-			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
+			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id, explicitLevel);
 			this._addPersistedDefaultToNonEmptyScope(model);
 		}
 
-		// Apply thinking level for the new model.
-		// Per-model thinking level overrides take priority over the global default.
-		// Model persistence does not implicitly rewrite the global thinking default.
-		this.setThinkingLevel(thinkingLevel);
+		if (branch && thinkingLevel === this.thinkingLevel) {
+			this._recordThinkingLevel(branch);
+		} else {
+			this.setThinkingLevel(thinkingLevel);
+		}
 
 		await this._emitModelSelect(model, previousModel, "set");
 	}
@@ -2930,6 +2948,13 @@ export class AgentSession {
 	 */
 	supportsThinking(): boolean {
 		return !!this.model?.reasoning;
+	}
+
+	/** Preview the live level or the effective level after switching, using the candidate's capabilities. */
+	getThinkingLevelForModel(model: Model<string>): ThinkingLevel {
+		if (modelsAreEqual(this.model, model)) return clampThinkingLevel(model, this.thinkingLevel);
+		const scoped = this._scopedModels.find((entry) => modelsAreEqual(entry.model, model));
+		return clampThinkingLevel(model, this._getThinkingLevelForModelSwitch(model, scoped?.thinkingLevel));
 	}
 
 	private _getThinkingLevelForModelSwitch(targetModel?: Model<any>, explicitLevel?: ThinkingLevel): ThinkingLevel {

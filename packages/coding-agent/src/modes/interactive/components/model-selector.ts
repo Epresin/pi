@@ -1,4 +1,4 @@
-import { type Model, modelsAreEqual } from "@earendil-works/pi-ai";
+import { type Api, type Model, modelsAreEqual } from "@earendil-works/pi-ai";
 import {
 	Container,
 	type Focusable,
@@ -34,6 +34,7 @@ interface DefaultModelReference {
 }
 
 type ModelScope = "all" | "scoped";
+type SelectionMode = "standalone" | "step";
 
 const MAX_VISIBLE = 10;
 
@@ -68,7 +69,8 @@ export class ModelSelectorComponent extends Container implements Focusable {
 	private refreshStatusMessage = "Refreshing model catalogs…";
 	private refreshStatusSuccess = false;
 	private tui: TUI;
-	private scopedModels: ReadonlyArray<ScopedModelItem>;
+	private readonly scopedModels: ReadonlyArray<ScopedModelItem>;
+	private readonly mode: SelectionMode;
 	private defaultModel?: DefaultModelReference;
 	private scope: ModelScope = "all";
 	private scopeText?: Text;
@@ -87,8 +89,10 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		initialSearchInput?: string,
 		onSelectAsDefault?: (model: Model<any>) => void,
 		defaultModel?: DefaultModelReference,
+		mode: SelectionMode = "standalone",
 	) {
 		super();
+		this.mode = mode;
 
 		this.tui = tui;
 		this.currentModel = currentModel;
@@ -137,18 +141,11 @@ export class ModelSelectorComponent extends Container implements Focusable {
 
 		this.addChild(new Spacer(1));
 
-		// Hint
-		if (this.onSelectAsDefaultCallback) {
-			this.addChild(
-				new Text(
-					theme.fg(
-						"dim",
-						`  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.models.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`,
-					),
-					0,
-					0,
-				),
-			);
+		if (this.onSelectAsDefaultCallback || mode === "step") {
+			const hints = [`${keyDisplayText("tui.select.confirm")} to ${mode === "step" ? "continue" : "select"}`];
+			if (this.onSelectAsDefaultCallback) hints.push(`${keyDisplayText("app.models.save")} to set as default`);
+			hints.push(`${keyDisplayText("tui.select.cancel")} to cancel`);
+			this.addChild(new Text(theme.fg("dim", `  ${hints.join(" · ")}`), 0, 0));
 		}
 
 		// Add bottom border
@@ -169,15 +166,13 @@ export class ModelSelectorComponent extends Container implements Focusable {
 			model,
 		}));
 		this.allModels = this.sortModels(models);
-		this.scopedModels = this.scopedModels.map((scoped) => {
-			const refreshed = this.modelRuntime.getModel(scoped.model.provider, scoped.model.id);
-			return refreshed ? { ...scoped, model: refreshed } : scoped;
-		});
-		this.scopedModelItems = this.scopedModels.map((scoped) => ({
-			provider: scoped.model.provider,
-			id: scoped.model.id,
-			model: scoped.model,
-		}));
+		// The scope defines order, not availability. A refresh can remove a scoped model.
+		if (this.scopedModels.length) {
+			const available = new Map(models.map((item) => [`${item.provider}\0${item.id}`, item]));
+			this.scopedModelItems = this.scopedModels.flatMap(
+				({ model }) => available.get(`${model.provider}\0${model.id}`) ?? [],
+			);
+		}
 		this.activeModels = this.scope === "scoped" ? this.scopedModelItems : this.allModels;
 		this.filteredModels = this.activeModels;
 		const currentIndex = this.filteredModels.findIndex((item) => modelsAreEqual(this.currentModel, item.model));
@@ -380,7 +375,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		const kb = getKeybindings();
 		const pageIndex = getSelectPageIndex(kb, keyData, this.selectedIndex, this.filteredModels.length, MAX_VISIBLE);
 		if (kb.matches(keyData, "tui.input.tab")) {
-			if (this.scopedModelItems.length > 0) {
+			if (this.scopedModels.length > 0) {
 				const nextScope: ModelScope = this.scope === "all" ? "scoped" : "all";
 				this.setScope(nextScope);
 				if (this.scopeHintText) {
@@ -423,8 +418,7 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		else if (kb.matches(keyData, "app.models.save") && this.onSelectAsDefaultCallback) {
 			const selectedModel = this.filteredModels[this.selectedIndex];
 			if (selectedModel) {
-				this.dispose();
-				this.onSelectAsDefaultCallback(selectedModel.model);
+				this.handleSelect(selectedModel.model, this.onSelectAsDefaultCallback);
 			}
 		}
 		// Pass everything else to search input. Cursor keys leave the query as it is and must not move the selection.
@@ -436,9 +430,19 @@ export class ModelSelectorComponent extends Container implements Focusable {
 		}
 	}
 
-	private handleSelect(model: Model<any>): void {
-		this.dispose();
-		this.onSelectCallback(model);
+	private handleSelect(model: Model<Api>, select = this.onSelectCallback): void {
+		// A later step can return to this list while its catalog refresh is still running.
+		if (this.mode === "standalone") this.dispose();
+		select(model);
+	}
+
+	/** Reopen the same search if a later step cannot use the original selection. */
+	showCatalogChange(): void {
+		const selected = this.filteredModels[this.selectedIndex]?.model;
+		this.loadModelsFromSnapshot();
+		this.refreshStatusMessage = "";
+		this.errorMessage = "Model catalog changed. Please select again.";
+		this.filterModels(this.searchInput.getValue(), selected);
 	}
 
 	getSearchInput(): Input {

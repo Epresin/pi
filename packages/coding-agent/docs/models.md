@@ -26,9 +26,13 @@ Keep `auth.json` and any credential commands private. Project settings and exten
 
 ## Select a model
 
-Run `/model` to search available models. The picker shows models whose providers have usable authentication. Press `Ctrl+S` on a model to save it as the default for new sessions.
+Run `/model` or press `Ctrl+L` to search models with usable authentication. Select a model, then choose a supported thinking level (reasoning effort). Select the current model to change just its level. Pi skips the second page if there's only one level. An exact `/model provider/id` still switches directly.
 
-Run `/thinking` to select the thinking level for the current model. Press `Ctrl+S` there to save the startup level. Pi limits the choices to levels supported by the selected model.
+- Press `Enter` on both pages to apply the selection to this session only.
+- Press `Ctrl+S` on either page to save the default model and its level in `modelThinkingLevels` for new sessions. If you start with `Ctrl+S`, confirm the level with `Enter`. Nothing changes until the final confirmation.
+- Press `Esc` on the second page to return to the same search without saving, or again to cancel.
+
+Run `/thinking` to choose a level for the current model. `Ctrl+S` there saves the global default, which applies to models without a per-model override.
 
 `Ctrl+P` cycles through available models. Use `/scoped-models` to control that cycle and save the selection, or configure model patterns through [Settings](settings.md#model-cycling).
 
