@@ -119,6 +119,7 @@ import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
 import { expandPromptTemplate, type PromptTemplate } from "./prompt-templates.ts";
 import type { ResourceExtensionPaths, ResourceLoader } from "./resource-loader.ts";
+import { SessionContextWindow } from "./session-context-window.ts";
 import { SessionDeliveries } from "./session-deliveries.ts";
 import { exportSessionToJsonl } from "./session-export.ts";
 import {
@@ -516,6 +517,7 @@ export class AgentSession {
 	private _extensionsBound = false;
 
 	private _modelRuntime: ModelRuntime;
+	private _contextWindow?: SessionContextWindow;
 	private _cacheWarmer?: Pick<CacheWarmer, "cancel" | "status" | "onAgentSettled" | "onModeChanged" | "onWarmed">;
 
 	private readonly _toolRegistry: SessionToolRegistry;
@@ -700,8 +702,13 @@ export class AgentSession {
 	 */
 	private _modelForMessage(message: AssistantMessage): Model<any> | undefined {
 		const model = this.model;
-		if (model && isVirtualModel(model)) return this._modelRuntime.getPhysicalModel(message.provider, message.model);
+		if (model && isVirtualModel(model)) return this._physicalModel(message.provider, message.model);
 		return model?.provider === message.provider && model.id === message.model ? model : undefined;
+	}
+
+	private _physicalModel(provider: string, id: string) {
+		const model = this._modelRuntime.getPhysicalModel(provider, id);
+		return model && this._contextWindow ? this._contextWindow.physical(model) : model;
 	}
 
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
@@ -952,6 +959,7 @@ export class AgentSession {
 				failed,
 				state,
 			});
+			if (this._contextWindow) route.model = await this._contextWindow.refresh(route.model, signal);
 			if (signal?.aborted || this._closed) return;
 			if (route.state !== undefined && route.state !== state) {
 				const data: VirtualModelStateData = { provider: model.provider, modelId: model.id, state: route.state };
@@ -1564,6 +1572,7 @@ export class AgentSession {
 	 */
 	dispose(): void {
 		this._closed = true;
+		this._contextWindow?.dispose();
 		void this._tasks.close();
 		this._inputEpoch++;
 		this._agentRunAbortRequested = true;
@@ -1630,7 +1639,7 @@ export class AgentSession {
 	get routedModel(): { model: Model<any>; thinkingLevel?: ThinkingLevel } | undefined {
 		if (!this.model || !isVirtualModel(this.model)) return undefined;
 		const latest = findLatestResponse(this.agent.state.messages);
-		const model = latest && this._modelRuntime.getPhysicalModel(latest.provider, latest.model);
+		const model = latest && this._physicalModel(latest.provider, latest.model);
 		return model && { model, thinkingLevel: latest?.thinkingLevel };
 	}
 
@@ -2048,6 +2057,8 @@ export class AgentSession {
 	 * system patch first when the prompt changed.
 	 */
 	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
+		// The first compaction check must already see the active account's limits.
+		if (this._contextWindow) await this._contextWindow.refresh(this._limitsModel());
 		// Check if we need to compact before sending (catches aborted responses).
 		// The starting message is sent below, so do not call agent.continue() here.
 		const lastAssistant = this._findLastAssistantMessage();
@@ -2689,6 +2700,7 @@ export class AgentSession {
 	 */
 	async abort(): Promise<void> {
 		this._inputEpoch++;
+		this._contextWindow?.abort();
 		if (!this._available || this._tasks.hasWork) this._deliveries.paused = true;
 		this._settledPrompts.cancel("Operation aborted");
 		if (this.isStreaming || this._phase === "settling") this._agentRunAbortRequested = true;
@@ -2720,6 +2732,7 @@ export class AgentSession {
 		previousModel: Model<any> | undefined,
 		source: "set" | "cycle" | "restore",
 	): Promise<void> {
+		if (this._contextWindow) nextModel = await this._contextWindow.refresh(nextModel);
 		if (modelsAreEqual(previousModel, nextModel)) return;
 		await this._extensionRunner.emit({
 			type: "model_select",
@@ -2821,7 +2834,7 @@ export class AgentSession {
 
 		await this._emitModelSelect(next.model, currentModel, "cycle");
 
-		return { model: next.model, thinkingLevel: this.thinkingLevel, isScoped: true };
+		return { model: this.agent.state.model, thinkingLevel: this.thinkingLevel, isScoped: true };
 	}
 
 	private async _cycleAvailableModel(
@@ -2849,7 +2862,7 @@ export class AgentSession {
 
 		await this._emitModelSelect(nextModel, currentModel, "cycle");
 
-		return { model: nextModel, thinkingLevel: this.thinkingLevel, isScoped: false };
+		return { model: this.agent.state.model, thinkingLevel: this.thinkingLevel, isScoped: false };
 	}
 
 	// =========================================================================
@@ -3544,8 +3557,15 @@ export class AgentSession {
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		await this._extensionRunner.emit(this._sessionStartEvent);
+		await this._bindContextWindow();
 		this._extensionRunner.reportUnhandledMcpServers();
 		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
+	}
+
+	private async _bindContextWindow(): Promise<void> {
+		if (!this._extensionRunner.hasHandlers("model_context_window")) return;
+		this._contextWindow ??= new SessionContextWindow(this._modelRuntime, this._extensionRunner, this.agent.state);
+		await this._contextWindow.refresh(this._limitsModel());
 	}
 
 	private async extendResourcesFromExtensions(reason: "startup" | "reload"): Promise<void> {
@@ -3836,6 +3856,8 @@ export class AgentSession {
 		this._assertOpen();
 		await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
 		this._assertOpen();
+		this._contextWindow?.dispose();
+		this._contextWindow = undefined;
 		oldRunner.invalidate();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
@@ -3866,6 +3888,7 @@ export class AgentSession {
 			await options?.beforeSessionStart?.();
 			this._assertOpen();
 			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
+			await this._bindContextWindow();
 			this._extensionRunner.reportUnhandledMcpServers();
 			await this.extendResourcesFromExtensions("reload");
 		}

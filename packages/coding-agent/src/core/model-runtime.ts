@@ -197,6 +197,7 @@ export class ModelRuntime implements Models {
 	private readonly providerAvailabilitySeq = new Map<string, number>();
 	private availabilityError: string | undefined;
 	private readonly credentialOperations = new Map<string, Promise<unknown>>();
+	private readonly credentialListeners = new Set<(providerId: string) => void>();
 
 	private constructor(
 		credentials: RuntimeCredentials,
@@ -459,6 +460,15 @@ export class ModelRuntime implements Models {
 		return this.models.getModel(providerId, modelId);
 	}
 
+	/** Explicit models.json limits take precedence over session-level discovery. */
+	getConfiguredContextWindow(providerId: string, modelId: string): number | undefined {
+		const config = this.config.getProvider(providerId);
+		return (
+			config?.modelOverrides?.[modelId]?.contextWindow ??
+			config?.models?.find((m) => m.id === modelId)?.contextWindow
+		);
+	}
+
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {
 		return this.models.getModelsOfType(type, providerId);
 	}
@@ -618,9 +628,16 @@ export class ModelRuntime implements Models {
 			if (refreshError) throw refreshError;
 			this.updateModelSnapshot();
 			await this.refreshProviderAvailability(providerId, signal);
+			for (const listener of this.credentialListeners) listener(providerId);
 		} catch (cause) {
 			throw new CredentialSynchronizationError(providerId, operation, credential, { cause });
 		}
+	}
+
+	/** Notify live sessions after a login, logout or change of runtime key, without exposing credentials. */
+	onCredentialChange(listener: (providerId: string) => void): () => void {
+		this.credentialListeners.add(listener);
+		return () => this.credentialListeners.delete(listener);
 	}
 
 	setRuntimeApiKey(providerId: string, apiKey: string, options: AuthOperationOptions = {}): Promise<void> {
