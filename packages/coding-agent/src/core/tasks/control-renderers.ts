@@ -1,6 +1,6 @@
 // Wait and cancel are ordinary foreground controls. A wait never owns the event it wakes for.
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { Container, Text } from "@earendil-works/pi-tui";
+import { type Component, Container, Text, TruncatedText, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { ToolRenderContext, ToolRenderers } from "../extensions/types.ts";
 import { formatToolDuration, str } from "../tools/render-utils.ts";
@@ -23,6 +23,17 @@ function cancelCall(args: unknown, theme: Theme): string {
 /** In a compact layout a successful control and its summary share a single line. */
 function inline(context: ToolRenderContext): boolean {
 	return !!context.unframed && !context.expanded && !context.isPartial && !context.isError;
+}
+
+/** Sample only the visible progress renderer, never a tool's private details or uncommitted output. */
+function progressLine(label: string, progress: Component, theme: Theme): Component {
+	return {
+		render(width) {
+			const last = progress.render(width).at(-1)?.trimEnd();
+			return [truncateToWidth(last ? label + theme.fg("dim", " · ") + last : label, width)];
+		},
+		invalidate: () => progress.invalidate(),
+	};
 }
 
 export const waitRenderers: ToolRenderers = {
@@ -51,21 +62,42 @@ export const waitRenderers: ToolRenderers = {
 				validSections(result, sections, running + finishing)
 			) {
 				const summary = `${running} running${finishing ? ` · ${finishing} finishing` : ""}`;
-				view.addChild(new Text(prefix + theme.fg("muted", `${prefix ? " · " : ""}timed out · ${summary}`), 0, 0));
+				const brief = !context.expanded && sections.length > 1;
+				const hint =
+					brief && context.keyText("app.tools.expand")
+						? ` · ${context.keyHint("app.tools.expand", "to expand")}`
+						: "";
+				view.addChild(
+					new Text(prefix + theme.fg("muted", `${prefix ? " · " : ""}timed out · ${summary}`) + hint, 0, 0),
+				);
 				for (const [i, section] of sections.entries()) {
 					const state = section.needsInput
 						? "needs input"
 						: section.status === "running"
 							? "running"
 							: "finishing";
-					const label = `${taskLabel(section.tool)} ${taskLabel(section.taskId)} · ${state} · ${formatToolDuration(section.elapsedMs)}`;
-					view.addChild(new Text(theme.fg(section.needsInput ? "warning" : "muted", label), 0, 0));
 					const content = result.content.slice(section.index + 1, sections[i + 1]?.index);
-					if (!content.length) continue;
-					const renderer = context.getTaskRenderer?.(section.tool);
-					view.addChild(
-						renderDelivery(renderer, "progress", { content, details: section.progress }, theme, context),
+					const compact = brief && !section.needsInput && !content.some((block) => block.type === "image");
+					const status = compact && state === "running" ? "" : ` · ${state}`;
+					const label = theme.fg(
+						section.needsInput ? "warning" : "muted",
+						`${taskLabel(section.tool)} ${taskLabel(section.taskId)}${status} · ${formatToolDuration(section.elapsedMs)}`,
 					);
+					const progress = content.length
+						? renderDelivery(
+								context.getTaskRenderer?.(section.tool),
+								"progress",
+								{ content, details: section.progress },
+								theme,
+								context,
+							)
+						: undefined;
+					if (compact) {
+						view.addChild(progress ? progressLine(label, progress, theme) : new TruncatedText(label));
+					} else {
+						view.addChild(new Text(label, 0, 0));
+						if (progress) view.addChild(progress);
+					}
 				}
 				return view;
 			}

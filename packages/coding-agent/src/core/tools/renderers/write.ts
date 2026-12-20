@@ -7,15 +7,21 @@
  */
 
 import { Container, Text } from "@earendil-works/pi-tui";
-import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
+import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
+import { CodeHighlighter, getLanguageFromPath, highlightCode } from "../../../modes/interactive/theme/theme.ts";
+import { countTextLines } from "../../../utils/text.ts";
+import type { ToolRenderers } from "../../extensions/types.ts";
 import {
-	CodeHighlighter,
-	getLanguageFromPath,
-	highlightCode,
-	type Theme,
-} from "../../../modes/interactive/theme/theme.ts";
-import type { ToolDefinition, ToolRenderResultOptions } from "../../extensions/types.ts";
-import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
+	getTextOutput,
+	normalizeDisplayText,
+	renderToolPath,
+	renderToolPreview,
+	replaceTabs,
+	str,
+} from "../render-utils.ts";
+import { formatSize, sliceHead } from "../truncate.ts";
+
+const WRITE_PREVIEW_LINES = 3;
 
 type WriteHighlightCache = {
 	rawPath: string | null;
@@ -24,17 +30,11 @@ type WriteHighlightCache = {
 	normalizedLines: string[];
 	highlightedLines: string[];
 };
-class WriteCallRenderComponent extends Text {
+class WriteCallRenderComponent extends Container {
 	// Line by line highlighting of a call whose content is still streaming.
 	cache?: WriteHighlightCache;
-	// A streamed call highlights its first lines on every delta, which stop changing once the file is longer, and a
-	// complete call highlights the whole file on every update and expand toggle. Either way the row reuses the last
-	// highlighting; it also holds the only copy of a complete call's displayed source.
+	// Reuse the highlighted prefix while the rest of a large write streams in.
 	readonly highlighter = new CodeHighlighter();
-
-	constructor() {
-		super("", 0, 0);
-	}
 }
 const WRITE_PARTIAL_FULL_HIGHLIGHT_LINES = 50;
 function highlightSingleLine(line: string, lang: string): string {
@@ -105,88 +105,58 @@ function trimTrailingEmptyLines(lines: readonly string[]): string[] {
 	}
 	return lines.slice(0, end);
 }
-function formatWriteCall(
-	args: { path?: string; file_path?: string; content?: string } | undefined,
-	options: ToolRenderResultOptions,
-	theme: Theme,
-	cache: WriteHighlightCache | undefined,
-	highlighter: CodeHighlighter,
-	cwd: string,
-): string {
-	const rawPath = str(args?.file_path ?? args?.path);
-	const fileContent = str(args?.content);
-	const pathDisplay = renderToolPath(rawPath, theme, cwd);
-	let text = `${theme.fg("toolTitle", theme.bold("write"))} ${pathDisplay}`;
-
-	if (fileContent === null) {
-		text += `\n\n${theme.fg("error", "[invalid content arg - expected string]")}`;
-	} else if (fileContent) {
-		const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
-		const renderedLines = lang
-			? (cache?.highlightedLines ?? highlighter.highlight(replaceTabs(normalizeDisplayText(fileContent)), lang))
-			: normalizeDisplayText(fileContent).split("\n");
-		const lines = trimTrailingEmptyLines(renderedLines);
-		const totalLines = lines.length;
-		const maxLines = options.expanded ? lines.length : 10;
-		const displayLines = lines.slice(0, maxLines);
-		const remaining = lines.length - maxLines;
-		text += `\n\n${displayLines.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line)))).join("\n")}`;
-		if (remaining > 0) {
-			text += `${theme.fg("muted", `\n... (${remaining} more lines, ${totalLines} total,`)} ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`;
-		}
-	}
-
-	return text;
-}
-function formatWriteResult(
-	result: { content: Array<{ type: string; text?: string; data?: string; mimeType?: string }>; isError?: boolean },
-	theme: Theme,
-): string | undefined {
-	if (!result.isError) {
-		return undefined;
-	}
-	const output = result.content
-		.filter((c) => c.type === "text")
-		.map((c) => c.text || "")
-		.join("\n");
-	if (!output) {
-		return undefined;
-	}
-	return `\n${theme.fg("error", output)}`;
-}
-
-export const writeRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "renderResult"> = {
+export const writeRenderers: ToolRenderers = {
 	renderCall(args, theme, context) {
 		const renderArgs = args as { path?: string; file_path?: string; content?: string } | undefined;
 		const rawPath = str(renderArgs?.file_path ?? renderArgs?.path);
 		const fileContent = str(renderArgs?.content);
 		const component =
 			(context.lastComponent as WriteCallRenderComponent | undefined) ?? new WriteCallRenderComponent();
-		component.cache =
-			fileContent !== null && !context.argsComplete
-				? updateWriteHighlightCacheIncremental(component.cache, rawPath, fileContent, component.highlighter)
-				: undefined;
-		component.setText(
-			formatWriteCall(
-				renderArgs,
-				{ expanded: context.expanded, isPartial: context.isPartial },
-				theme,
-				component.cache,
-				component.highlighter,
-				context.cwd,
-			),
-		);
+		component.clear();
+		let header = `${theme.fg("toolTitle", theme.bold("write"))} ${renderToolPath(rawPath, theme, context.cwd)}`;
+		if (fileContent !== null && renderArgs?.content !== undefined) {
+			const count = countTextLines(fileContent);
+			header += theme.fg(
+				"muted",
+				` (${count === 1 ? "1 line" : `${count} total lines`}, ${formatSize(Buffer.byteLength(fileContent))})`,
+			);
+		}
+		component.addChild(new Text(header, 0, 0));
+		if (fileContent === null) {
+			component.addChild(new Text(theme.fg("error", "[invalid content arg - expected string]"), 0, 0));
+		} else if (fileContent) {
+			// One extra line detects overflow. Bound single-line JSON before highlighting or wrapping it.
+			const source = context.expanded
+				? fileContent
+				: sliceHead(fileContent, 16 * 1024)
+						.split("\n", WRITE_PREVIEW_LINES + 1)
+						.join("\n");
+			component.cache = context.argsComplete
+				? undefined
+				: updateWriteHighlightCacheIncremental(component.cache, rawPath, source, component.highlighter);
+			const lang = rawPath ? getLanguageFromPath(rawPath) : undefined;
+			const lines = lang
+				? (component.cache?.highlightedLines ??
+					component.highlighter.highlight(replaceTabs(normalizeDisplayText(source)), lang))
+				: normalizeDisplayText(source).split("\n");
+			const body = (source.length === fileContent.length ? trimTrailingEmptyLines(lines) : lines)
+				.map((line) => (lang ? line : theme.fg("toolOutput", replaceTabs(line))))
+				.join("\n");
+			component.addChild(
+				context.expanded
+					? new Text(body, 0, 0)
+					: new VisualLinePreview({
+							text: body,
+							maxVisualLines: WRITE_PREVIEW_LINES,
+							keep: "start",
+							formatHint: () => theme.fg("muted", "… ") + context.keyHint("app.tools.expand", "to expand"),
+						}),
+			);
+		}
 		return component;
 	},
 	renderResult(result, _options, theme, context) {
-		const output = formatWriteResult({ ...result, isError: context.isError }, theme);
-		if (!output) {
-			const component = (context.lastComponent as Container | undefined) ?? new Container();
-			component.clear();
-			return component;
-		}
-		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(output);
-		return text;
+		if (!context.isError) return new Text("", 0, 0);
+		return renderToolPreview(theme.fg("error", getTextOutput(result, context.showImages)), theme, context, 5);
 	},
 };

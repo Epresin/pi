@@ -750,15 +750,14 @@ export interface EditDiffError {
 	error: string;
 }
 
+/** UI-only preflight. The tool's stored diff and patch have their own result format. */
+export type EditPreview = ({ kind: "diff" } & EditDiffResult) | ({ kind: "error" } & EditDiffError);
+
 /**
  * Compute the diff for one or more edit operations without applying them.
  * Used for preview rendering in the TUI before the tool executes.
  */
-export async function computeEditsDiff(
-	path: string,
-	edits: Edit[],
-	cwd: string,
-): Promise<EditDiffResult | EditDiffError> {
+export async function computeEditsDiff(path: string, edits: Edit[], cwd: string): Promise<EditPreview> {
 	const absolutePath = resolveToCwd(path, cwd);
 
 	try {
@@ -767,7 +766,7 @@ export async function computeEditsDiff(
 			await access(absolutePath, constants.R_OK);
 		} catch (error: unknown) {
 			const errorMessage = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-			return { error: `Could not edit file: ${path}. ${errorMessage}.` };
+			return { kind: "error", error: `Could not edit file: ${path}. ${errorMessage}.` };
 		}
 
 		// Read the file
@@ -780,9 +779,9 @@ export async function computeEditsDiff(
 
 		// Generate the diff
 		const { diff, firstChangedLine } = generateEditDiff(path, baseContent, newContent, replacements);
-		return { diff, firstChangedLine };
+		return { kind: "diff", diff, firstChangedLine };
 	} catch (err) {
-		return { error: err instanceof Error ? err.message : String(err) };
+		return { kind: "error", error: err instanceof Error ? err.message : String(err) };
 	}
 }
 
@@ -795,6 +794,6 @@ export async function computeEditDiff(
 	oldText: string,
 	newText: string,
 	cwd: string,
-): Promise<EditDiffResult | EditDiffError> {
+): Promise<EditPreview> {
 	return computeEditsDiff(path, [{ oldText, newText }], cwd);
 }

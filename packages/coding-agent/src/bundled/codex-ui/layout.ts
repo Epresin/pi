@@ -2,7 +2,6 @@
 import { type Component, Container, Spacer, Text, type TuiMouseEvent, truncateToWidth } from "@earendil-works/pi-tui";
 import type { ToolLayout, ToolLayoutItem } from "../../core/extensions/types.ts";
 import { describeExploration, type Exploration, explorationSummary } from "./exploration.ts";
-import { scriptPreview } from "./preview.ts";
 
 type PendingDot = (redraw: () => void) => string;
 type Marker = string | ((height: number) => string);
@@ -53,21 +52,12 @@ export function createCodexLayout(pendingDot: PendingDot): ToolLayout {
 				block.addChild(entry.row);
 				continue;
 			}
-			let body = item.component;
-			if (
-				item.toolName === "codemode" &&
-				!item.task &&
-				!item.expanded &&
-				!item.result?.content.some((block) => block.type === "image")
-			) {
-				body = scriptPreview(item, theme, context);
-			}
 			let marker: Marker = item.isPartial ? pending : success;
 			if (item.task === "receipt") marker = theme.fg("warning", "↗");
 			else if (item.task === "input") marker = theme.fg("warning", "?");
 			else if (item.task === "cancelled") marker = theme.fg("muted", "⊘");
 			else if (item.result?.isError) marker = theme.fg("error", theme.bold("•"));
-			entry.row = new ToolRow([item], body, marker);
+			entry.row = new ToolRow([item], item.component, marker);
 			block.addChild(entry.row);
 		}
 		flush(items.length);

@@ -1,9 +1,7 @@
 // Describe simple lookups for display only. Ambiguous shell commands keep their complete native row.
-import { replaceControlCharacters, stripTerminalSequences } from "@earendil-works/pi-tui";
 import type { ToolLayoutItem } from "../../core/extensions/types.ts";
-import { formatReadLineRange, str } from "../../core/tools/render-utils.ts";
+import { displayPath, fields, formatReadLineRange, oneLine, str } from "../../core/tools/render-utils.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
-import { getCwdRelativePath, shortenHomePath } from "../../utils/paths.ts";
 
 interface ReadRange {
 	path: string;
@@ -15,19 +13,6 @@ export type Exploration =
 	| { kind: "read"; target: string; range?: ReadRange }
 	| { kind: "list"; target: string }
 	| { kind: "search"; query: string; path: string };
-
-// Tool arguments and details can come from arbitrary extensions and saved sessions.
-export function fields(value: unknown): Record<string, unknown> {
-	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
-}
-
-export function oneLine(value: string): string {
-	return replaceControlCharacters(stripTerminalSequences(value));
-}
-
-export function displayPath(path: string, cwd: string): string {
-	return oneLine(getCwdRelativePath(path, cwd) ?? shortenHomePath(path));
-}
 
 /** Only a direct read is unambiguous before argument completion. Keep exceptional results visible. */
 export function describeExploration(item: ToolLayoutItem): Exploration | undefined {

@@ -13,6 +13,7 @@ import {
 	ShellTimeoutError,
 } from "../core/tools/bash.ts";
 import type { OutputDelta } from "../core/tools/output-accumulator.ts";
+import { fields } from "../core/tools/render-utils.ts";
 import { renderShellOutput, shellCall } from "../core/tools/renderers/bash.ts";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../core/tools/truncate.ts";
 import { stripAnsi } from "../utils/ansi.ts";
@@ -55,7 +56,27 @@ export function createTaskBashExtension(options: { timeoutSeconds?: number } = {
 				const spawn = resolveSpawnContext(args.command, ctx.cwd, { commandPrefix: shellCommandPrefix }, ctx);
 				return runBash(spawn, shellPath, options.timeoutSeconds, ctx);
 			},
-			...withTaskRenderers({ renderCall: shellCall("$"), renderOutput: renderShellOutput }),
+			...withTaskRenderers({
+				renderCall: shellCall("$"),
+				renderOutput(result, theme, context) {
+					// Remove only our final status line. The command itself can print identical text.
+					const { from, to } = fields(result.details);
+					const [block] = result.content;
+					if (
+						!context.expanded &&
+						!context.isPartial &&
+						!context.isError &&
+						typeof from === "number" &&
+						typeof to === "number" &&
+						result.content.length === 1 &&
+						block.type === "text"
+					) {
+						const text = block.text.replace(/(?:^|\n)Command exited with code 0$/, "");
+						return renderShellOutput({ ...result, content: [{ type: "text", text }] }, theme, context);
+					}
+					return renderShellOutput(result, theme, context);
+				},
+			}),
 		});
 	};
 }

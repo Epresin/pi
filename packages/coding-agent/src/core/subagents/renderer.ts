@@ -3,14 +3,17 @@ import { Markdown, Text } from "@earendil-works/pi-tui";
 import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import { getMarkdownTheme } from "../../modes/interactive/theme/theme.ts";
 import { taskLabel, taskText, withTaskRenderers } from "../tasks/renderer.ts";
-import { getTextOutput, str } from "../tools/render-utils.ts";
+import { getTextOutput, renderToolPreview, str } from "../tools/render-utils.ts";
 
 export const subagentRenderers = withTaskRenderers({
 	renderCall(raw, theme, context) {
 		const args = raw as { prompt?: unknown; task_id?: unknown } | undefined;
 		const prompt = str(args?.prompt) ?? "";
 		const id = str(args?.task_id);
-		const title = theme.fg("toolTitle", theme.bold("subagent")) + (id ? theme.fg("muted", ` ${taskLabel(id)}`) : "");
+		// Both a receipt and a live instruction's acknowledgement already include the ID.
+		const showId = id && (context.expanded || context.isError || context.isPartial);
+		const title =
+			theme.fg("toolTitle", theme.bold("subagent")) + (showId ? theme.fg("muted", ` ${taskLabel(id)}`) : "");
 		if (context.expanded) {
 			return new Text(`${title}\n${theme.fg("toolOutput", prompt.split("\n").map(taskLabel).join("\n"))}`, 0, 0);
 		}
@@ -41,7 +44,8 @@ export const subagentRenderers = withTaskRenderers({
 		return taskText(result, theme, context);
 	},
 	renderOutput(result, theme, context) {
-		if (context.isError || !context.expanded) return taskText(result, theme, context);
-		return new Markdown(getTextOutput(result, context.showImages), 0, 0, getMarkdownTheme());
+		const text = getTextOutput(result, context.showImages).trimEnd();
+		if (context.expanded && !context.isError) return new Markdown(text, 0, 0, getMarkdownTheme());
+		return renderToolPreview(theme.fg(context.isError ? "error" : "toolOutput", text), theme, context, 4);
 	},
 });

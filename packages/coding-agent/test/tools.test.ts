@@ -537,7 +537,7 @@ describe("Coding Agent Tools", () => {
 			const missingFile = join(testDir, "missing-preview.txt");
 			const result = await computeEditsDiff(missingFile, [{ oldText: "hello", newText: "world" }], testDir);
 
-			expect(result).toEqual({ error: `Could not edit file: ${missingFile}. Error code: ENOENT.` });
+			expect(result).toEqual({ kind: "error", error: `Could not edit file: ${missingFile}. Error code: ENOENT.` });
 		});
 
 		it("should include EACCES in diff preview for unreadable files", async () => {
@@ -547,7 +547,10 @@ describe("Coding Agent Tools", () => {
 
 			const result = await computeEditsDiff(unreadableFile, [{ oldText: "hello", newText: "world" }], testDir);
 
-			expect(result).toEqual({ error: `Could not edit file: ${unreadableFile}. Error code: EACCES.` });
+			expect(result).toEqual({
+				kind: "error",
+				error: `Could not edit file: ${unreadableFile}. Error code: EACCES.`,
+			});
 		});
 	});
 

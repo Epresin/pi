@@ -90,7 +90,7 @@ describe("edit tool TUI rendering", () => {
 		const lines = (await readFile(filePath, "utf8")).trimEnd().split("\n");
 		const edits = createLargeEdits(lines);
 		const diff = await computeEditsDiff(filePath, edits, process.cwd());
-		if ("error" in diff) {
+		if (diff.kind === "error") {
 			throw new Error(diff.error);
 		}
 
@@ -163,7 +163,7 @@ describe("edit tool TUI rendering", () => {
 		const lines = (await readFile(filePath, "utf8")).trimEnd().split("\n");
 		const edits = createLargeEdits(lines).slice(0, 2);
 		const diff = await computeEditsDiff(filePath, edits, process.cwd());
-		if ("error" in diff) {
+		if (diff.kind === "error") {
 			throw new Error(diff.error);
 		}
 		await rm(filePath, { force: true });

@@ -1,25 +1,21 @@
 // Compose the same tool output with a live call, a frozen progress sample or a late notification.
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import {
-	type Component,
-	Container,
-	replaceControlCharacters,
-	stripTerminalSequences,
-	Text,
-} from "@earendil-works/pi-tui";
-import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
+import { type Component, Container, Text } from "@earendil-works/pi-tui";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { ToolRenderers } from "../extensions/types.ts";
-import { getTextOutput, toolTimerText } from "../tools/render-utils.ts";
+import { getTextOutput, renderToolPreview, oneLine as taskLabel, toolTimerText } from "../tools/render-utils.ts";
 import { taskReceipt } from "./transcript.ts";
 
 type NoticeRenderer = NonNullable<ToolRenderers["renderTaskNotice"]>;
 type DeliveryContext = Parameters<NoticeRenderer>[3];
-type BodyRenderer = (
-	output: AgentToolResult<unknown>,
-	theme: Theme,
-	context: DeliveryContext & { isPartial: boolean; lastComponent?: Component; timerText?: string },
-) => Component;
+export type TaskBodyContext = DeliveryContext & {
+	isPartial: boolean;
+	lastComponent?: Component;
+	timerText?: string;
+	durationMs?: number;
+	cwd?: string;
+};
+type BodyRenderer = (output: AgentToolResult<unknown>, theme: Theme, context: TaskBodyContext) => Component;
 
 /** Keep live state and timers on the original row. A receipt settles that row, not the work. */
 export function withTaskRenderers({
@@ -47,6 +43,8 @@ export function withTaskRenderers({
 				return renderOutput(result, theme, {
 					...deliveryContext(context),
 					...options,
+					cwd: context.cwd,
+					durationMs: context.durationMs,
 					lastComponent: context.lastComponent,
 					timerText,
 				});
@@ -85,9 +83,7 @@ export function renderDelivery(
 	return taskText(output, theme, context, kind === "progress" ? "end" : "start");
 }
 
-export function taskLabel(value: string): string {
-	return replaceControlCharacters(stripTerminalSequences(value));
-}
+export { taskLabel };
 
 /** Progress keeps the tail; answers and errors keep the beginning. Images belong to the native tool shell. */
 export function taskText(
@@ -103,13 +99,5 @@ export function taskText(
 		.split("\n")
 		.map((line) => theme.fg(color, line))
 		.join("\n");
-	if (context.expanded) return new Text(text, 0, 0);
-	return new VisualLinePreview({
-		text,
-		maxVisualLines: keep === "start" ? 8 : 5,
-		keep,
-		formatHint: (n) =>
-			theme.fg("muted", `… ${n} ${keep === "start" ? "more" : "earlier"} lines, `) +
-			context.keyHint("app.tools.expand", "to expand"),
-	});
+	return renderToolPreview(text, theme, context, keep === "start" ? 8 : 5, keep);
 }

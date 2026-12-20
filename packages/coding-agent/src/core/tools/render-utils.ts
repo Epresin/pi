@@ -1,11 +1,59 @@
 import { pathToFileURL } from "node:url";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import { getCapabilities, getImageDimensions, hyperlink, imageFallback } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	getCapabilities,
+	getImageDimensions,
+	hyperlink,
+	imageFallback,
+	replaceControlCharacters,
+	stripTerminalSequences,
+	Text,
+} from "@earendil-works/pi-tui";
+import { VisualLinePreview } from "../../modes/interactive/components/visual-truncate.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../utils/ansi.ts";
-import { resolvePath, shortenHomePath } from "../../utils/paths.ts";
+import { getCwdRelativePath, resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { sanitizeBinaryOutput } from "../../utils/shell.ts";
 import type { ToolRenderContext } from "../extensions/types.ts";
+
+// Arguments and details can be incomplete while streaming, replaced by hooks, or read from old sessions.
+export function fields(value: unknown): Record<string, unknown> {
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+export function oneLine(value: string): string {
+	return replaceControlCharacters(stripTerminalSequences(value));
+}
+
+export function displayPath(path: string, cwd?: string): string {
+	return oneLine((cwd ? getCwdRelativePath(path, cwd) : undefined) ?? shortenHomePath(path));
+}
+
+/** Limit styled text after wrapping. The expanded view always uses the original text. */
+export function renderToolPreview(
+	text: string,
+	theme: Theme,
+	context: Pick<ToolRenderContext, "expanded" | "keyHint" | "keyText">,
+	maxVisualLines: number,
+	keep: "start" | "end" = "start",
+): Component {
+	if (context.expanded || !text) return new Text(text, 0, 0);
+	return new VisualLinePreview({
+		text,
+		maxVisualLines,
+		keep,
+		formatHint: (hidden) => {
+			const hint = context.keyText("app.tools.expand")
+				? context.keyHint("app.tools.expand", "to expand")
+				: "expand for details";
+			return theme.fg(
+				"muted",
+				`... (${hidden} ${keep === "start" ? "more" : "earlier"} ${hidden === 1 ? "line" : "lines"}, ${hint})`,
+			);
+		},
+	});
+}
 
 export function shortenPath(path: unknown): string {
 	if (typeof path !== "string") return "";

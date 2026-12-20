@@ -30,6 +30,15 @@ export default function (pi: ExtensionAPI) {
 
 Layouts do not alter saved history, model input, HTML exports or tool execution. `builtin:codex-ui` uses this interface. Disable it to test your layout against Pi's defaults. SDK hosts can opt in with `createCodexUiExtension()`.
 
+## Single-call previews
+
+Keep a tool's summary in its own `renderCall` and `renderResult`, not in the layout. The same preview then works inside Pi's ordinary box, inside a compact row, and on replay. Use `context.expanded` for the full view. The HTML exporter renders both views independently, including the call arguments.
+
+- `web_run` shows the first action and the count of additional operations, not the page body. Expand to see the request and response. Errors remain visible.
+- Bash previews the first three screen lines of the command and the last five of its output. A successful task's generated exit line is hidden only while collapsed.
+- `write` shows the line count, byte size and up to three screen lines. `edit` keeps small diffs intact and shows change counts and up to eight changed lines for larger diffs.
+- Codemode shows up to three nested actions, prioritizing unsuccessful or running calls and file mutations. Pure scripts preview their output. Expand the original call for the script and the result row for its retained output.
+
 ## Background tasks
 
 Use `item.task` for decoration. Leave `item.component` in place to keep the native prompt, progress and result previews. Don't parse the model's receipt text or notification XML.
@@ -41,3 +50,5 @@ Use `item.task` for decoration. Leave `item.component` in place to keep the nati
 Keep the tool's `renderTaskNotice` when wrapping `next()`. It draws the tool-specific body of a progress sample or final result without restarting the original timer. A timeout can show progress from several tools; a wake-up does not consume the notification. An explicit `registerMessageRenderer` for `task-input` or `task-result` takes precedence over the native notification row.
 
 The compact layout groups direct reads from the first argument delta and merges adjacent or overlapping ranges of the same file. Expanding a group shows each original call. Shell commands are classified only after their arguments are complete.
+
+When `wait` times out with several tasks, each ordinary progress sample gets one line. Input requests and images keep their own presentation. Expanding the wait shows the underlying samples without consuming any more output.

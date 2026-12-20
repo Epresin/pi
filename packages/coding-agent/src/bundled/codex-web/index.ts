@@ -4,6 +4,7 @@ import { setCodexAuthHeaders } from "@earendil-works/pi-ai/utils/openai-codex";
 import { type Static, type TSchema, Type } from "typebox";
 import type { ExtensionFactory, ExtensionToolContext, InlineExtension } from "../../core/extensions/types.ts";
 import { defaultModelPerProvider } from "../../core/model-resolver.ts";
+import { webRenderers } from "./renderer.ts";
 
 const provider = "openai-codex";
 const searchEndpoint = "https://chatgpt.com/backend-api/codex/alpha/search";
@@ -64,6 +65,7 @@ export function createWebRunExtension(): ExtensionFactory {
 		pi.registerTool({
 			name: "web_run",
 			label: "Web",
+			...webRenderers,
 			defaultActive: false,
 			available: ({ modelRegistry }) => modelRegistry.isUsingOAuth({ provider }),
 			annotations: { readOnlyHint: true, openWorldHint: true },

@@ -6,7 +6,6 @@
  */
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import type { Component } from "@earendil-works/pi-tui";
 import { keyHint, keyText } from "../../modes/interactive/components/keybinding-hints.ts";
 import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { ToolRenderContext, ToolRenderers } from "../extensions/types.ts";
@@ -57,64 +56,47 @@ function trimRenderedResultLines(lines: readonly string[]): string[] {
 export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRenderer {
 	const { getToolRenderers, theme, cwd, width = 100 } = deps;
 
-	const renderedCallComponents = new Map<string, Component>();
-	const renderedResultComponents = new Map<string, Component>();
-	const renderedStates = new Map<string, any>();
-	const renderedArgs = new Map<string, unknown>();
-
-	const getState = (toolCallId: string): any => {
-		let state = renderedStates.get(toolCallId);
-		if (!state) {
-			state = {};
-			renderedStates.set(toolCallId, state);
-		}
-		return state;
-	};
-
-	const createRenderContext = (
-		toolCallId: string,
-		lastComponent: Component | undefined,
-		expanded: boolean,
-		isPartial: boolean,
-		isError: boolean,
-	): ToolRenderContext => {
+	// Two independent static views share state between call and result, never across expansion modes.
+	const calls = new Map<string, { collapsed: ToolRenderContext; expanded: ToolRenderContext }>();
+	const createRenderContext = (toolCallId: string, args: unknown, expanded: boolean): ToolRenderContext => {
 		return {
-			args: renderedArgs.get(toolCallId),
+			args,
 			toolCallId,
 			invalidate: () => {},
-			lastComponent,
-			state: getState(toolCallId),
+			lastComponent: undefined,
+			state: {},
 			cwd,
-			executionStarted: true,
+			executionStarted: false,
 			argsComplete: true,
-			isPartial,
+			isPartial: false,
 			expanded,
 			showImages: false,
-			isError,
+			isError: false,
 			durationMs: undefined,
 			outputPad: 1,
-			keyText,
-			keyHint,
+			keyText: (binding) => (binding === "app.tools.expand" ? "click" : keyText(binding)),
+			keyHint: (binding, description) =>
+				binding === "app.tools.expand" ? `click ${description}` : keyHint(binding, description),
 		};
 	};
 
 	return {
 		renderCall(toolCallId: string, toolName: string, args: unknown): string | undefined {
 			try {
-				renderedArgs.set(toolCallId, args);
+				const contexts = {
+					collapsed: createRenderContext(toolCallId, args, false),
+					expanded: createRenderContext(toolCallId, args, true),
+				};
+				calls.set(toolCallId, contexts);
 				const toolDef = getToolRenderers(toolName);
 				if (!toolDef?.renderCall) {
 					return undefined;
 				}
 
-				const component = toolDef.renderCall(
-					args,
-					theme,
-					createRenderContext(toolCallId, renderedCallComponents.get(toolCallId), false, true, false),
-				);
-				renderedCallComponents.set(toolCallId, component);
-				const lines = component.render(width);
-				return ansiLinesToHtml(lines);
+				const collapsed = ansiLinesToHtml(toolDef.renderCall(args, theme, contexts.collapsed).render(width));
+				const expanded = ansiLinesToHtml(toolDef.renderCall(args, theme, contexts.expanded).render(width));
+				if (!expanded || expanded === collapsed) return collapsed;
+				return `<details><summary>${collapsed || "Show arguments"}</summary>${expanded}</details>`;
 			} catch {
 				// On error, return undefined so HTML export can fall back to structured result rendering
 				return undefined;
@@ -129,6 +111,8 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 			isError: boolean,
 		): { collapsed?: string; expanded?: string } | undefined {
 			try {
+				const contexts = calls.get(toolCallId);
+				calls.delete(toolCallId);
 				const toolDef = getToolRenderers(toolName);
 				if (!toolDef?.renderResult) {
 					return undefined;
@@ -147,9 +131,8 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 					agentToolResult,
 					{ expanded: false, isPartial: false },
 					theme,
-					createRenderContext(toolCallId, renderedResultComponents.get(toolCallId), false, false, isError),
+					{ ...(contexts?.collapsed ?? createRenderContext(toolCallId, undefined, false)), isError },
 				);
-				renderedResultComponents.set(toolCallId, collapsedComponent);
 				const collapsed = ansiLinesToHtml(trimRenderedResultLines(collapsedComponent.render(width)));
 
 				// Render expanded
@@ -157,13 +140,14 @@ export function createToolHtmlRenderer(deps: ToolHtmlRendererDeps): ToolHtmlRend
 					agentToolResult,
 					{ expanded: true, isPartial: false },
 					theme,
-					createRenderContext(toolCallId, renderedResultComponents.get(toolCallId), true, false, isError),
+					{ ...(contexts?.expanded ?? createRenderContext(toolCallId, undefined, true)), isError },
 				);
-				renderedResultComponents.set(toolCallId, expandedComponent);
 				const expanded = ansiLinesToHtml(trimRenderedResultLines(expandedComponent.render(width)));
 
 				return {
-					...(collapsed && collapsed !== expanded ? { collapsed } : {}),
+					...(collapsed !== expanded
+						? { collapsed: collapsed || '<div class="ansi-line">Show output</div>' }
+						: {}),
 					expanded,
 				};
 			} catch {

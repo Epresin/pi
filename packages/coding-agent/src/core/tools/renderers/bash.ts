@@ -7,14 +7,14 @@
  */
 
 import { type Component, Container, Spacer, Text } from "@earendil-works/pi-tui";
-import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
 import { VisualLinePreview } from "../../../modes/interactive/components/visual-truncate.ts";
 import type { Theme } from "../../../modes/interactive/theme/theme.ts";
-import type { ToolRenderers, ToolRenderResultOptions } from "../../extensions/types.ts";
+import type { ToolRenderContext, ToolRenderers, ToolRenderResultOptions } from "../../extensions/types.ts";
 import type { BashToolDetails } from "../bash.ts";
 import {
 	getTextOutput,
 	invalidArgText,
+	renderToolPreview,
 	startToolTimer,
 	str,
 	type ToolRenderResultLike,
@@ -22,6 +22,7 @@ import {
 } from "../render-utils.ts";
 import { DEFAULT_MAX_BYTES, formatSize } from "../truncate.ts";
 
+const COMMAND_PREVIEW_LINES = 3;
 const BASH_PREVIEW_LINES = 5;
 export const BASH_UPDATE_THROTTLE_MS = 100;
 function formatShellCall(raw: unknown, prompt: string, theme: Theme): string {
@@ -37,7 +38,11 @@ function formatShellCall(raw: unknown, prompt: string, theme: Theme): string {
 export function renderShellOutput(
 	result: ToolRenderResultLike<unknown>,
 	theme: Theme,
-	options: ToolRenderResultOptions & { showImages: boolean; lastComponent?: Component; timerText?: string },
+	options: ToolRenderResultOptions &
+		Pick<ToolRenderContext, "keyText" | "keyHint" | "showImages" | "isError"> & {
+			lastComponent?: Component;
+			timerText?: string;
+		},
 ): Container {
 	const component = (options.lastComponent as Container | undefined) ?? new Container();
 	component.clear();
@@ -59,24 +64,10 @@ export function renderShellOutput(
 	if (output) {
 		const styledOutput = output
 			.split("\n")
-			.map((line) => theme.fg("toolOutput", line))
+			.map((line) => theme.fg(options.isError ? "error" : "toolOutput", line))
 			.join("\n");
-
-		if (options.expanded) {
-			component.addChild(new Text(`\n${styledOutput}`, 0, 0));
-		} else {
-			component.addChild(new Spacer(1));
-			component.addChild(
-				new VisualLinePreview({
-					text: styledOutput,
-					maxVisualLines: BASH_PREVIEW_LINES,
-					keep: "end",
-					formatHint: (hidden) =>
-						theme.fg("muted", `... (${hidden} earlier lines,`) +
-						` ${keyHint("app.tools.expand", "to expand")}${theme.fg("muted", ")")}`,
-				}),
-			);
-		}
+		if (options.expanded) component.addChild(new Spacer(1));
+		component.addChild(renderToolPreview(styledOutput, theme, options, BASH_PREVIEW_LINES, "end"));
 	}
 
 	if (truncation?.truncated || fullOutputPath || fullOutputError) {
@@ -98,7 +89,7 @@ export function renderShellOutput(
 		component.addChild(new Text(`\n${theme.fg("warning", `[${warnings.join(". ")}]`)}`, 0, 0));
 	}
 
-	if (options.timerText) component.addChild(new Text(`\n${theme.fg("muted", options.timerText)}`, 0, 0));
+	if (options.timerText) component.addChild(new Text(theme.fg("muted", options.timerText), 0, 0));
 	component.invalidate();
 	return component;
 }
@@ -106,9 +97,15 @@ export function renderShellOutput(
 export function shellCall(prompt: string): NonNullable<ToolRenderers["renderCall"]> {
 	return (args, theme, context) => {
 		startToolTimer(context);
-		const text = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
-		text.setText(formatShellCall(args, prompt, theme));
-		return text;
+		const text = formatShellCall(args, prompt, theme);
+		if (context.expanded) return new Text(text, 0, 0);
+		// A long command and its output can both be folded. Leave the key hint to the output.
+		return new VisualLinePreview({
+			text,
+			maxVisualLines: COMMAND_PREVIEW_LINES,
+			keep: "start",
+			formatHint: (hidden) => theme.fg("muted", `… ${hidden} more command ${hidden === 1 ? "line" : "lines"}`),
+		});
 	};
 }
 
