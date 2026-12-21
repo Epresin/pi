@@ -291,6 +291,54 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Next task filter"
     },
+    "app.usage.view": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Cycle usage dashboard views"
+    },
+    "app.usage.previousPeriod": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Previous usage period"
+    },
+    "app.usage.nextPeriod": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Next usage period"
+    },
+    "app.usage.metric": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Cycle usage graph metrics"
+    },
+    "app.usage.group": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Cycle usage graph groupings"
+    },
+    "app.usage.cumulative": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Toggle cumulative usage graph"
+    },
+    "app.usage.filter": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Filter usage by provider or model"
+    },
+    "app.usage.hide": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Hide the selected usage provider"
+    },
+    "app.usage.reset": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Reset filters in the current usage view"
+    },
+    "app.usage.toggle": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Toggle a usage graph series or expand a provider"
+    },
+    "app.usage.export": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Export the current usage view"
+    },
+    "app.usage.close": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Close the usage dashboard"
+    },
     "app.tree.foldOrUp": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Fold tree branch or move up"

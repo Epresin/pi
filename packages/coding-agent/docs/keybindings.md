@@ -155,6 +155,25 @@ In `/tasks`, use the selection keys to move, open an available viewer or go back
 | `app.tasks.nextFilter` | `right` | Select the next tool filter |
 | `app.tasks.cancel` | `x` | Request cancellation of the selected running task, including from its viewer |
 
+### Usage dashboard
+
+In [`/usage`](usage.md#review-usage-across-sessions), the selection keys move, confirm, cancel and page through long reports. While editing a filter, `Enter` keeps it and `Esc` clears it.
+
+| Keybinding id | Default | Description |
+|---|---|---|
+| `app.usage.view` | `v` | Cycle Graphs, Table and Insights |
+| `app.usage.previousPeriod` | `shift+tab`, `left` | Previous period |
+| `app.usage.nextPeriod` | `tab`, `right` | Next period |
+| `app.usage.metric` | `m` | Cycle graph metrics |
+| `app.usage.group` | `g` | Cycle graph groupings |
+| `app.usage.cumulative` | `c` | Toggle cumulative graph |
+| `app.usage.filter` | `/` | Filter the table by provider or model |
+| `app.usage.hide` | `x` | Hide the selected provider |
+| `app.usage.reset` | `a` | Reset filters in this view |
+| `app.usage.toggle` | `space` | Toggle a graph series or expand a provider, like `tui.select.confirm` |
+| `app.usage.export` | `e` | Export the current view |
+| `app.usage.close` | `q` | Close the dashboard, like `tui.select.cancel` |
+
 ### Models and Thinking
 
 | Keybinding id | Default | Description |

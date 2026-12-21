@@ -246,6 +246,7 @@ export type ReadonlySessionManager = Pick<
 	SessionManager,
 	| "getCwd"
 	| "getSessionDir"
+	| "getCustomSessionDir"
 	| "getSessionId"
 	| "getSessionFile"
 	| "getLeafId"

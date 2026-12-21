@@ -2,6 +2,7 @@
 export { createCodexUiExtension } from "./bundled/codex-ui/index.ts";
 export { createWebRunExtension } from "./bundled/codex-web/index.ts";
 export { createOpenAIContextExtension } from "./bundled/openai-context/index.ts";
+export { createUsageExtension } from "./bundled/usage/index.ts";
 
 export { type Args, parseArgs } from "./cli/args.ts";
 

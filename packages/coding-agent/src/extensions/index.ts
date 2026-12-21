@@ -1,6 +1,7 @@
 import { codexUiExtension } from "../bundled/codex-ui/index.ts";
 import { codexWebExtension } from "../bundled/codex-web/index.ts";
 import { openAIContextExtension } from "../bundled/openai-context/index.ts";
+import { usageExtension } from "../bundled/usage/index.ts";
 import type { InlineExtension } from "../core/extensions/types.ts";
 import { createToolDefinition } from "../core/tools/index.ts";
 import codemodeExtension from "./codemode/index.ts";
@@ -35,6 +36,7 @@ export const builtInExtensions: InlineExtension[] = [
 	openAIContextExtension,
 	{ name: "llama.cpp", factory: llamaExtension, builtin: true },
 	// An extension with a conflicting tool or command replaces the entire built-in extension.
+	usageExtension,
 	fileTool("read"),
 	fileTool("edit"),
 	fileTool("write"),

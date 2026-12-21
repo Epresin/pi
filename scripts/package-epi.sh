@@ -21,7 +21,8 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 pkg="$stage/epi-$tag"
 mkdir -p "$pkg/dist/modes/interactive" "$pkg/dist/core" "$pkg/node_modules/@silvia-odwyer" "$stage/home"
-cp packages/coding-agent/package.json "$pkg/"
+cp LICENSE packages/coding-agent/package.json "$pkg/"
+cp -R packages/coding-agent/THIRD_PARTY_NOTICES "$pkg/"
 # Archive only tracked references, not dependencies installed in example workspaces.
 git archive HEAD:packages/coding-agent README.md CHANGELOG.md docs examples | tar -xf - -C "$pkg"
 cp -R packages/coding-agent/dist/bundle "$pkg/dist/"
@@ -35,7 +36,7 @@ chmod +x "$pkg/dist/bundle/cli.js"
     cd "$pkg"
     export HOME="$stage/home" PI_CODING_AGENT_DIR="$stage/home/agent" PI_OFFLINE=1 PI_NO_LOCAL_LLM=1
     unset PI_PACKAGE_DIR NODE_PATH
-    for asset in README.md docs/codemode.md docs/skills.md docs/extensions.md examples/extensions/README.md examples/sdk/14-codemode-mcp.ts; do
+    for asset in LICENSE THIRD_PARTY_NOTICES/pi-usage-extension.txt README.md docs/codemode.md docs/skills.md docs/extensions.md examples/extensions/README.md examples/sdk/14-codemode-mcp.ts; do
         test -s "$asset" || { echo "Missing or empty asset: $asset" >&2; exit 1; }
     done
     node -e 'new WebAssembly.Module(require("node:fs").readFileSync(require.resolve("quickjs-wasi/quickjs.wasm")))'

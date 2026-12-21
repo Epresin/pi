@@ -68,6 +68,7 @@ CLI tool options override this setting for one invocation. `--tools` with only `
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `sessionDir` | string | Agent session directory | Session storage directory. Relative paths resolve from the working directory. `PI_CODING_AGENT_SESSION_DIR` and `--session-dir` override this setting. |
+| `usage-extension.exportDir` | string | `/tmp` or system temporary directory | Destination for [usage reports](usage.md#review-usage-across-sessions). User settings only. |
 | `sessionShareDestination` | `"auto" \| "gist" \| "radius"` | `"auto"` | Destination used by `/share`. `auto` uses Radius when authenticated and otherwise creates a GitHub gist. `gist` always uses a gist. `radius` requires Radius authentication and never falls back to a gist. |
 
 ### Compaction
@@ -165,7 +166,7 @@ Resource paths in user settings resolve from the agent directory. Paths in proje
 
 Resource arrays support glob exclusions with `!pattern`, exact inclusion with `+path`, and exact exclusion with `-path`. Pi loads resources listed in both user-level and project settings.
 
-The built-in extensions are named `builtin:mcp`, `builtin:llama.cpp`, `builtin:read`, `builtin:edit`, `builtin:write`, `builtin:bash`, `builtin:web-run`, `builtin:codemode`, `builtin:subagent`, `builtin:tool-search`, and [`builtin:codex-ui`](usage.md#follow-pis-work) in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
+The built-in extensions are named `builtin:mcp`, `builtin:llama.cpp`, `builtin:read`, `builtin:edit`, `builtin:write`, `builtin:bash`, `builtin:web-run`, `builtin:codemode`, `builtin:subagent`, `builtin:tool-search`, [`builtin:usage`](usage.md#review-usage-across-sessions), and [`builtin:codex-ui`](usage.md#follow-pis-work) in `extensions`. They load by default; `-builtin:mcp` disables one. A `+builtin:<name>` or `-builtin:<name>` entry in project settings overrides the user setting. `pi config` lists them under Built-in. `--no-extensions` disables them too, and `-e builtin:<name>` loads one explicitly.
 
 ## Updates and warnings
 

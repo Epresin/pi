@@ -150,6 +150,8 @@ For [subagents](cli.md#subagents), add `createSubagentExtension()` to `extension
 
 For [web search](cli.md#web-search), add `createWebRunExtension()` to `extensionFactories` and enable `web_run` in `tools`. The extension uses the session's `openai-codex` OAuth credentials independently of the chat provider. It does not create tasks.
 
+For the terminal [usage dashboard](usage.md#review-usage-across-sessions), add `createUsageExtension()` to `extensionFactories`. It registers only `/usage`, not a model tool. `ctx.sessionManager.getCustomSessionDir()` returns the configured session directory, or `undefined` for Pi's default per-project storage.
+
 <a id="codemode-mcp"></a>
 
 The CLI loads `codemode`, `tool_search`, and MCP as built-in extensions. SDK sessions do not; add `createCodemodeExtension()`, `createToolSearchExtension()`, and `createMcpExtension()` to the `extensionFactories` of `DefaultResourceLoader`. `codemode` and `tool_search` are registered inactive: enable them through the `defaultTools` setting (`["+codemode", "+tool_search"]` keeps the other default tools), or let the MCP extension activate them: `codemode` for servers with `codemode` exposure, `tool_search` for servers with `deferred` exposure. The MCP extension connects its servers on `session_start`, so call `session.bindExtensions()`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).

@@ -81,6 +81,20 @@ Use `/tree`, `/fork`, or `/clone` when you want to explore another approach with
 
 After leaving Pi, run `pi --continue` from the same folder to resume its most recent session.
 
+## Review usage across sessions
+
+Run `/usage` in the terminal to see a snapshot of saved sessions across projects. It starts on the all-time graph. Switch periods with `Tab` or the arrow keys and views with `v`. Use `PageUp` and `PageDown` for long reports. `Esc` cancels a scan or closes the dashboard.
+
+- **Graphs:** `m` cycles cost, fresh tokens, messages and reasoning tokens. `g` groups by provider, model, thinking level or total. `c` switches between cumulative and per-period values. Select a line in the legend with `Up`/`Down` and toggle it with `Enter`.
+- **Table:** `Enter` expands a provider. `/` filters providers and models, `x` hides a provider, and `a` clears filters. Totals follow the visible rows. `Tokens` counts input, output and cache writes. Unlike `/session`, it excludes cache reads. `Cache` includes reads and writes.
+- **Insights:** Review project costs, long contexts and possible cache misses. These are estimates from local records, not a subscription balance or network traffic measurements.
+
+The dashboard counts standalone [usage entries](session-format.md#usageentry), including subagents and cache warming, under the recorded model without adding assistant messages. Forked copies of those entries count once. Opening the dashboard does not call a model or add a message to the conversation.
+
+The first scan reads local session files and caches accounting metadata in `<agent-dir>/usage-extension-cache.json`. Subsequent scans reparse only new or changed files. Press `e` to export the current view as CSV (graphs or table) or JSON (insights). Files go to `/tmp` or the system temporary directory unless you set `"usage-extension": { "exportDir": "~/Downloads" }` in your user settings. Insights can include project names.
+
+EPI bundles [@tmustier/pi-usage-extension 0.10.2](https://github.com/tmustier/pi-extensions/tree/f23ac467240c5517bcfd9f3db061032765074974/usage-extension) with the [usage-entry fix](https://github.com/tmustier/pi-extensions/pull/152) and Pi [keybindings](keybindings.md#usage-dashboard). Disable `builtin:usage` in `pi config` if you prefer another implementation. An external extension registering `/usage` takes precedence.
+
 ## Run a terminal command
 
 Prefix a command with `!` to run it and include its output in the conversation:
