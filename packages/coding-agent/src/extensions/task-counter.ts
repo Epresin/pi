@@ -2,15 +2,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { type Static, Type } from "typebox";
 import { defineTool, type ExtensionAPI } from "../core/extensions/types.ts";
-import {
-	clampTaskWaitMs,
-	TASK_WAIT_MS,
-	type TaskAction,
-	type TaskWork,
-	type ToolTasks,
-} from "../core/tasks/runtime.ts";
+import type { TaskAction, TaskWork, ToolTasks } from "../core/tasks/runtime.ts";
 
-const DEFAULT_WAIT_MS = 10_000;
+const INITIAL_WAIT_MS = { min: 5_000, default: 10_000, max: 300_000 } as const;
 const counter = Type.Object(
 	{
 		count: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Last number, default 5." })),
@@ -28,7 +22,7 @@ const counter = Type.Object(
 		wait_ms: Type.Optional(
 			Type.Integer({
 				minimum: 0,
-				description: `Initial wait in ms. Default ${DEFAULT_WAIT_MS}; clamped to ${TASK_WAIT_MS.min}–${TASK_WAIT_MS.max}. Returns the result as soon as ready, or a receipt if still running.`,
+				description: `Initial wait in ms. Default ${INITIAL_WAIT_MS.default}; clamped to ${INITIAL_WAIT_MS.min}–${INITIAL_WAIT_MS.max}. Returns the result as soon as ready, or a receipt if still running.`,
 			}),
 		),
 	},
@@ -75,8 +69,13 @@ export default function taskCounter(pi: ExtensionAPI): void {
 	pi.registerTool(send);
 }
 
-function runCounter({ count = 5, interval_ms = 100, pause_at, wait_ms = DEFAULT_WAIT_MS }: Count, tasks: ToolTasks) {
+function runCounter(
+	{ count = 5, interval_ms = 100, pause_at, wait_ms = INITIAL_WAIT_MS.default }: Count,
+	tasks: ToolTasks,
+) {
 	if (pause_at !== undefined && pause_at > count) throw new Error("pause_at exceeds count");
+	if (!Number.isSafeInteger(wait_ms) || wait_ms < 0) throw new Error("Invalid task wait duration");
+	const yieldMs = Math.min(INITIAL_WAIT_MS.max, Math.max(INITIAL_WAIT_MS.min, wait_ms));
 	const numbers: number[] = [];
 	let seen = 0;
 	const actions: Record<string, TaskAction> = {};
@@ -126,7 +125,7 @@ function runCounter({ count = 5, interval_ms = 100, pause_at, wait_ms = DEFAULT_
 		};
 	}
 
-	return tasks.run<number[]>({ yieldMs: clampTaskWaitMs(wait_ms) }, (work) => ({
+	return tasks.run<number[]>({ yieldMs }, (work) => ({
 		done: run(work),
 		actions,
 		progress,

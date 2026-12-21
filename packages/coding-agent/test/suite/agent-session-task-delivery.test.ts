@@ -10,13 +10,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { convertToLlm } from "../../src/core/messages.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
-import type { TaskStarter, TaskWork } from "../../src/core/tasks/runtime.ts";
+import { TASK_WAIT_TIMEOUT_MS, type TaskStarter, type TaskWork } from "../../src/core/tasks/runtime.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 import { expireWait, inspectTasks, text } from "./task-fixtures.ts";
 
 const job = () => fauxToolCall("job", {}, { id: "reused" });
 const cancel = (taskId: string) => fauxToolCall("cancel", { task_id: taskId }, { id: "reused" });
-const wait = () => fauxToolCall("wait", { wait_ms: 5_000 }, { id: "reused" });
+const wait = () => fauxToolCall("wait", {}, { id: "reused" });
 const answer = () => fauxAssistantMessage("ok");
 
 function notices(h: Harness) {
@@ -381,9 +381,12 @@ describe("session-wide waiting", () => {
 			(pi) => signalWait(pi, waiting.resolve),
 		);
 		await batch(job(), job());
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const turn = batch(wait());
 		await waiting.promise;
 		await setImmediate();
+		await vi.advanceTimersByTimeAsync(154_000);
+		expect(replies(h, "wait")).toEqual([]);
 		second.done.resolve("second finished");
 		await turn;
 		expect(h.faux.state.callCount).toBe(4);
@@ -459,9 +462,9 @@ describe("session-wide waiting", () => {
 		try {
 			const first = batch(wait());
 			await setImmediate();
-			await vi.advanceTimersByTimeAsync(5000);
+			await vi.advanceTimersByTimeAsync(TASK_WAIT_TIMEOUT_MS);
 			await first;
-			expect(replies(h, "wait")[0]).toContain("Wait timed out after 5000 ms. 0 running, 1 finishing.");
+			expect(replies(h, "wait")[0]).toContain("Wait timed out after 300000 ms. 0 running, 1 finishing.");
 			expect(replies(h, "wait")[0]).toContain("notification pending");
 			expect(replies(h, "wait")[0]).not.toContain("unprocessed");
 			expect(notices(h)).toEqual([]);
@@ -876,7 +879,7 @@ describe("interruption and recovery", () => {
 			]);
 			const turn = h.session.prompt(deliverAs);
 			await setImmediate();
-			await vi.advanceTimersByTimeAsync(5000);
+			await vi.advanceTimersByTimeAsync(TASK_WAIT_TIMEOUT_MS);
 			await turn;
 			expect(getToolResult(h, "wait").details).toMatchObject({
 				reason: deliverAs === "steer" ? "interrupted" : "timeout",
@@ -952,7 +955,7 @@ describe("foreground cancellation", () => {
 			expect(replies(h, "cancel")[0]).toContain("Cleanup could not be confirmed within 60 seconds");
 			const waiting = batch(wait());
 			await setImmediate();
-			await vi.advanceTimersByTimeAsync(5000);
+			await vi.advanceTimersByTimeAsync(TASK_WAIT_TIMEOUT_MS);
 			await waiting;
 			expect(replies(h, "wait").at(-1)).toContain(`${taskId} (job) stopping`);
 			expect(progress).toHaveBeenCalledTimes(1);

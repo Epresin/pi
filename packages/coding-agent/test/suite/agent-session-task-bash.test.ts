@@ -103,7 +103,7 @@ async function finishWhileWaiting() {
 	const unsubscribe = h.session.subscribe((e) => {
 		if (e.type === "tool_execution_start" && e.toolName === "wait") waiting.resolve();
 	});
-	const pending = call("wait", { wait_ms: 5000 });
+	const pending = call("wait", {});
 	await waiting.promise;
 	unsubscribe();
 	writeFileSync(join(h.tempDir, "release"), "");
@@ -247,7 +247,7 @@ describe("Bash output and lifetime", () => {
 		expect(outputs).toHaveLength(0);
 		writeFileSync(join(h.tempDir, "next"), "");
 		await vi.waitFor(() => expect(existsSync(join(h.tempDir, "sent"))).toBe(true));
-		const wait = () => call("wait", { wait_ms: 5000 });
+		const wait = () => call("wait", {});
 		expect((await expireWait(wait)).isError).toBe(true);
 		const progress = getMessageText(await expireWait(wait));
 		expect(progress).toContain(`${task_id} (bash) running; elapsed`);
@@ -504,7 +504,7 @@ describe("Bash in Codemode", () => {
 				h.eventsOfType("tool_execution_update").some((e) => getMessageText(e.partialResult).includes("first")),
 			).toBe(true),
 		);
-		const progress = getMessageText(await expireWait(() => call("wait", { wait_ms: 5000 })));
+		const progress = getMessageText(await expireWait(() => call("wait", {})));
 		expect(progress).toContain("(parent) running");
 		expect(progress).not.toMatch(/bash|first/);
 		expect(await finishWhileWaiting()).toContain("parent finished");

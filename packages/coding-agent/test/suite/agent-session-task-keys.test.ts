@@ -274,7 +274,7 @@ describe("reusing a task ID", () => {
 		for (let run = 1; run <= 2; run++) {
 			const receipt = await batch(fauxToolCall("fixed", { background: true }));
 			expect(getMessageText(receipt)).toContain(`run ${run}, sample 0`);
-			const reply = await expireWait(() => batch(fauxToolCall("wait", { wait_ms: 5000 })));
+			const reply = await expireWait(() => batch(fauxToolCall("wait", {})));
 			expect(getMessageText(reply)).toContain(ids[0]);
 			expect(getMessageText(reply)).toContain(`run ${run}, sample 1`);
 			expect(getMessageText(reply)).toContain("fixed.end");

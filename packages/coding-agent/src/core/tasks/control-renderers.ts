@@ -5,14 +5,10 @@ import type { Theme } from "../../modes/interactive/theme/theme.ts";
 import type { ToolRenderContext, ToolRenderers } from "../extensions/types.ts";
 import { formatToolDuration, str } from "../tools/render-utils.ts";
 import { renderDelivery, taskLabel, taskText } from "./renderer.ts";
-import { clampTaskWaitMs, TASK_WAIT_MS } from "./runtime.ts";
 import { cancelConfirmation, NOTIFICATION_AVAILABLE, type WaitSection, waitHeading } from "./transcript.ts";
 
-function waitCall(args: unknown, theme: Theme): string {
-	const value = (args as { wait_ms?: unknown } | undefined)?.wait_ms ?? TASK_WAIT_MS.default;
-	const ms =
-		typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? clampTaskWaitMs(value) : undefined;
-	return theme.fg("toolTitle", theme.bold("wait")) + theme.fg("muted", ms === undefined ? " …" : ` ${ms / 1000}s`);
+function waitCall(theme: Theme): string {
+	return theme.fg("toolTitle", theme.bold("wait"));
 }
 
 function cancelCall(args: unknown, theme: Theme): string {
@@ -37,12 +33,12 @@ function progressLine(label: string, progress: Component, theme: Theme): Compone
 }
 
 export const waitRenderers: ToolRenderers = {
-	renderCall(args, theme, context) {
-		return new Text(inline(context) ? "" : waitCall(args, theme), 0, 0);
+	renderCall(_args, theme, context) {
+		return new Text(inline(context) ? "" : waitCall(theme), 0, 0);
 	},
 	renderResult(result, _options, theme, context) {
 		const view = new Container();
-		const prefix = inline(context) ? waitCall(context.args, theme) : "";
+		const prefix = inline(context) ? waitCall(theme) : "";
 		const { reason, waitMs, running, finishing, sections } = (result.details ?? {}) as Record<string, unknown>;
 		const first = result.content[0];
 		if (!context.isError && first?.type === "text") {

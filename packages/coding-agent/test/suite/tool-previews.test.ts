@@ -263,26 +263,26 @@ describe.each(["native", "compact"] as const)("%s tool previews", (style) => {
 	});
 
 	it("uses one row per running task in a multi-wait but never cuts off an input request", () => {
-		const call = row("wait", { wait_ms: 30000 });
-		const blocks = content(waitHeading(30000, 4, 0));
+		const call = row("wait", {});
+		const blocks = content(waitHeading(300_000, 4, 0));
 		const sections: WaitSection[] = [];
 		for (let i = 0; i < 4; i++) {
 			const id = `task_${String(i).repeat(16)}`;
-			const heading = `Task ${id} (bash) running; elapsed 1m 0s`;
+			const heading = `Task ${id} (bash) running; elapsed 6m 0s`;
 			sections.push({
 				index: blocks.length,
 				heading,
 				tool: "bash",
 				taskId: id,
 				status: "running",
-				elapsedMs: 60000,
+				elapsedMs: 360_000,
 				needsInput: false,
 			});
 			blocks.push(...content(heading, `hidden-first\n${"step\n".repeat(8)}end-${i}`));
 		}
 		const result = {
 			content: blocks,
-			details: { kind: "task-progress", reason: "timeout", waitMs: 30000, running: 4, finishing: 0, sections },
+			details: { kind: "task-progress", reason: "timeout", waitMs: 300_000, running: 4, finishing: 0, sections },
 			isError: false,
 		};
 		call.updateResult(result);

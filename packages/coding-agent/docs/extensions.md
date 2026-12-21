@@ -1923,7 +1923,7 @@ const all = pi.getAllTools();
 // all = [{
 //   name: "wait",
 //   description: "Wait for any background task to finish or request input. ...",
-//   parameters: { type: "object", properties: { wait_ms: { type: "integer", ... } }, additionalProperties: false },
+//   parameters: { type: "object", properties: {}, additionalProperties: false },
 //   exposure: "model-only",
 //   sourceInfo: { path: "builtin:wait", source: "builtin", scope: "temporary", origin: "top-level" }
 // }, ...]

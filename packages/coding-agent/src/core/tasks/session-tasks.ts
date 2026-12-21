@@ -13,10 +13,10 @@ import { formatToolDuration } from "../tools/render-utils.ts";
 import { TaskCommits } from "./delivery.ts";
 import { ProgressBatch } from "./progress.ts";
 import {
-	clampTaskWaitMs,
 	type StartedTask,
 	startTask,
 	TASK_CANCEL_TIMEOUT_MS,
+	TASK_WAIT_TIMEOUT_MS,
 	type TaskAction,
 	TaskChildren,
 	type TaskInspection,
@@ -346,12 +346,11 @@ export class SessionTasks {
 				control();
 				return this.cancel(execution, this.lookup(id));
 			},
-			wait: async (waitMs) => {
+			wait: async () => {
 				const call = control();
-				const ms = clampTaskWaitMs(waitMs);
 				// The loop commits a parallel batch together. Never delay a sibling's receipt or action.
 				if (call.batch) return waitReply("batched", "Wait skipped. Call wait alone to wait.");
-				return this.wait(ms, execution);
+				return this.wait(execution);
 			},
 		};
 	}
@@ -397,7 +396,7 @@ export class SessionTasks {
 		});
 	}
 
-	private async wait(ms: number, execution: ToolExecution): Promise<Result> {
+	private async wait(execution: ToolExecution): Promise<Result> {
 		if (this.host.hasSteering()) return waitReply("interrupted", "Wait interrupted by a message.");
 		const branch = this.branch();
 		let pending = false;
@@ -411,13 +410,13 @@ export class SessionTasks {
 			if (task.delivery?.state === "pending") pending = true;
 		}
 		if (!pending) return waitReply("idle", "No background tasks to wait for.");
-		const reason = await this.host.queue.wait(ms, execution.signal);
+		const reason = await this.host.queue.wait(TASK_WAIT_TIMEOUT_MS, execution.signal);
 		if (reason === "interrupted") return waitReply(reason, "Wait interrupted by a message.");
 		if (reason === "notification") return waitReply(reason, NOTIFICATION_AVAILABLE);
-		return this.reportProgress(ms, execution);
+		return this.reportProgress(execution);
 	}
 
-	private async reportProgress(ms: number, execution: ToolExecution): Promise<Result> {
+	private async reportProgress(execution: ToolExecution): Promise<Result> {
 		const branch = this.branch();
 		const pending = [...this.tasks.values()].filter(
 			(task) => task.delivery?.state === "pending" && this.visible(task, branch),
@@ -429,13 +428,13 @@ export class SessionTasks {
 		const finishing = pending.length - running.length;
 		const batch = new ProgressBatch();
 		const sections: WaitSection[] = [];
-		batch.content.push({ type: "text", text: waitHeading(ms, running.length, finishing) });
+		batch.content.push({ type: "text", text: waitHeading(TASK_WAIT_TIMEOUT_MS, running.length, finishing) });
 		const result = {
 			content: batch.content,
 			details: {
 				kind: "task-progress",
 				reason: "timeout",
-				waitMs: ms,
+				waitMs: TASK_WAIT_TIMEOUT_MS,
 				running: running.length,
 				finishing,
 				sections,

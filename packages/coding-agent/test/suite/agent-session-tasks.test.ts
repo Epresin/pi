@@ -111,7 +111,7 @@ describe("one operation, one managed task", () => {
 		await setup({ allowedToolNames: ["counter__*", "wait", "cancel"] });
 		const run = { count: 100, interval_ms: 0, pause_at: null, wait_ms: null };
 		const samples: Record<string, ToolCall["arguments"]> = {
-			wait: { wait_ms: null },
+			wait: {},
 			cancel: { task_id: "example" },
 			counter__run: run,
 			counter__send: { task_id: "example", input: "yes" },
@@ -128,7 +128,11 @@ describe("one operation, one managed task", () => {
 			expect(tool.parameters.required ?? []).toEqual(Object.keys(samples[tool.name]));
 			const validator = compile(tool.parameters);
 			expect(validator.errors(samples[tool.name])).toEqual([]);
-			if (tool.name === "wait") expect(validator.errors({ wait_ms: 1.5 })).not.toEqual([]);
+			if (tool.name === "wait") {
+				expect(tool.description).toContain("5 minutes");
+				expect(tool.description).not.toContain("wait_ms");
+				expect(validator.errors({ wait_ms: 30_000 })).not.toEqual([]);
+			}
 			if (tool.name === "counter__run") {
 				expect(validator.errors({ ...run, wait_ms: 5_000 })).toEqual([]);
 				expect(validator.errors({ ...run, wait_ms: 5_000.5 })).not.toEqual([]);
@@ -145,8 +149,8 @@ describe("one operation, one managed task", () => {
 		const invalid: [string, ToolCall["arguments"]][] = [
 			["wait", { task_id }],
 			["wait", { timeout_ms: 30_000 }],
-			["wait", { wait_ms: -1 }],
-			["wait", { wait_ms: "fast" }],
+			["wait", { wait_ms: 30_000 }],
+			["wait", { wait_ms: null }],
 			["cancel", { task_id: "" }],
 			["cancel", { task_id, wait_ms: 5_000 }],
 		];
@@ -274,17 +278,17 @@ describe("one operation, one managed task", () => {
 	it("does not carry the initial wait into wait or restart the counter", async () => {
 		await setup();
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		const start = call("counter__run", { count: 1, interval_ms: 60_000, wait_ms: 5_000 });
+		const start = call("counter__run", { count: 6, interval_ms: 60_000, wait_ms: 5_000 });
 		await setImmediate();
 		await vi.advanceTimersByTimeAsync(5_000);
 		const task_id = id(getMessageText(await start));
 		const wait = call("wait", {});
 		await setImmediate();
-		await vi.advanceTimersByTimeAsync(29_999);
+		await vi.advanceTimersByTimeAsync(299_999);
 		expect(h.eventsOfType("tool_execution_end").map((e) => e.toolName)).toEqual(["counter__run"]);
 		await vi.advanceTimersByTimeAsync(1);
 		const report = getMessageText(await wait);
-		expect(report).toContain("Wait timed out after 30000 ms. 1 running");
+		expect(report).toContain("Wait timed out after 300000 ms. 1 running");
 		expect(report).toContain(`${task_id} (counter__run) running; elapsed`);
 		expect(report).not.toContain("No new output.");
 	});
@@ -294,7 +298,7 @@ describe("one operation, one managed task", () => {
 		const { root: task_id } = await paused();
 		expect(previews(h)).toEqual(["running1", "running2"]);
 		expect(getMessageText(getToolResult(h, "counter__run"))).toContain("running1\nrunning2\n");
-		const wait = await call("wait", { wait_ms: 300_000 });
+		const wait = await call("wait", {});
 		expect(getMessageText(wait)).toContain(`${task_id} (counter__run) running, needs input`);
 		expect(getMessageText(wait)).not.toContain("running1");
 		expect(getMessageText(await call("counter__send", { task_id, input: "yes" }))).toBe("Input accepted.");

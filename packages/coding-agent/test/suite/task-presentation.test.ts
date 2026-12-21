@@ -120,7 +120,7 @@ describe.each(["native", "compact"] as const)("%s task transcript", (style) => {
 					);
 				}
 				case 3:
-					return fauxAssistantMessage(fauxToolCall("wait", { wait_ms: 5000 }), { stopReason: "toolUse" });
+					return fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" });
 				default:
 					return fauxAssistantMessage("parent report");
 			}
@@ -137,14 +137,14 @@ describe.each(["native", "compact"] as const)("%s task transcript", (style) => {
 		await h.session.waitForIdle();
 		const live = shown();
 		expect(live).toMatch(
-			/subagent +inspect environment.*background · task_\w+.*also inspect version.*Message queued.*wait 5s.*notification received.*subagent completed.*child report/is,
+			/subagent +inspect environment.*background · task_\w+.*also inspect version.*Message queued.*wait.*notification received.*subagent completed.*child report/is,
 		);
 		expect(live.match(/child report/g)).toHaveLength(1);
 		expect(live.match(/background ·/g)).toHaveLength(1);
 		expect(live).not.toMatch(
 			/Tool calls: 0|\[task-result\]|tool output follows|<task-notification|Result will arrive automatically/,
 		);
-		if (style === "compact") expect(live).toContain("• wait 5s · notification received\n • subagent completed");
+		if (style === "compact") expect(live).toContain("• wait · notification received\n • subagent completed");
 		else expect(live).not.toContain("↗");
 		expect(replay()).toEqual(live);
 		const model = convertToLlm(h.session.messages).map(getMessageText).join("\n");
@@ -186,11 +186,12 @@ describe.each(["native", "compact"] as const)("%s task transcript", (style) => {
 		};
 		await setup(style, [jobs]);
 		await batch(fauxToolCall("alpha", {}), fauxToolCall("beta", {}));
-		await expireWait(() => batch(fauxToolCall("wait", { wait_ms: 1 })));
+		await expireWait(() => batch(fauxToolCall("wait", {})));
 		expect(h.session.runningBackgroundTaskCount).toBe(2);
 		await batch(...ids.map((task_id) => fauxToolCall("cancel", { task_id })));
 		const live = shown();
-		expect(live).toContain("wait 5s");
+		expect(live).toContain("wait");
+		expect(live).not.toMatch(/wait (?:\d+s|wait_ms)/);
 		expect(live).toContain("timed out · 2 running");
 		for (const name of ["alpha", "beta"]) {
 			expect(live).toContain(`${name}: 0 ${name}-0`);

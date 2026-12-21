@@ -397,7 +397,7 @@ describe("operator cancellation", () => {
 		});
 		await batch(fauxToolCall("job", {}));
 		const [row] = h.session.getBackgroundTasks();
-		const wait = state === "waiting" ? batch(fauxToolCall("wait", { wait_ms: 5000 })) : undefined;
+		const wait = state === "waiting" ? batch(fauxToolCall("wait", {})) : undefined;
 		if (wait) {
 			await waiting.promise;
 			await setImmediate();

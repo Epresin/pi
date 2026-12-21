@@ -1170,7 +1170,7 @@ describe("two independent task registries", () => {
 						crossCancel = getMessageText(messages.at(-1));
 						return fauxAssistantMessage(fauxToolCall("hold", {}), { stopReason: "toolUse" });
 					case 3:
-						return fauxAssistantMessage(fauxToolCall("wait", { wait_ms: 300_000 }), {
+						return fauxAssistantMessage(fauxToolCall("wait", {}), {
 							stopReason: "toolUse",
 						});
 					default:
@@ -1195,7 +1195,7 @@ describe("two independent task registries", () => {
 		expect(crossCancel).toContain("Unknown task");
 		expect((await batch(cancel(inner.taskId))).isError).toBe(true);
 		expect(inner.signal.aborted).toBe(false);
-		const progress = await expireWait(() => batch(fauxToolCall("wait", { wait_ms: 5000 })));
+		const progress = await expireWait(() => batch(fauxToolCall("wait", {})));
 		const body = getMessageText(progress);
 		expect(body).toContain("2 running");
 		expect(body).toContain(outer.taskId);

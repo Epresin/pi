@@ -13,16 +13,16 @@
 | `bash({command})` | 非交互命令，直接调用和脚本调用都只接受 `command`。 |
 | `codemode` | 原始 JS 函数体，首行选项仅支持 `max_output_tokens`。 |
 | `subagent({prompt, model?, task_id?})` | 仅新建时可选模型，默认 `balanced`。新建或续跑时启动后立即让出；给运行中的同一 ID 追加指令只返回确认。 |
-| `wait({wait_ms?})` | 单独调用，默认等 30 秒。等当前分支任一可见事件，不指定 ID。 |
+| `wait({})` | 无参数，单独调用。等待当前分支任一可见事件，5 分钟没有事件就返回进度。 |
 | `cancel({task_id})` | 前台取消并等待清理，最长 60 秒；不新建任务。 |
 
-模型直接启动 Bash 或 Codemode 时，首次前台窗口固定为 30 秒。提前完成立即返回，否则转后台。`wait` 的 `wait_ms` 仅控制当次等待，限制到 5～300 秒。等待不是执行期限。默认公共工具仅 wait、cancel，不注册 `task__list` 或专用的进度读取工具。保留内部枚举、文件 read/edit/write 及示例 Counter 的 run/send。Codemode 中不可调用控制操作，嵌套调用始终等待结果，不能独立转后台。
+模型直接启动 Bash 或 Codemode 时，首次前台窗口固定为 30 秒。提前完成立即返回，否则转后台。每次 `wait` 独立计时，到期不停止任务。默认公共工具仅 wait、cancel，不注册 `task__list` 或专用的进度读取工具。保留内部枚举、文件 read/edit/write 及示例 Counter 的 run/send。Codemode 中不可调用控制操作，嵌套调用始终等待结果，不能独立转后台。
 
 ```text
-counter__run → Task T1 running. Result will arrive automatically. + running1、running2
-wait 到期 → T1 running + running3、running4
+bash → Task T1 running. Result will arrive automatically. + early
+wait 等满 5 分钟 → T1 running + middle
 wait 被完成通知唤醒 → Notification available.
-自动通知 → T1 completed + running5、Counted 5.
+自动通知 → T1 completed + late、退出码
 ```
 
 没有输出的任务也有 ID、状态和已用时间。无任务、待答输入、同批还有调用、steering 打断、通知唤醒时保留原先的立即返回或唤醒语义，不主动读其他任务，不重复通知正文。不增加定时唤醒。成功确认取消仍丢弃剩余输出，不重复投递；已完成或清理失败不伪报取消成功。

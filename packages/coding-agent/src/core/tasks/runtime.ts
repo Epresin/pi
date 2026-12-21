@@ -12,17 +12,11 @@ import type { SessionEntry } from "../session-manager.ts";
 /** Fixed foreground window chosen by Bash and Codemode, independent of subsequent wait calls. */
 export const TASK_INITIAL_WAIT_MS = 30_000;
 
-/** Model-requested waits share bounds. The default here is for wait; starters choose their own. */
-export const TASK_WAIT_MS = { min: 5_000, default: 30_000, max: 300_000 } as const;
+/** Report progress if no event wakes the wait. This never stops the background work. */
+export const TASK_WAIT_TIMEOUT_MS = 300_000;
 
 /** Bounds the foreground cancellation call, never the lifetime of the work it stops. */
 export const TASK_CANCEL_TIMEOUT_MS = 60_000;
-
-/** Limit a model's wait_ms, not an internal policy such as immediate yield. */
-export function clampTaskWaitMs(ms: number): number {
-	if (!Number.isSafeInteger(ms) || ms < 0) throw new Error("Invalid task wait duration");
-	return Math.min(TASK_WAIT_MS.max, Math.max(TASK_WAIT_MS.min, ms));
-}
 
 /** A nested invocation always waits for completion, regardless of the requested window. */
 export interface TaskPolicy {
@@ -116,8 +110,8 @@ export interface ToolTasks<Details = unknown> {
 	list(): AgentToolResult<unknown>;
 	/** Wait for this task's cleanup, independently of notification delivery. */
 	cancel(taskId: string): Promise<AgentToolResult<unknown>>;
-	/** Wait for a visible event. Only a timeout samples progress; notifications stay queued. */
-	wait(waitMs: number): Promise<AgentToolResult<unknown>>;
+	/** Wait up to five minutes for a visible event. Only a timeout samples progress; notifications stay queued. */
+	wait(): Promise<AgentToolResult<unknown>>;
 }
 
 export type TaskOutcome<T> =

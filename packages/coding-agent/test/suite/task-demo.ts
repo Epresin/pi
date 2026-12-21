@@ -45,7 +45,7 @@ try {
 		if (message.role === "custom" && message.customType === "task-result") delivered.push(text);
 	});
 
-	console.log("\n1. Default wait: live previews, one result for the model");
+	console.log("\n1. Foreground count: live previews, one result for the model");
 	const stopPreview = session.subscribe((event) => {
 		if (event.type === "tool_execution_update") console.log(`  [preview] ${getMessageText(event.partialResult)}`);
 	});
@@ -58,22 +58,19 @@ try {
 	);
 	assert.equal(delivered.length, 0);
 
-	console.log("\n2. Receipt, timed wait, then automatic delivery: every line appears once");
+	console.log("\n2. Receipt, one wait, then automatic delivery: every line appears once");
 	harness.setResponses([
 		call("counter__run", { count: 5, interval_ms: 2_200, wait_ms: 5_000 }),
-		call("wait", { wait_ms: 5_000 }),
 		call("wait", {}),
 		fauxAssistantMessage("done"),
 	]);
 	await session.prompt("wait for five");
 	const receipt = getMessageText(getToolResult(harness, "counter__run"));
 	assert.match(receipt, /^Task task_.* running\./);
-	const progress = session.messages.find((m) => m.role === "toolResult" && m.toolName === "wait");
-	assert.match(getMessageText(progress), /Wait timed out/);
 	assert.equal(getMessageText(getToolResult(harness, "wait")), "Notification available.");
 	assert.equal(delivered.length, 1);
-	assert.match(delivered[0], /running5\nCounted 5\.$/);
-	assert.deepEqual(`${receipt}${getMessageText(progress)}${delivered[0]}`.match(/running\d/g), [
+	assert.match(delivered[0], /running3\nrunning4\nrunning5\nCounted 5\.$/);
+	assert.deepEqual(`${receipt}${delivered[0]}`.match(/running\d/g), [
 		"running1",
 		"running2",
 		"running3",
@@ -84,7 +81,7 @@ try {
 	console.log("\n3. Paused counter: wait returns early for input without repeating the receipt");
 	harness.setResponses([
 		call("counter__run", { interval_ms: 0, pause_at: 2, wait_ms: 5_000 }),
-		call("wait", { wait_ms: 30_000 }),
+		call("wait", {}),
 		(ctx) => call("counter__send", { task_id: target(ctx), input: "yes" }),
 		(ctx) => {
 			const notices = ctx.messages

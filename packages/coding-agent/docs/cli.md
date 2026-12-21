@@ -143,7 +143,7 @@ pi --tools 'wait,cancel,codemode,mcp__radius__*'
 
 The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`) count as MCP tools. To remove MCP tools, use `--exclude-tools 'mcp__*'` or [`--no-mcp`](#resource-options).
 
-Only the model can call the task controls. Call `wait({})` alone to wait for any visible notification, not for a specific ID. Its optional `wait_ms` defaults to 30,000 and is clamped to 5,000–300,000. A notification wakes the wait and arrives separately. Steering interrupts the wait. On timeout the reply lists task IDs, status, elapsed time and new output for running root tasks. A timeout never stops the work.
+Only the model can call the task controls. Call `wait({})` on its own, with no arguments. Any visible task completion or input request wakes it and arrives separately. Steering interrupts the wait. With no background tasks, it returns immediately. After five minutes without an event, it reports task IDs, status, elapsed time and new output without stopping the work.
 
 `cancel({task_id})` cancels a task and its children and waits up to 60 seconds for cleanup. Confirmed cancellation discards undelivered output and replaces the automatic cancellation notice. On timeout the call reports an error and the original task still reports its eventual outcome. See the [Task walkthrough](../design/validate-tasks.md).
 

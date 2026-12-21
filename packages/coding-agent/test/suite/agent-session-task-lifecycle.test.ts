@@ -128,51 +128,37 @@ describe("work lifetime", () => {
 		expect(results()).toEqual([]);
 	});
 
-	it.each([
-		{ requested: 0, duration: 5_000 },
-		{ requested: 4_999, duration: 5_000 },
-		{ requested: 5_000, duration: 5_000 },
-		{ requested: 20_000, duration: 20_000 },
-		{ requested: undefined, duration: 30_000 },
-		{ requested: null, duration: 30_000 },
-		{ requested: 300_000, duration: 300_000 },
-		{ requested: 300_001, duration: 300_000 },
-		{ requested: 2_147_483_648, duration: 300_000 },
-	])(
-		"wait with wait_ms=$requested expires at $duration ms without stopping the job",
-		async ({ requested, duration }) => {
-			const done = Promise.withResolvers<string>();
-			const entered = Promise.withResolvers<TaskWork>();
-			const start = vi.fn((work: TaskWork) => {
-				entered.resolve(work);
-				return { finish: text, done: done.promise };
-			});
-			await setup(start);
-			await batch(fauxToolCall("work", {}));
-			const { signal } = await entered.promise;
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-			const wait = () => batch(fauxToolCall("wait", requested === undefined ? {} : { wait_ms: requested }));
-			const waiting = wait();
-			await setImmediate();
-			await vi.advanceTimersByTimeAsync(duration - 1);
-			const early = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "wait");
-			await vi.advanceTimersByTimeAsync(1);
-			await waiting;
-			const first = getMessageText(getToolResult(h, "wait"));
-			const later = wait();
-			await setImmediate();
-			// The lower bound limits the requested window, not how soon results can return.
-			await vi.advanceTimersByTimeAsync(1);
-			done.resolve("final value");
-			await later;
-			expect(early).toHaveLength(0);
-			expect(first).toContain(`Wait timed out after ${duration} ms. 1 running`);
-			expect(signal.aborted).toBe(false);
-			expect(getMessageText(getToolResult(h, "wait"))).toBe("Notification available.");
-			expect(results()).toEqual([expect.stringContaining("final value")]);
-			expect(start).toHaveBeenCalledTimes(1);
-		},
-	);
+	it("reports progress after five minutes without stopping the job and wakes the next wait on completion", async () => {
+		const done = Promise.withResolvers<string>();
+		const entered = Promise.withResolvers<TaskWork>();
+		const start = vi.fn((work: TaskWork) => {
+			entered.resolve(work);
+			return { finish: text, done: done.promise };
+		});
+		await setup(start);
+		await batch(fauxToolCall("work", {}));
+		const { signal } = await entered.promise;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const wait = () => batch(fauxToolCall("wait", {}));
+		const waiting = wait();
+		await setImmediate();
+		await vi.advanceTimersByTimeAsync(299_999);
+		const early = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "wait");
+		await vi.advanceTimersByTimeAsync(1);
+		await waiting;
+		const first = getMessageText(getToolResult(h, "wait"));
+		const later = wait();
+		await setImmediate();
+		await vi.advanceTimersByTimeAsync(1);
+		done.resolve("final value");
+		await later;
+		expect(early).toHaveLength(0);
+		expect(first).toContain("Wait timed out after 300000 ms. 1 running");
+		expect(signal.aborted).toBe(false);
+		expect(getMessageText(getToolResult(h, "wait"))).toBe("Notification available.");
+		expect(results()).toEqual([expect.stringContaining("final value")]);
+		expect(start).toHaveBeenCalledTimes(1);
+	});
 
 	it("lists elapsed time from launch and freezes it at completion, not delivery", async () => {
 		const done = Promise.withResolvers<string>();
