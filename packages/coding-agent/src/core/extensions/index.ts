@@ -160,6 +160,8 @@ export type {
 	SetLabelHandler,
 	SetModelHandler,
 	SetThinkingLevelHandler,
+	SummaryRenderer,
+	SummaryRenderOptions,
 	SystemPromptModel,
 	TerminalInputHandler,
 	ThinkingLevelSelectEvent,

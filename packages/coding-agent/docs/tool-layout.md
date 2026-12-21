@@ -30,6 +30,12 @@ export default function (pi: ExtensionAPI) {
 
 Layouts do not alter saved history, model input, HTML exports or tool execution. `builtin:codex-ui` uses this interface. Disable it to test your layout against Pi's defaults. SDK hosts can opt in with `createCodexUiExtension()`.
 
+## Compaction and branch summaries
+
+Summaries are separate transcript entries, not tool calls. `pi.registerSummaryRenderer((message, options, theme) => ...)` sets their TUI presentation for both live and replayed sessions. Check `message.role` for `compactionSummary` (with `tokensBefore`) or `branchSummary` (with `fromId`). The first extension to register a renderer wins. Return `undefined` to use Pi's standard box.
+
+Pi handles the leading space between entries, clicks and global expansion. Apply `options.outputPad` yourself and use `options.keyText("app.tools.expand")` for the configured shortcut. When expanded, include `options.body` below your heading. It renders the original Markdown with Pi's theme and `summary` transformers, without a header or background. It is absent when collapsed.
+
 ## Single-call previews
 
 Keep a tool's summary in its own `renderCall` and `renderResult`, not in the layout. The same preview then works inside Pi's ordinary box, inside a compact row, and on replay. Use `context.expanded` for the full view. The HTML exporter renders both views independently, including the call arguments.

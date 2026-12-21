@@ -84,6 +84,8 @@ export {
 	type SessionShutdownEvent,
 	type SessionStartEvent,
 	type SessionTreeEvent,
+	type SummaryRenderer,
+	type SummaryRenderOptions,
 	type ToolCallEvent,
 	type ToolCallEventResult,
 	type ToolDefinition,

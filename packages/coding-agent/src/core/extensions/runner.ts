@@ -82,6 +82,7 @@ import type {
 	SessionBeforeTreeResult,
 	SessionBoundaryDraft,
 	SessionShutdownEvent,
+	SummaryRenderer,
 	ToolCallEvent,
 	ToolCallEventResult,
 	ToolDefinition,
@@ -796,6 +797,10 @@ export class ExtensionRunner {
 			}
 		}
 		return undefined;
+	}
+
+	getSummaryRenderer(): SummaryRenderer | undefined {
+		return this.extensions.find((ext) => ext.summaryRenderer)?.summaryRenderer;
 	}
 
 	/** Markdown transformers in extension load order; each one leaves Markdown of unregistered surfaces unchanged. */

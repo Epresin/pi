@@ -67,6 +67,29 @@ describe("collapsible message components", () => {
 		expect(renderText(component)).not.toContain("branch details");
 	});
 
+	test("keeps Pi's box and click handling when a summary renderer declines or throws", () => {
+		const message = { role: "branchSummary", summary: "branch details", fromId: null, timestamp: 0 } as const;
+		const native = new BranchSummaryMessageComponent(message);
+		const component = new BranchSummaryMessageComponent(
+			message,
+			undefined,
+			1,
+			[],
+			undefined,
+			undefined,
+			(_message, options) => {
+				if (options.expanded) throw new Error("broken renderer");
+				return undefined;
+			},
+		);
+		expect(component.render(WIDTH)).toEqual(native.render(WIDTH));
+		expect(component.render(WIDTH)).toHaveLength(5);
+		clickRow(component, "[branch]");
+		native.setExpanded(true);
+		expect(component.render(WIDTH)).toEqual(native.render(WIDTH));
+		expect(renderText(component)).toContain("branch details");
+	});
+
 	test("toggles a skill invocation when clicked", () => {
 		const component = new SkillInvocationMessageComponent({
 			name: "example-skill",

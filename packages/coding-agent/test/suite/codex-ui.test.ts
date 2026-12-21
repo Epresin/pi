@@ -14,11 +14,13 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
+import type { MarkdownTransformer } from "../../src/core/extensions/types.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { receiptHeading, type TaskReceipt } from "../../src/core/tasks/transcript.ts";
 import { builtInExtensions } from "../../src/extensions/index.ts";
 import { ChatContainer } from "../../src/modes/interactive/components/chat-container.ts";
+import { CompactionSummaryMessageComponent } from "../../src/modes/interactive/components/compaction-summary-message.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
@@ -337,32 +339,126 @@ describe("builtin:codex-ui", () => {
 		const load = async () => {
 			const loader = new DefaultResourceLoader({ cwd: h.tempDir, agentDir, extensionFactories });
 			await loader.reload();
-			return loader.getExtensions().extensions.map((entry) => entry.path);
+			return loader;
 		};
-		expect(await load()).toContain("builtin:codex-ui");
+		expect((await load()).getExtensions().extensions).toContainEqual(
+			expect.objectContaining({ path: "builtin:codex-ui" }),
+		);
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: ["-builtin:codex-ui"] }));
-		const disabled = await load();
-		expect(disabled).not.toContain("builtin:codex-ui");
-		expect(disabled).toContain("builtin:bash");
+		const native = await createHarness({ resourceLoader: await load(), settings: { quietStartup: true } });
+		const mode = createMode(native);
+		try {
+			const paths = native.session.extensionRunner.getExtensionPaths();
+			expect(paths).not.toContain("builtin:codex-ui");
+			expect(paths).toContain("builtin:bash");
+			const id = native.sessionManager.appendCompaction("history", null, 123);
+			native.sessionManager.branchWithSummary(id, "branch");
+			await mode.init();
+			chat = Reflect.get(mode, "chatContainer") as ChatContainer;
+			expect(lines()).toContain(" [compaction]");
+			expect(lines()).toContain(" [branch]");
+			expect(lines().join("\n")).toContain("Compacted from 123 tokens");
+		} finally {
+			mode.stop();
+			native.cleanup();
+		}
 	});
 
-	it("displays the same group on a live run and a session replay without altering the underlying calls", async () => {
-		vi.stubEnv("PI_CODING_AGENT_DIR", h.tempDir);
+	it("keeps a compact summary on one line and expands only its transformed Markdown", () => {
+		const tokensBefore = 396_271;
+		const transform = vi.fn<MarkdownTransformer>((markdown) => markdown.replace("before", "after"));
+		const row = new CompactionSummaryMessageComponent(
+			{ role: "compactionSummary", summary: "**before**", tokensBefore, timestamp: 0 },
+			undefined,
+			1,
+			[transform],
+			"entry-1",
+			new Date(0).toISOString(),
+			h.session.extensionRunner.getSummaryRenderer(),
+		);
+		chat.addChild(row);
+		const title = `• Context compacted · ${tokensBefore.toLocaleString()} tokens`;
+		expect(lines()).toEqual([` ${title} (ctrl+o to expand)`]);
+		expect(lines(40)).toEqual([` ${title}`]);
+		expect(lines(24)).toEqual([" • Context compacted"]);
+		expect(chat.render(74).join("")).not.toContain("\x1b[48;");
+		for (const width of [1, 2, 3, 4, 18]) {
+			expect(lines(width)).toHaveLength(1);
+			expect(visibleWidth(chat.render(width)[0])).toBeLessThanOrEqual(width);
+		}
+		expect(transform).not.toHaveBeenCalled();
+		click(0);
+		expect(lines()).toEqual([` ${title}`, "   after"]);
+		expect(transform).toHaveBeenCalledWith(
+			"**before**",
+			expect.objectContaining({
+				messageType: "summary",
+				messageId: "entry-1",
+				timestamp: new Date(0).toISOString(),
+				availableWidth: 71,
+			}),
+		);
+		expect(chat.render(74).join("")).not.toContain("\x1b[48;");
+		row.setOutputPad(0);
+		expect(lines()).toEqual([title, "  after"]);
+		click(1);
+		setKeybindings(new KeybindingsManager({ "app.tools.expand": [] }));
+		chat.invalidate();
+		expect(lines()).toEqual([title]);
+	});
+
+	function createMode(harness = h) {
+		vi.stubEnv("PI_CODING_AGENT_DIR", harness.tempDir);
 		const runtime = new AgentSessionRuntime(
-			h.session,
+			harness.session,
 			{
-				cwd: h.tempDir,
-				agentDir: h.tempDir,
-				modelRuntime: h.session.modelRuntime,
-				settingsManager: h.settingsManager,
-				resourceLoader: h.session.resourceLoader,
+				cwd: harness.tempDir,
+				agentDir: harness.tempDir,
+				modelRuntime: harness.session.modelRuntime,
+				settingsManager: harness.settingsManager,
+				resourceLoader: harness.session.resourceLoader,
 				diagnostics: [],
 			},
 			async () => {
 				throw new Error("session replacement not expected");
 			},
 		);
-		const mode = new InteractiveMode(runtime, { terminal: new VirtualTerminal(80, 32), tuiMode: "fullscreen" });
+		return new InteractiveMode(runtime, { terminal: new VirtualTerminal(80, 32), tuiMode: "fullscreen" });
+	}
+
+	it("uses the same summary renderer for live compaction, replay and branch summaries", async () => {
+		const mode = createMode();
+		try {
+			await mode.init();
+			chat = Reflect.get(mode, "chatContainer") as ChatContainer;
+			setKeybindings(new KeybindingsManager({ "app.tools.expand": "ctrl+r" }));
+			h.settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+			h.sessionManager.appendMessage({ role: "user", content: "summarize this history", timestamp: 1 });
+			h.sessionManager.appendMessage({ role: "user", content: "keep this entry", timestamp: 2 });
+			h.setResponses([fauxAssistantMessage("**Compaction details**")]);
+			const result = await h.session.compact();
+			const header = ` • Context compacted · ${result.tokensBefore.toLocaleString()} tokens (ctrl+r to expand)`;
+			expect(lines().at(-1)).toBe(header);
+			h.sessionManager.branchWithSummary(h.sessionManager.getLeafId(), "**Branch details**");
+			chat.clear();
+			mode.renderInitialMessages();
+			expect(lines().filter((line) => line.includes("•"))).toEqual([header, " • Branch summary (ctrl+r to expand)"]);
+			expect(lines().join("\n")).not.toMatch(/\[compaction\]|\[branch\]|details/);
+			const uiContext = h.session.extensionRunner.getUIContext();
+			uiContext.setToolsExpanded(true);
+			expect(lines()).toContain("   Compaction details");
+			expect(lines()).toContain("   Branch details");
+			uiContext.setToolsExpanded(false);
+			click(lines().indexOf(" • Branch summary (ctrl+r to expand)"));
+			expect(lines()).toContain("   Branch details");
+			expect(lines()).toContain(header);
+		} finally {
+			mode.stop();
+		}
+	});
+
+	it("displays the same group on a live run and a session replay without altering the underlying calls", async () => {
+		const mode = createMode();
 		try {
 			await mode.init();
 			chat = Reflect.get(mode, "chatContainer") as ChatContainer;

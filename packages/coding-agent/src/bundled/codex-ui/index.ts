@@ -3,11 +3,11 @@ import { basename } from "node:path";
 import { APP_TITLE } from "../../config.ts";
 import type { ExtensionContext, ExtensionFactory, InlineExtension } from "../../core/extensions/types.ts";
 import { editRenderers } from "../../core/tools/renderers/edit.ts";
-import { createCodexLayout } from "./layout.ts";
+import { createCodexLayout, renderSummary } from "./layout.ts";
 
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/** Give the TUI compact tool rows and a working indicator in the terminal title. */
+/** Give the TUI compact tool and summary rows and a working indicator in the terminal title. */
 export function createCodexUiExtension(): ExtensionFactory {
 	return (pi) => {
 		let timer: ReturnType<typeof setInterval> | undefined;
@@ -18,6 +18,7 @@ export function createCodexUiExtension(): ExtensionFactory {
 			if (timer) redraw = requestRender;
 			return frame < 5 ? "•" : "◦";
 		});
+		pi.registerSummaryRenderer(renderSummary);
 		pi.registerToolRenderer((name, next) => {
 			const native = next();
 			if (native?.layout) return native;

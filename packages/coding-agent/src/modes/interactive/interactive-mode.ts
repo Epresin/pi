@@ -4223,6 +4223,7 @@ export class InteractiveMode {
 					this.getMarkdownTransformers(),
 					options?.messageId,
 					options?.timestamp,
+					this.session.extensionRunner.getSummaryRenderer(),
 				);
 				component.setExpanded(expanded);
 				chat.addChild(component);
@@ -4237,6 +4238,7 @@ export class InteractiveMode {
 					this.getMarkdownTransformers(),
 					options?.messageId,
 					options?.timestamp,
+					this.session.extensionRunner.getSummaryRenderer(),
 				);
 				component.setExpanded(expanded);
 				chat.addChild(component);

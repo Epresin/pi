@@ -41,6 +41,7 @@ import type {
 	PendingNamespace,
 	ProviderConfig,
 	RegisteredCommand,
+	SummaryRenderer,
 	ToolDefinition,
 	ToolNamespace,
 	ToolRendererResolver,
@@ -374,6 +375,11 @@ function createExtensionAPI(
 		registerMessageRenderer<T>(customType: string, renderer: MessageRenderer<T>): void {
 			assertActive();
 			extension.messageRenderers.set(customType, renderer as MessageRenderer);
+		},
+
+		registerSummaryRenderer(renderer: SummaryRenderer): void {
+			assertActive();
+			extension.summaryRenderer = renderer;
 		},
 
 		registerMarkdownTransformer(transformer: MarkdownTransformer, options?: MarkdownTransformerOptions): void {

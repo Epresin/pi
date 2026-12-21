@@ -67,7 +67,7 @@ import type { ExecOptions, ExecResult } from "../exec.ts";
 import type { ReadonlyFooterDataProvider } from "../footer-data-provider.ts";
 import type { KeybindingsManager } from "../keybindings.ts";
 import type { McpServerConfig, McpServerRegistry, RegisteredMcpServer } from "../mcp-servers.ts";
-import type { CustomMessage } from "../messages.ts";
+import type { BranchSummaryMessage, CompactionSummaryMessage, CustomMessage } from "../messages.ts";
 import type { ModelRegistry } from "../model-registry.ts";
 import type { ScopedModel } from "../model-resolver.ts";
 import type { ProviderModelConfig } from "../provider-composer.ts";
@@ -1542,6 +1542,18 @@ export type MessageRenderer<T = unknown> = (
 	theme: Theme,
 ) => Component | undefined;
 
+export interface SummaryRenderOptions extends MessageRenderOptions {
+	/** Unframed Markdown with the host's summary transformers, present only when expanded. */
+	readonly body?: Component;
+}
+
+/** Frame a transcript summary. Pi owns expansion and falls back to its standard box on undefined. */
+export type SummaryRenderer = (
+	message: Readonly<CompactionSummaryMessage | BranchSummaryMessage>,
+	options: SummaryRenderOptions,
+	theme: Theme,
+) => Component | undefined;
+
 export type EntryRenderer<T = unknown> = (
 	entry: CustomEntry<T>,
 	options: EntryRenderOptions,
@@ -1701,6 +1713,9 @@ export interface ExtensionAPI {
 
 	/** Register a custom renderer for CustomMessageEntry. */
 	registerMessageRenderer<T = unknown>(customType: string, renderer: MessageRenderer<T>): void;
+
+	/** Choose how the TUI displays compaction and branch summaries, without changing their contents. */
+	registerSummaryRenderer(renderer: SummaryRenderer): void;
 
 	/**
 	 * Register a transformer for Markdown before Pi renders it in interactive mode. By default it runs on user,
@@ -2254,6 +2269,7 @@ export interface Extension {
 	handlers: Map<string, HandlerFn[]>;
 	tools: Map<string, RegisteredTool>;
 	messageRenderers: Map<string, MessageRenderer>;
+	summaryRenderer?: SummaryRenderer;
 	toolRenderers?: ToolRendererResolver[];
 	markdownTransformer?: MarkdownTransformerRegistration;
 	entryRenderers?: Map<string, EntryRenderer>;
