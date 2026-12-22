@@ -2,7 +2,21 @@
 
 Run Pi either as a native Windows process or inside Windows Subsystem for Linux (WSL). Native Windows uses Git Bash by default for Bash commands and can optionally expose PowerShell to the model. Pi inside WSL uses the Linux environment and its Bash installation.
 
-Follow the main [Quickstart](quickstart.md) to install and authenticate Pi. Use this page to choose and configure its command environment.
+## Install EPI on native Windows
+
+Run this in Windows PowerShell 5.1 or PowerShell 7. You don't need WSL or the GitHub CLI.
+
+```powershell
+irm https://raw.githubusercontent.com/Epresin/pi/epi/install.ps1 | iex
+```
+
+The installer uses Windows `tar.exe` and checks for Node.js 22.19 or newer and Git. If WinGet is unavailable, install any missing dependencies manually, reopen PowerShell and rerun the command.
+
+Run `pi --version` to confirm the version contains `-epr.`, then start `pi` in your project and use `/login`. If another Pi installation takes precedence, check `Get-Command pi -All`. The EPI launcher is `%USERPROFILE%\.pi\agent\epi\bin\pi.cmd`.
+
+Run `pi update` to upgrade. After checking the archive's SHA-256 and the extracted CLI version, the updater switches the launcher to the new release for the next invocation. If either check fails, the previous version stays active. Settings, credentials and sessions live outside the release directory.
+
+For WSL, follow the [Linux instructions](https://github.com/Epresin/pi/tree/epi#linux-or-wsl).
 
 ## Choose native Windows or WSL
 

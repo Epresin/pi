@@ -6,7 +6,7 @@ For native Windows setup, read [Windows Setup](windows.md). For Android, read [T
 
 ## 1. Install Pi
 
-Install Pi with the installer on macOS, Linux, or Windows:
+For EPI, follow the [native Windows instructions](windows.md#install-epi-on-native-windows) or the [EPI installation guide](https://github.com/Epresin/pi/tree/epi#getting-started), then continue with step 2. The installers below install upstream Pi instead.
 
 ```bash tab="macOS / Linux"
 curl -fsSL https://pi.dev/install.sh | sh

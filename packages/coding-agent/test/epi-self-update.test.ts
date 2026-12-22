@@ -6,6 +6,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
 	symlinkSync,
@@ -56,16 +57,29 @@ function mockRelease(reportedVersion: string, corrupt = false) {
 	return fetchMock;
 }
 
-describe.skipIf(process.platform === "win32")("EPI GitHub updates", () => {
+const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+const platforms = process.platform === "win32" ? ["win32"] : [process.platform, "win32"];
+
+describe.each(platforms)("EPI GitHub updates (%s)", (platform) => {
 	beforeEach(() => {
-		home = mkdtempSync(join(tmpdir(), "epi-update-"));
+		home = mkdtempSync(join(tmpdir(), "epi update-"));
 		const agent = join(home, ".pi/agent");
 		root = join(agent, "epi");
 		previous = join(root, "releases", VERSION);
 		mkdirSync(previous, { recursive: true });
-		symlinkSync(previous, join(root, "current"));
+		if (platform === "win32") {
+			writeFileSync(join(root, "current-version"), `${VERSION}\n`);
+			if (process.platform !== "win32") {
+				// Exercise the Windows activation path with the host's tar and Node on Linux and macOS.
+				vi.stubEnv("SystemRoot", undefined);
+				Object.defineProperty(process, "platform", { configurable: true, value: platform });
+			}
+		} else {
+			symlinkSync(previous, join(root, "current"));
+		}
 		allowNetwork();
 		vi.stubEnv("HOME", home);
+		vi.stubEnv("USERPROFILE", home);
 		vi.stubEnv(ENV_AGENT_DIR, agent);
 		vi.stubEnv("PI_EPI_REPO", undefined);
 		vi.stubEnv("PI_SELF_UPDATE_COMMAND", undefined);
@@ -76,6 +90,7 @@ describe.skipIf(process.platform === "win32")("EPI GitHub updates", () => {
 	});
 
 	afterEach(() => {
+		Object.defineProperty(process, "platform", platformDescriptor);
 		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
@@ -90,18 +105,37 @@ describe.skipIf(process.platform === "win32")("EPI GitHub updates", () => {
 		mkdirSync(join(versions, "other"));
 		expect(await handlePackageCommand(["update"])).toBe(true);
 		expect(process.exitCode).toBeUndefined();
-		expect(realpathSync(join(home, ".local/bin/pi"))).toBe(join(versions, next, "dist/bundle/cli.js"));
-		expect(realpathSync(join(root, "current"))).toBe(join(versions, next));
+		if (platform === "win32") {
+			expect(readFileSync(join(root, "current-version"), "utf8")).toBe(`${next}\n`);
+			expect(existsSync(join(root, "current"))).toBe(false);
+		} else {
+			expect(realpathSync(join(home, ".local/bin/pi"))).toBe(join(versions, next, "dist/bundle/cli.js"));
+			expect(realpathSync(join(root, "current"))).toBe(join(versions, next));
+		}
 		expect(readdirSync(versions).sort()).toEqual([VERSION, next, "other"]);
 		await runEpiSelfUpdate(next);
 		expect(calls).toHaveBeenCalledTimes(3);
 		expect(readdirSync(join(root, "staging"))).toEqual([]);
 	});
 
+	it.runIf(platform === "win32")(
+		"switches the installed launcher even when using a different agent profile",
+		async () => {
+			const other = join(home, "other profile");
+			vi.stubEnv(ENV_AGENT_DIR, other);
+			mockRelease(next);
+			const result = await runEpiSelfUpdate(next);
+			expect(result.cliPath).toBe(join(root, "releases", next, "dist/bundle/cli.js"));
+			expect(readFileSync(join(root, "current-version"), "utf8")).toBe(`${next}\n`);
+			expect(existsSync(join(other, "epi"))).toBe(false);
+		},
+	);
+
 	it.each(["checksum", "version"])("keeps the active installation on %s failure", async (kind) => {
 		mockRelease(kind === "version" ? VERSION : next, kind === "checksum");
 		await expect(runEpiSelfUpdate(next)).rejects.toThrow(kind === "checksum" ? /SHA-256 mismatch/ : /Smoke test/);
-		expect(realpathSync(join(root, "current"))).toBe(previous);
+		if (platform === "win32") expect(readFileSync(join(root, "current-version"), "utf8")).toBe(`${VERSION}\n`);
+		else expect(realpathSync(join(root, "current"))).toBe(previous);
 		expect(existsSync(join(root, "releases", next))).toBe(false);
 		expect(readdirSync(join(root, "staging"))).toEqual([]);
 	});

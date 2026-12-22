@@ -3,27 +3,19 @@
  *
  * Downloads `epi-v<version>.tar.gz` + `SHA256SUMS.txt`, verifies the SHA-256 digest,
  * extracts into `~/.pi/agent/epi/releases/<version>`, runs a `--version` smoke test,
- * atomically switches `~/.pi/agent/epi/current`, and updates `~/.local/bin/pi` on POSIX.
+ * then switches the Windows launcher’s current-version file or the POSIX current symlink.
  */
 
 import { createHash } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	renameSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import lockfile from "proper-lockfile";
-import { APP_NAME, getAgentDir, VERSION } from "../config.ts";
+import { APP_NAME, getAgentDir, getPackageDir, VERSION } from "../config.ts";
 import { spawnProcess, spawnProcessSync, waitForChildProcess } from "./child-process.ts";
+import { activateManagedRelease, pruneManagedReleases } from "./managed-release.ts";
 import { fetchWithRetry } from "./management-http.ts";
+import { pathsEqual } from "./paths.ts";
 import { epiGithubHeaders, getEpiGithubRepo, isEpiVersion } from "./version-check.ts";
 
 async function downloadBuffer(url: string, label: string): Promise<Buffer> {
@@ -81,21 +73,20 @@ function atomicSymlink(target: string, linkPath: string): void {
 	}
 }
 
-function pruneOldReleases(releasesRoot: string, activeVersion: string): void {
-	let entries: string[];
-	try {
-		entries = readdirSync(releasesRoot);
-	} catch {
-		return;
-	}
-	for (const entry of entries) {
-		if (entry === activeVersion || entry === VERSION || !isEpiVersion(entry)) continue;
-		try {
-			rmSync(join(releasesRoot, entry), { force: true, recursive: true });
-		} catch {
-			// Ignore files still in use by another running session.
+function getEpiRoot(): string {
+	if (process.platform === "win32") {
+		// --agent-dir selects a profile, not a different installation of pi.cmd.
+		const pkg = getPackageDir();
+		const root = dirname(dirname(pkg));
+		if (
+			basename(root) === "epi" &&
+			pathsEqual(pkg, join(root, "releases", VERSION)) &&
+			existsSync(join(root, "current-version"))
+		) {
+			return root;
 		}
 	}
+	return join(getAgentDir(), "epi");
 }
 
 export async function runEpiSelfUpdate(version: string): Promise<{ cliPath: string; symlinkUpdated: boolean }> {
@@ -104,7 +95,7 @@ export async function runEpiSelfUpdate(version: string): Promise<{ cliPath: stri
 	const archiveName = `epi-v${version}.tar.gz`;
 	const baseDownload = `https://github.com/${repo}/releases/download/v${version}`;
 
-	const epiRoot = join(getAgentDir(), "epi");
+	const epiRoot = getEpiRoot();
 	const releasesRoot = join(epiRoot, "releases");
 	const stagingRoot = join(epiRoot, "staging");
 	mkdirSync(releasesRoot, { recursive: true });
@@ -135,8 +126,13 @@ export async function runEpiSelfUpdate(version: string): Promise<{ cliPath: stri
 
 			const extractDir = join(stageDir, "extracted");
 			mkdirSync(extractDir, { recursive: true });
+			// Git's tar can interpret a drive letter as the host of a remote archive.
+			const tar =
+				process.platform === "win32" && process.env.SystemRoot
+					? join(process.env.SystemRoot, "System32", "tar.exe")
+					: "tar";
 			const tarCode = await waitForChildProcess(
-				spawnProcess("tar", ["-xzf", archivePath, "-C", extractDir, "--no-same-owner", `epi-v${version}`], {
+				spawnProcess(tar, ["-xzf", archivePath, "-C", extractDir, "--no-same-owner", `epi-v${version}`], {
 					stdio: "inherit",
 				}),
 			);
@@ -159,11 +155,14 @@ export async function runEpiSelfUpdate(version: string): Promise<{ cliPath: stri
 			verifyExtractedRelease(releaseDir, version);
 		}
 
-		const currentLink = join(epiRoot, "current");
-		const cliPath = join(currentLink, "dist", "bundle", "cli.js");
+		let cliPath: string;
 		let symlinkUpdated = false;
-
-		if (process.platform !== "win32") {
+		if (process.platform === "win32") {
+			activateManagedRelease(epiRoot, version);
+			cliPath = join(releaseDir, "dist", "bundle", "cli.js");
+		} else {
+			const currentLink = join(epiRoot, "current");
+			cliPath = join(currentLink, "dist", "bundle", "cli.js");
 			atomicSymlink(releaseDir, currentLink);
 			const localBinDir = join(homedir(), ".local", "bin");
 			const localBinPi = join(localBinDir, APP_NAME);
@@ -176,11 +175,8 @@ export async function runEpiSelfUpdate(version: string): Promise<{ cliPath: stri
 			}
 		}
 
-		pruneOldReleases(releasesRoot, version);
-		return {
-			cliPath: process.platform === "win32" ? join(releaseDir, "dist", "bundle", "cli.js") : cliPath,
-			symlinkUpdated,
-		};
+		pruneManagedReleases(epiRoot, version, isEpiVersion);
+		return { cliPath, symlinkUpdated };
 	} finally {
 		try {
 			if (stageDir) rmSync(stageDir, { force: true, recursive: true });

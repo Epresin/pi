@@ -18,13 +18,19 @@ Use Pi [interactively](packages/coding-agent/docs/usage.md), automate it in [pri
 
 ## Getting started
 
-EPI requires Node.js 22.19 or newer. The pi.dev installers and npm packages install upstream Pi, not EPI. If `pi --version` already shows an `-epr.` version installed from GitHub, update it with:
+EPI requires Node.js 22.19 or newer. The pi.dev installers and npm packages install upstream Pi, not EPI. To update an existing GitHub installation, run `pi update`, then `pi --version`.
 
-```bash
-pi update && pi --version
+### Windows (PowerShell, no WSL required)
+
+```powershell
+irm https://raw.githubusercontent.com/Epresin/pi/epi/install.ps1 | iex
 ```
 
-For a first install on Linux or WSL, use the GitHub CLI. The last step uses the downloaded updater to install the latest release and set `~/.local/bin/pi`. If you already have a launcher there, back it up first. Put `~/.local/bin` on your `PATH`.
+The [installer](install.ps1) uses WinGet if you need Node.js or Git for Windows. It verifies the latest GitHub release and adds `pi` to your user PATH. See [Windows setup](packages/coding-agent/docs/windows.md#install-epi-on-native-windows) for details.
+
+### Linux or WSL
+
+For a first install, use the GitHub CLI. The last step uses the downloaded updater to install the latest release and set `~/.local/bin/pi`. If you already have a launcher there, back it up first. Put `~/.local/bin` on your `PATH`.
 
 ```bash
 (
@@ -39,6 +45,8 @@ For a first install on Linux or WSL, use the GitHub CLI. The last step uses the 
   node "epi-$tag/dist/bundle/cli.js" update --force
 )
 ```
+
+### Start EPI
 
 Run `pi` in your project and use `/login` to connect a provider. New CLI sessions start with `read`, `write`, `edit`, `bash`, `codemode`, `subagent`, `wait` and `cancel`. Signing in with `/login openai-codex` also enables `web_run`. No tool configuration is required.
 
