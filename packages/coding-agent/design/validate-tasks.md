@@ -1,6 +1,6 @@
 # 在 EPI-test 验证会话 Task
 
-干净会话默认只启用 `wait` 和 `cancel`。CLI 内置的 `bash`、`codemode` 和 `subagent` 可按需启用；`counter` 是单独加载的示例扩展。每个入口有自己的参数，不需要传 `action`。设计见[等待时交付进度](task-progress.md)。
+CLI 新会话默认启用 `read`、`write`、`edit`、`bash`、`codemode`、`subagent`、`wait` 和 `cancel`。登录 OpenAI Codex 后还可使用 `web_run`。SDK 默认只启用 `wait` 和 `cancel`。`counter` 是单独加载的示例扩展。每个入口有自己的参数，不需要传 `action`。设计见[等待时交付进度](task-progress.md)。
 
 | 模型调用 | 作用 | Codemode 脚本 |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ Task T2 (counter__run) needs input (root T1): Use counter__send({"task_id":"T2",
 ./pi-test.sh --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
 ```
 
-主模型有 9 个入口，子模型没有 `subagent`。父子共享工作目录，不共享对话、任务和通知。下面用 T1 代指实际回执里的 ID，每行是一次独立调用或通知：
+登录 OpenAI Codex 后主模型有 9 个入口，子模型没有 `subagent`。父子共享工作目录，不共享对话、任务和通知。下面用 T1 代指实际回执里的 ID，每行是一次独立调用或通知：
 
 ```text
 subagent({prompt:"检查本项目的构建步骤"})            → T1 运行回执

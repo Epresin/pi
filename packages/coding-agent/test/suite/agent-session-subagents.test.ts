@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import type { TaskWork } from "../../src/core/tasks/runtime.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
-import { builtInExtensions } from "../../src/extensions/index.ts";
+import { builtInExtensions, CLI_DEFAULT_TOOL_NAMES } from "../../src/extensions/index.ts";
 import { createTaskBashExtension } from "../../src/extensions/task-bash.ts";
 import { createSubagentExtension, createWebRunExtension } from "../../src/index.ts";
 import { createTestExtensionsResult, createTestResourceLoader } from "../utilities.ts";
@@ -140,23 +140,24 @@ function heldTask(cleanup: () => Promise<void>) {
 }
 
 describe("the model-facing subagent tool", () => {
-	it("offers a single opt-in declaration with optional model and task_id in the full CLI loadout", async () => {
+	it("enables the full CLI loadout by default with a single subagent declaration", async () => {
 		const names = ["read", "write", "edit", "bash", "codemode", "web_run", "subagent", "wait", "cancel"];
 		h = await createHarness({
+			initialActiveToolNames: [...CLI_DEFAULT_TOOL_NAMES],
 			extensionFactories: builtInExtensions.filter(
 				(entry) => typeof entry !== "function" && (names.includes(entry.name) || entry.name === "web-run"),
 			),
 		});
 		await h.session.bindExtensions({});
+		expect(h.session.getActiveToolNames().sort()).toEqual(names.filter((name) => name !== "web_run").sort());
 		await enableCodexOAuth();
-		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
+		expect(h.session.getActiveToolNames().sort()).toEqual([...names].sort());
 		expect(
 			h.session
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
 		).toEqual([...names].sort());
-		h.session.setActiveToolsByName(names);
 		h.setResponses([fauxAssistantMessage("ok")]);
 		await h.session.prompt("show tools");
 		const declarations = getCurrentTools(h.session.messages);

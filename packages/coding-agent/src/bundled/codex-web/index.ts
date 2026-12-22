@@ -59,7 +59,7 @@ Batch independent operations in one call. Omit unused fields. Use up to four sea
 
 Respect explicit requests to browse or not to browse. Verify changing, uncertain or high-stakes facts and current documentation with reliable primary sources. Cite sources near the claims they support using descriptive Markdown links to the actual pages. Use reference IDs only in web_run calls, never as citations. Respect source word limits, paraphrase and keep quotes short.`;
 
-/** Register web_run inactive, like the CLI's file tools. No task or secondary model call. */
+/** The CLI selects web_run by default, but it is only available with Codex OAuth. */
 export function createWebRunExtension(): ExtensionFactory {
 	return (pi) => {
 		pi.registerTool({

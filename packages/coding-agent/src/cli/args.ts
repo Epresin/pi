@@ -370,7 +370,7 @@ ${chalk.bold("Options:")}
   --no-builtin-tools, -nbt       Disable built-in tools by default but keep extension/custom tools enabled
   --tools, -t <tools>            Comma-separated allowlist of registered tool names or patterns (*)
                                  Keeps MCP tools unless an entry starts with mcp__
-                                 Only +name/-name entries add to or remove from the defaults
+                                 Use only +name/-name entries to modify the defaults instead
   --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable
                                  Applies to all tools, MCP tools included
   --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max
@@ -453,11 +453,11 @@ ${chalk.bold("Examples:")}
   # Review an attached file without any model tools
   ${APP_NAME} --no-tools @src/index.ts -p "Review this code"
 
-  # Add codemode to the default tools
-  ${APP_NAME} --tools +codemode
+  # Add tool_search to the default tools
+  ${APP_NAME} --tools +tool_search
 
-  # Use the file, shell, script, web, delegation and task tools
-  ${APP_NAME} --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
+  # Remove codemode from the default tools
+  ${APP_NAME} --tools -codemode
 
   # Codemode with only the tools of one MCP server
   ${APP_NAME} --tools codemode,'mcp__radius__*'
@@ -523,17 +523,17 @@ ${chalk.bold("Environment Variables:")}
   PI_SHARE_VIEWER_URL              - Base URL for /share command (default: https://pi.dev/session/)
 
 ${chalk.bold("Session Tools:")}
+  read           - Read text files and images (enabled by default)
+  write          - Create or overwrite a file (enabled by default)
+  edit           - Replace matching text in a file (enabled by default)
+  bash           - Run a non-interactive command (built-in extension, enabled by default)
+  codemode       - Run scripts against callable tools (built-in extension, enabled by default)
+  web_run        - Search the web and read pages (enabled by default when signed in via /login openai-codex)
+  subagent       - Delegate work or follow up with a subagent (built-in extension, enabled by default)
   wait           - Wait for a task event or return progress on timeout (enabled by default)
   cancel         - Cancel a task and wait for cleanup (enabled by default)
-  read           - Read text files and images (initially inactive)
-  edit           - Replace matching text in a file (initially inactive)
-  write          - Create or overwrite a file (initially inactive)
-  bash           - Run a non-interactive command (built-in extension, initially inactive)
-  codemode       - Run scripts against callable tools (built-in extension, initially inactive)
-  web_run        - Search the web and read pages (initially inactive, requires /login openai-codex)
-  subagent       - Delegate work or follow up with a subagent (built-in extension, initially inactive)
   tool_search    - Discover and load tools (built-in extension, initially inactive)
 
-Enable Bash with --tools +bash. User commands (! and !!) are independent.
+Disable a default tool with --tools -<name>. User commands (! and !!) are independent.
 `);
 }

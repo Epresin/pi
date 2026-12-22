@@ -775,10 +775,33 @@ describe("SettingsManager", () => {
 			expect(manager.getDefaultTools()).toEqual(["read", "bash", "tool_search", "codemode"]);
 		});
 
-		it("applies project modifiers to the built-in defaults without a global setting", () => {
+		it("applies project modifiers to the host selection without a global setting", () => {
 			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
+			expect(SettingsManager.create(projectDir, agentDir).getInitialTools()).toEqual(["wait", "cancel", "codemode"]);
+			const host = SettingsManager.create(projectDir, agentDir, { initialToolNames: ["read", "bash"] });
+			expect(host.getInitialTools()).toEqual(["read", "bash", "codemode"]);
+		});
 
-			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual(["wait", "cancel", "codemode"]);
+		it("applies project modifiers to an explicit empty user list, not to the host defaults", () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultTools: [] }));
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+read"] }));
+			const manager = SettingsManager.create(projectDir, agentDir, { initialToolNames: ["bash", "write"] });
+			expect(manager.getInitialTools()).toEqual(["read"]);
+			manager.applyOverrides({ defaultTools: ["-read"] });
+			expect(manager.getInitialTools()).toEqual([]);
+			manager.applyOverrides({ defaultTools: ["+edit"] });
+			expect(manager.getInitialTools()).toEqual(["edit"]);
+		});
+
+		it("lets an empty project list clear user tools across trust changes and reload", async () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultTools: ["bash"] }));
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: [] }));
+			const manager = SettingsManager.create(projectDir, agentDir, { projectTrusted: false });
+			expect(manager.getInitialTools()).toEqual(["bash"]);
+			manager.setProjectTrusted(true);
+			expect(manager.getInitialTools()).toEqual([]);
+			await manager.reload();
+			expect(manager.getInitialTools()).toEqual([]);
 		});
 	});
 

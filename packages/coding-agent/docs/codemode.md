@@ -1,6 +1,6 @@
 # Codemode
 
-The `codemode` tool lets the model write a JavaScript script that calls pi's other tools and runs non-LLM models, such as decision models and image models. Only the script's output reaches the model, so a script can run calls in parallel and filter large results before the model sees them. To turn it on, see [Enable codemode](cli.md#enable-codemode).
+The `codemode` tool lets the model write a JavaScript script that calls pi's other tools and runs non-LLM models, such as decision models and image models. Only the script's output reaches the model, so a script can run calls in parallel and filter large results before the model sees them. The [CLI](cli.md#enable-codemode) selects it by default. [SDK hosts](sdk.md#codemode-mcp) can opt in.
 
 ## Scripts
 
@@ -18,7 +18,7 @@ A model call waits up to 30 seconds and returns immediately if the script finish
 
 ### Progress from a running script
 
-Enable Bash, Codemode and the task controls with `pi --tools 'wait,cancel,bash,codemode'`. The running receipt and each `wait` timeout show new `text()`, `console.*` and `image()` items. They also list active calls with elapsed times and, for managed calls, their own task IDs. These snapshots do not include call arguments, tool results or stored values. Each progress update uses at most 10,000 estimated tokens of script text (less if `max_output_tokens` is smaller) and four images. Further images and following items remain pending.
+To limit the CLI to Bash, Codemode and the task controls, run `pi --tools 'wait,cancel,bash,codemode'`. The running receipt and each `wait` timeout show new `text()`, `console.*` and `image()` items. They also list active calls with elapsed times and, for managed calls, their own task IDs. These snapshots do not include call arguments, tool results or stored values. Each progress update uses at most 10,000 estimated tokens of script text (less if `max_output_tokens` is smaller) and four images. Further images and following items remain pending.
 
 ```js
 text("Starting build");

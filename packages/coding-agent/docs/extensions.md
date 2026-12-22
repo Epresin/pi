@@ -1918,7 +1918,7 @@ Options: `signal` and `timeout` terminate the command, `cwd` sets the working di
 Manage active tools. This works for both built-in tools and dynamically registered tools. `pi.getActiveTools()` returns the active tool names as `string[]`; `pi.getAllTools()` returns metadata for all configured tools.
 
 ```typescript
-const active = pi.getActiveTools(); // ["wait", "cancel"] in a clean session
+const active = pi.getActiveTools(); // ["read", "write", "edit", "bash", "codemode", "subagent", "wait", "cancel"] in a clean CLI session (plus "web_run" with Codex OAuth)
 const all = pi.getAllTools();
 // all = [{
 //   name: "wait",
@@ -2330,7 +2330,7 @@ async execute(params, ctx) {
 
 | Field | Purpose |
 |---|---|
-| `defaultActive` | Set `false` to register the tool inactive; `--tools`, the `defaultTools` setting, or `pi.setActiveTools()` activates it |
+| `defaultActive` | Set `false` to skip activation on registration. The CLI defaults, `--tools`, `defaultTools` or `pi.setActiveTools()` can still select the tool by name. |
 | `nested` | Optional `{ description, parameters }` for script and other nested callers, using the same implementation. Use it to omit model-only actions and background options. |
 | `taskControls` | Map live action names to the exact tool definitions allowed to call `ctx.tasks.act()` for this starter. Register those same objects as tools. |
 | `readsSkillFiles` | Set `true` if the tool can load a local `SKILL.md` by absolute path. An active reader enables the skills prompt. |
@@ -2383,7 +2383,7 @@ pi.registerTool({
 
 ### Overriding Built-in Tools
 
-On EPI-test, the session registers `wait` and `cancel` for the model by default. Extensions that start managed work use `ctx.tasks.run(policy, start)` rather than registering these controls themselves. The replaceable CLI extensions `builtin:bash` and `builtin:subagent` register their tools inactive. See the [task walkthrough](../design/validate-tasks.md).
+The CLI and SDK both register `wait` and `cancel` for the model by default. Extensions that start managed work use `ctx.tasks.run(policy, start)` rather than registering these controls themselves. The CLI also selects the tools from the replaceable `builtin:bash` and `builtin:subagent` extensions by default. An SDK host must select them separately. See the [task walkthrough](../design/validate-tasks.md).
 
 The starter returns one instance per invocation. Its `done` promise settles with the business value after cleanup. Its `finish(value)` builds the final tool result. An optional `progress(signal)` produces `{ content, accept? }` for the first running receipt and for subsequent wait timeouts. Capture an output range when sampling and advance its cursor only in `accept()`, after the reply commits. Return `undefined` for an empty sample. Keep `structuredContent` complete for nested callers even when the model-facing `content` only includes the remaining output. Use `actions` for live operations such as sending input, not for progress delivery.
 
@@ -2391,7 +2391,7 @@ To reuse an ID across completed runs, keep a private object as `policy.key` and 
 
 [Subagents](cli.md#subagents) run fresh instances of the parent's loaded extension factories. They have independent session events and skip `resources_discover`. Keep session-local state inside the factory, not at module scope. A replacement named `subagent` does not inherit the original tool's private conversations.
 
-The CLI registers `read`, `edit`, and `write` as separate, initially inactive extensions. Registering your own `read` at load time replaces `builtin:read` without affecting `builtin:edit` or `builtin:write`. A replacement can have any schema and result. SDK sessions do not load the CLI extensions; to register the same reader explicitly:
+The CLI selects `read`, `edit`, and `write` by default. Each is a separate extension. Registering your own `read` at load time replaces `builtin:read` without affecting `builtin:edit` or `builtin:write`. A replacement can have any schema and result. SDK sessions do not load the CLI extensions; to register the same reader explicitly:
 
 ```typescript
 import { createReadToolDefinition, type ExtensionAPI } from "@earendil-works/pi-coding-agent";

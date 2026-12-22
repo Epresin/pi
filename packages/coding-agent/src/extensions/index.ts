@@ -3,6 +3,7 @@ import { codexWebExtension } from "../bundled/codex-web/index.ts";
 import { openAIContextExtension } from "../bundled/openai-context/index.ts";
 import { usageExtension } from "../bundled/usage/index.ts";
 import type { InlineExtension } from "../core/extensions/types.ts";
+import { DEFAULT_TOOL_NAMES } from "../core/settings-manager.ts";
 import { createToolDefinition } from "../core/tools/index.ts";
 import codemodeExtension from "./codemode/index.ts";
 import llamaExtension from "./llama/index.ts";
@@ -10,6 +11,18 @@ import mcpExtension from "./mcp/index.ts";
 import subagentExtension from "./subagent.ts";
 import taskBashExtension from "./task-bash.ts";
 import toolSearchExtension from "./tool-search/index.ts";
+
+/** CLI startup selection, not an allowlist. The registry still checks availability (e.g. Codex OAuth). */
+export const CLI_DEFAULT_TOOL_NAMES: readonly string[] = [
+	"read",
+	"write",
+	"edit",
+	"bash",
+	"codemode",
+	"web_run",
+	"subagent",
+	...DEFAULT_TOOL_NAMES,
+];
 
 // Separate extensions so replacing one file tool does not disable the others.
 function fileTool(name: "read" | "edit" | "write"): InlineExtension {

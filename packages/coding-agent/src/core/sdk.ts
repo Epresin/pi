@@ -24,13 +24,7 @@ import { ModelRuntime } from "./model-runtime.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader } from "./resource-loader.ts";
 import { getDefaultSessionDir, SessionManager } from "./session-manager.ts";
-import {
-	applyToolModifiers,
-	DEFAULT_TOOL_NAMES,
-	getToolListError,
-	isToolModifier,
-	SettingsManager,
-} from "./settings-manager.ts";
+import { applyToolModifiers, getToolListError, isToolModifier, SettingsManager } from "./settings-manager.ts";
 import { SUBAGENT_TOOL_NAME } from "./subagents/binding.ts";
 import { time } from "./timings.ts";
 import {
@@ -304,7 +298,7 @@ async function createSession(
 
 	const toolListError = options.tools ? getToolListError(options.tools) : undefined;
 	if (toolListError) throw new Error(`Invalid tools option: ${toolListError}`);
-	const defaultToolNames = options.noTools ? [] : (settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES);
+	const defaultToolNames = options.noTools ? [] : settingsManager.getInitialTools();
 	// A `tools` list of only `+name`/`-name` entries changes the default selection instead of
 	// replacing it, like the `defaultTools` setting.
 	const toolModifiers = options.tools?.some(isToolModifier) ? options.tools : undefined;

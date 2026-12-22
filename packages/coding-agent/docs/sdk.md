@@ -125,7 +125,7 @@ Each boundary can be supplied explicitly:
 - `resourceLoader` supplies extensions, skills, prompt templates, themes, and context files.
 - `customTools` registers definitions. `tools`, `noTools`, and `excludeTools` select among registered tools.
 
-The default session tools on EPI-test are `wait` and `cancel`. They are model-only: `session.getCallableToolNames()` does not include them. To add a file reader, for example, register its definition explicitly:
+The SDK defaults to `wait` and `cancel`. Both are model-only: `session.getCallableToolNames()` does not include them. The [CLI defaults](cli.md#tools) do not apply to `createAgentSession()`: registering a tool such as `bash` with `defaultActive: false` does not select it by name. To add a file reader, register and select it explicitly:
 
 ```typescript
 import { createAgentSession, createReadToolDefinition, defineTool } from "@earendil-works/pi-coding-agent";
@@ -154,7 +154,7 @@ For the terminal [usage dashboard](usage.md#review-usage-across-sessions), add `
 
 <a id="codemode-mcp"></a>
 
-The CLI loads `codemode`, `tool_search`, and MCP as built-in extensions. SDK sessions do not; add `createCodemodeExtension()`, `createToolSearchExtension()`, and `createMcpExtension()` to the `extensionFactories` of `DefaultResourceLoader`. `codemode` and `tool_search` are registered inactive: enable them through the `defaultTools` setting (`["+codemode", "+tool_search"]` keeps the other default tools), or let the MCP extension activate them: `codemode` for servers with `codemode` exposure, `tool_search` for servers with `deferred` exposure. The MCP extension connects its servers on `session_start`, so call `session.bindExtensions()`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).
+The CLI loads `codemode`, `tool_search`, and MCP as built-in extensions. SDK sessions do not; add `createCodemodeExtension()`, `createToolSearchExtension()`, and `createMcpExtension()` to the `extensionFactories` of `DefaultResourceLoader`. In the SDK, select `codemode` and `tool_search` with `tools: ["+codemode", "+tool_search"]` or `defaultTools`, or let MCP activate them as needed (`codemode` for servers with `codemode` exposure, `tool_search` for servers with `deferred` exposure). The MCP extension connects its servers on `session_start`, so call `session.bindExtensions()`. See [Codemode and MCP](../examples/sdk/14-codemode-mcp.ts).
 
 See the focused examples for [models](../examples/sdk/02-custom-model.ts), [tools](../examples/sdk/05-tools.ts), [extensions](../examples/sdk/06-extensions.ts), and [full control](../examples/sdk/12-full-control.ts).
 

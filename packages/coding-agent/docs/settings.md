@@ -43,25 +43,25 @@ See [Choose a Model](models.md) for model selection and thinking controls.
 
 | Setting | Type | Default | Description |
 |---|---|---|---|
-| `defaultTools` | `string[]` | `wait`, `cancel` | Initial selection among registered tools. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables session defaults but not extension or SDK tools that activate on registration. |
+| `defaultTools` | `string[]` | [CLI defaults](cli.md#tools); `wait`, `cancel` in the SDK | Initial selection among registered tools. Plain names replace the defaults; `+name` adds a tool and `-name` removes one. An empty array disables session defaults but not extension or SDK tools that activate on registration. |
 | `codemode.mode` | `"on"` \| `"only"` | `"on"` | `on` keeps direct declarations. `only` moves active direct tools into the `codemode` prompt section so the model calls them through scripts. Model-only tools such as `wait` remain declared to the model. |
 | `codemode.inlineBudget` | number | `0` | Estimated tokens (characters / 4) the `codemode` prompt section may spend on tool declarations. Tools that do not fit are named, or only their namespace is listed, and scripts look up their APIs with `api()`. |
 
-Use exact names in `defaultTools`. For example, `["-cancel"]` keeps `wait`. The CLI registers `read`, `edit`, `write`, `bash`, `web_run`, `codemode`, `subagent` and `tool_search` inactive. Use `["+read", "+edit", "+write"]` to add the file tools, `["+bash"]` for non-interactive Bash, `["+web_run"]` for [web search](cli.md#web-search) (requires `openai-codex` OAuth) or `["+subagent"]` for [delegation](cli.md#subagents). Tool names in settings do not install tools.
+Use exact names in `defaultTools`. The CLI enables `read`, `write`, `edit`, `bash`, `codemode`, `web_run` (when signed in with `openai-codex` OAuth), `subagent`, `wait`, and `cancel` by default, while `tool_search` starts inactive. For example, `["-codemode"]` disables `codemode` while keeping the other defaults, and `["+tool_search"]` adds `tool_search`. Tool names in settings do not install tools.
 
-A list of only `+name` and `-name` entries changes the inherited selection instead of replacing it. For example, this enables `codemode` next to the default tools:
+To select just the file reader, use `["read"]`, not `["+read"]`. A nonempty list of only `+name` and `-name` entries modifies the inherited selection, so the following keeps all defaults and adds `tool_search`:
 
 ```json
 {
-  "defaultTools": ["+codemode"]
+  "defaultTools": ["+tool_search"]
 }
 ```
 
-Project settings apply on top of user settings: a project list with only `+name` and `-name` entries changes the user's selection, and a project list with a plain name replaces it. In one list, plain names form the selection, and `+name` and `-name` then apply in order.
+Project settings apply on top of user settings. A project list with a plain name or an empty list (`[]`) replaces the user's selection. If the user sets `[]` and the project sets `["+read"]`, the result is just `["read"]`. Within a list, plain names form the selection, then modifiers apply in order. These settings do not rewrite a resumed session's recorded tool list.
 
 `/reload` enables tools newly added to `defaultTools`. It does not disable tools removed from it or re-enable unchanged tools you turned off. `--tools` with plain names, `--no-tools`, and `--no-builtin-tools` override `defaultTools`, also on reload.
 
-CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `pi --tools +codemode`. On `/reload`, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
+CLI tool options override this setting for one invocation. `--tools` with only `+name` and `-name` entries changes the resolved `defaultTools` selection instead, for example `pi --tools -codemode`. On `/reload`, these entries apply to the reloaded setting too, so a tool removed with `-name` stays removed. See [Command Line](cli.md#tools).
 
 ## Sessions and context
 

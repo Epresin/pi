@@ -613,9 +613,7 @@ export class AgentSession {
 		this._buildRuntime({
 			activeToolNames:
 				config.initialActiveToolNames ??
-				(config.baseToolsOverride
-					? [...this._baseToolDefinitions.keys()]
-					: (this.settingsManager.getDefaultTools() ?? [...DEFAULT_TOOL_NAMES])),
+				(config.baseToolsOverride ? [...this._baseToolDefinitions.keys()] : this.settingsManager.getInitialTools()),
 		});
 		if (this._usesDefaultTools) this._restoreToolsFromTranscript();
 	}
@@ -1987,7 +1985,8 @@ export class AgentSession {
 				.map((tool) => tool.name),
 		);
 		// An older branch can predate a new default (such as wait). Add it only if the branch
-		// never made a choice about it. Extension registrations keep their own defaultActive.
+		// never made a choice about it. Resolve explicit settings against the controls, not the CLI
+		// startup list: a new default such as web_run must not appear on an old branch after login.
 		const defaults = this._usesDefaultTools ? (this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES) : [];
 		const newTools = this._toolRegistry
 			.getDefaultActiveNames(defaults)
@@ -3915,10 +3914,7 @@ export class AgentSession {
 		oldRunner.invalidate();
 		const getDefaultTools = () =>
 			this._usesDefaultTools
-				? applyToolModifiers(
-						this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES,
-						this._defaultToolModifiers,
-					)
+				? applyToolModifiers(this.settingsManager.getInitialTools(), this._defaultToolModifiers)
 				: [];
 		const previousDefaultTools = new Set(getDefaultTools());
 		await this.settingsManager.reload();

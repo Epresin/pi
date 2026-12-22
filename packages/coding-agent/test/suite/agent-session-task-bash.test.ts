@@ -144,7 +144,7 @@ describe("Bash registration and foreground calls", () => {
 		expect(definition?.nested?.parameters).toBe(definition?.parameters);
 	});
 
-	it("is an opt-in CLI extension, not an automatic grant of shell access", async () => {
+	it("keeps Bash inactive when only the task controls are selected", async () => {
 		const builtin = builtInExtensions.find((input) => typeof input !== "function" && input.name === "bash");
 		if (!builtin || typeof builtin === "function") throw new Error("Missing built-in Bash extension");
 		await setup({ initialActiveToolNames: tools.slice(0, 2) }, builtin.factory);

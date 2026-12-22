@@ -10,7 +10,7 @@
 
 # EPI
 
-> **[Install EPI from GitHub](https://github.com/Epresin/pi/tree/epi#getting-started)** and update it with `pi update`. A clean session enables only `wait` and `cancel`. Run `pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'` to enable the file tools, Bash, Codemode, web search and [subagents](docs/cli.md#subagents). See the [task walkthrough](https://github.com/Epresin/pi/blob/epi/packages/coding-agent/design/validate-tasks.md) for examples.
+> **[Install EPI from GitHub](https://github.com/Epresin/pi/tree/epi#getting-started)** and update it with `pi update`. Run `pi` to start with file tools, Bash, Codemode, [subagents](docs/cli.md#subagents), `wait` and `cancel`. Web search becomes available after `/login openai-codex`. Use `pi --tools read` to start with only the file reader. See the [task walkthrough](https://github.com/Epresin/pi/blob/epi/packages/coding-agent/design/validate-tasks.md) for examples.
 
 Pi is a minimal, extensible agent harness that you can make your own.
 

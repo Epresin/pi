@@ -114,11 +114,15 @@ Constraints:
 
 ## Tools
 
+New CLI sessions (interactive, print, JSON and RPC) start with `read`, `write`, `edit`, `bash`, `codemode`, `subagent`, `wait` and `cancel`. `web_run` is also selected and becomes available with OpenAI Codex OAuth. No settings file is required. Resuming a session restores its recorded tool selection instead of adding the CLI defaults.
+
 ```sh
-pi --tools 'wait,cancel,bash,codemode'
+pi --tools read             # Only the file reader, not Bash or file mutations
+pi --tools wait,cancel      # Only the task controls
+pi --tools -subagent        # Keep the other defaults
 ```
 
-See [Settings](settings.md#tools) for configuring the default tool selection.
+See [Settings](settings.md#tools) to change the defaults and [SDK](sdk.md#configuring-a-session) for programmatic sessions.
 
 - `-t`, `--tools <list>`<br>
   Replaces the default selection with a comma-separated allowlist of built-in, extension, or custom tools. Entries are tool names or patterns where `*` matches any characters. MCP tools are kept unless an entry starts with `mcp__` (see [MCP tools](#mcp-tools)). A list of only `+name` and `-name` entries is not an allowlist; it changes the default selection instead.
@@ -129,9 +133,7 @@ See [Settings](settings.md#tools) for configuring the default tool selection.
 - `-nt`, `--no-tools`<br>
   Starts with all built-in, extension, custom, and MCP tools disabled.
 
-On EPI-test the default tools are `wait` and `cancel`. Select them together with `--tools 'wait,cancel'` or individually by name. To add the CLI's file tools to the defaults, use `--tools +read,+edit,+write`. Use `--tools read` to select just the file reader without enabling edits or writes.
-
-`--tools` with plain names replaces the selection, so name every tool you want. A list of only `+name` and `-name` entries modifies the default selection: `pi --tools +codemode,-cancel` enables `codemode` and disables cancellation while keeping `wait`. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
+`--tools read` replaces the selection; `--tools +read` keeps the other defaults, including Bash and file mutations. A list of only `+name` and `-name` entries modifies the default selection: `pi --tools +tool_search,-cancel` enables `tool_search` and disables cancellation while keeping the remaining defaults. These entries take exact tool names, not `*` patterns; use `--exclude-tools` to disable tools by pattern. Plain names and `+name`/`-name` entries cannot be mixed. `/reload` enables tools newly added to `defaultTools`, but a tool removed with `-name` stays removed.
 
 <a id="mcp-tools"></a>
 
@@ -147,15 +149,15 @@ Only the model can call the task controls. Call `wait({})` on its own, with no a
 
 `cancel({task_id})` cancels a task and its children and waits up to 60 seconds for cleanup. Confirmed cancellation discards undelivered output and replaces the automatic cancellation notice. On timeout the call reports an error and the original task still reports its eventual outcome. See the [Task walkthrough](../design/validate-tasks.md).
 
-Enable the CLI's `builtin:bash` extension tool with `pi --tools +bash`. `bash({command})` starts a non-interactive command. If the command is still running after 30 seconds, the call returns a task ID and available output. The session delivers the remaining output and exit status automatically, once.
+The CLI enables its `builtin:bash` extension tool by default. `bash({command})` starts a non-interactive command. If the command is still running after 30 seconds, the call returns a task ID and available output. The session delivers the remaining output and exit status automatically, once.
 
 The initial foreground window is fixed. The call returns immediately if the command finishes sooner; another task finishing does not interrupt it. A command can run until it exits, is cancelled or the session closes.
 
-The CLI registers `read` (text and images), `edit` (targeted replacements) and `write` (create or overwrite) as separate, initially inactive extensions. They return results directly without creating tasks. Use `pi --tools 'wait,cancel,read,edit,write,bash,codemode'` to use them both directly and in scripts.
+The CLI registers `read` (text and images), `edit` (targeted replacements) and `write` (create or overwrite) as separate built-in extensions enabled by default. They return results directly without creating tasks.
 
 The CLI's `bash` uses session tasks. The original `createBashTool()` and the `powershell`, `grep`, `find`, and `ls` implementations remain available as [SDK factories](sdk.md#configuring-a-session). The editor's `!` and `!!` commands and RPC `bash` command are separate from model tools.
 
-Two other built-in extensions provide tools that are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
+The CLI selects `codemode` by default, but not `tool_search`. [MCP](mcp.md#control-tool-exposure) can activate either tool when a server needs it.
 
 | Built-in extension | Purpose |
 |---|---|
@@ -164,11 +166,7 @@ Two other built-in extensions provide tools that are off by default; the MCP ext
 
 ### Subagents
 
-Use `pi --tools +subagent` to add delegation to the current defaults. To include the file tools, Bash, Codemode and web search, run:
-
-```sh
-pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
-```
+`subagent` is enabled by default in the CLI. To disable it for one session, pass `pi --tools -subagent`.
 
 The parent model uses one tool, `subagent({prompt, model?, task_id?})`. Include the necessary context in `prompt`: the child does not receive the parent's conversation.
 
@@ -195,7 +193,7 @@ Each run has its own tasks and notifications. It uses the original model and rea
 
 ### Web search
 
-Web search ships with Pi as the `builtin:web-run` extension. Select `web_run` with `pi --tools +web_run` or `defaultTools`, then sign in with `/login openai-codex`. An API key alone does not enable it. You can use any provider for chat.
+Web search ships with Pi as the `builtin:web-run` extension and is included in the default tool selection. Sign in with `/login openai-codex` to activate `web_run`. An API key alone does not enable it. You can use any provider for chat.
 
 Without Codex OAuth, the model, Codemode scripts and subagents do not see `web_run`, even if selected. Signing in or out in the session takes effect on the next prompt without a reload. The extension checks the login locally and only resolves or refreshes the token when a search runs.
 
@@ -210,21 +208,15 @@ Combine independent operations in one request. For `open` or `find`, pass a URL 
 
 ### Enable codemode
 
-To turn on `codemode` for every session, add it to the default tools in `~/.pi/agent/settings.json` or a project's `.pi/settings.json`:
-
-```json
-{
-  "defaultTools": ["+codemode"]
-}
-```
-
-This keeps the configured selection and adds `codemode`. For one invocation, add it with `--tools`:
+`codemode` is enabled by default in the CLI. If your `defaultTools` setting uses a custom allowlist, include `codemode` or add it with `--tools +codemode`:
 
 ```sh
 pi --tools +codemode
 ```
 
-To include Bash, use `pi --tools 'wait,cancel,bash,codemode'`. A script still running after 30 seconds returns a receipt with its progress and active calls. Commands inside it wait for completion and do not issue separate receipts. Further progress is available when `wait` times out. The session delivers the remaining output and result automatically.
+To remove `codemode` from the defaults, pass `pi --tools -codemode` or set `"defaultTools": ["-codemode"]`. Use `--exclude-tools codemode` to prevent extensions such as MCP from activating it.
+
+A script still running after 30 seconds returns a receipt with its progress and active calls. Commands inside it wait for completion and do not issue separate receipts. Further progress is available when `wait` times out. The session delivers the remaining output and result automatically.
 
 Codemode is useful without MCP: scripts can run several tool calls in parallel, filter large output before it reaches the model, call decision models such as TypeSafe's Jev through `models.classify()` (see [Use decision models](models.md#use-decision-models)), and generate images through `models.generateImages()` (see [Use image models](models.md#use-image-models)).
 

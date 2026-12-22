@@ -40,21 +40,17 @@ For a first install on Linux or WSL, use the GitHub CLI. The last step uses the 
 )
 ```
 
-Clean sessions start with `wait` and `cancel`. To enable the file tools, non-interactive Bash, Codemode, web search and delegation, start a new session in your project:
+Run `pi` in your project and use `/login` to connect a provider. New CLI sessions start with `read`, `write`, `edit`, `bash`, `codemode`, `subagent`, `wait` and `cancel`. Signing in with `/login openai-codex` also enables `web_run`. No tool configuration is required.
 
-```bash
-pi --tools 'read,write,edit,bash,codemode,web_run,subagent,wait,cancel'
-```
-
-Use `/login` to connect a provider. `web_run` uses `/login openai-codex`. To keep this selection, add [`defaultTools`](packages/coding-agent/docs/settings.md#tools) to `~/.pi/agent/settings.json` without replacing your other settings:
+For a session with just the file reader, run `pi --tools read`. To change the defaults for new sessions, set [`defaultTools`](packages/coding-agent/docs/settings.md#tools) in `~/.pi/agent/settings.json`. Plain names replace the defaults. This example keeps the other tools, removes web search and adds tool search:
 
 ```json
 {
-  "defaultTools": ["read", "write", "edit", "bash", "codemode", "web_run", "subagent", "wait", "cancel"]
+  "defaultTools": ["-web_run", "+tool_search"]
 }
 ```
 
-Start a new session after changing the selection. Updates preserve settings and extensions. An old extension can still enable its own tools. Personal [themes](packages/coding-agent/docs/themes.md) belong in `~/.pi/agent/themes/`, not in a versioned release directory.
+Updates preserve your settings. Resumed sessions use their recorded tools. Extensions can enable their own tools. The [SDK](packages/coding-agent/docs/sdk.md#configuring-a-session) still defaults to `wait` and `cancel`. Personal [themes](packages/coding-agent/docs/themes.md) belong in `~/.pi/agent/themes/`, not in a versioned release directory.
 
 ## Run with Nix
 

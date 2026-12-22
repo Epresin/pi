@@ -685,7 +685,7 @@ export interface ToolDefinition<
 	/**
 	 * Whether registering the tool activates it. Default: `true` for `direct` and `model-only` tools;
 	 * other exposures are never activated on registration. A tool with `defaultActive: false` is
-	 * activated by naming it in `--tools` or the `defaultTools` setting, or with `setActiveTools()`.
+	 * still selectable by name through the CLI defaults, `--tools`, `defaultTools` or `setActiveTools()`.
 	 */
 	defaultActive?: boolean;
 

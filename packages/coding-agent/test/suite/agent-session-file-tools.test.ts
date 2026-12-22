@@ -18,7 +18,7 @@ describe("CLI file tools", () => {
 		h?.cleanup();
 	});
 
-	it("registers inactive tools and allows read without granting either mutation", async () => {
+	it("does not activate file tools on registration alone and allows read without granting either mutation", async () => {
 		h = await createHarness({ extensionFactories });
 		expect(h.session.getCallableToolNames()).toEqual([]);
 		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);

@@ -10,7 +10,7 @@ import {
 import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultModelPerProvider } from "../../src/core/model-resolver.ts";
-import { builtInExtensions } from "../../src/extensions/index.ts";
+import { builtInExtensions, CLI_DEFAULT_TOOL_NAMES } from "../../src/extensions/index.ts";
 import { createHarness, getMessageText, getToolResult, type Harness } from "./harness.ts";
 
 const extensionFactories = builtInExtensions.filter(
@@ -49,7 +49,7 @@ async function call(args: ToolCall["arguments"], name = "web_run") {
 describe("web_run", () => {
 	beforeEach(async () => {
 		vi.stubGlobal("fetch", request.mockReset());
-		h = await createHarness({ extensionFactories });
+		h = await createHarness({ extensionFactories, initialActiveToolNames: [...CLI_DEFAULT_TOOL_NAMES] });
 		await h.session.bindExtensions({});
 	});
 
@@ -60,10 +60,12 @@ describe("web_run", () => {
 		vi.unstubAllGlobals();
 	});
 
-	it("is opt-in and advertises only the standalone search commands, also to scripts", async () => {
-		await signIn();
-		expect(h.session.getActiveToolNames()).toEqual(["wait", "cancel"]);
+	it("activates on Codex sign-in with the CLI defaults and advertises only search commands, also to scripts", async () => {
+		expect(h.session.getActiveToolNames()).toEqual(["codemode", "wait", "cancel"]);
 		expect(h.session.getCallableToolNames()).toEqual([]);
+		await signIn();
+		expect(h.session.getActiveToolNames()).toEqual(["codemode", "wait", "cancel", "web_run"]);
+		expect(h.session.getCallableToolNames()).toEqual(["web_run"]);
 		expect(h.session.getToolDefinition("web_run")?.annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
 		h.session.setActiveToolsByName(["web_run", "codemode"]);
 		expect(h.session.getCallableToolNames()).toEqual(["web_run"]);

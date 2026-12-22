@@ -1,4 +1,4 @@
-// Session-managed non-interactive Bash. The CLI registers bash inactive by default.
+// Session-managed non-interactive Bash. The CLI selects it by default; SDK hosts opt in.
 import { type Static, Type } from "typebox";
 import type { ExtensionFactory, ExtensionToolContext } from "../core/extensions/types.ts";
 import { withTaskRenderers } from "../core/tasks/renderer.ts";

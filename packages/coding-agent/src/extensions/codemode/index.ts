@@ -2,8 +2,8 @@
  * The `codemode` tool as an extension. The CLI loads it as a built-in extension; SDK users
  * add `createCodemodeExtension()` to their extension factories.
  *
- * `codemode` is registered inactive. Activate it with `--tools`, the `defaultTools` setting, or
- * `setActiveTools()`; the MCP extension activates it when MCP tools are only reachable from scripts.
+ * The CLI selects `codemode` by default. Registration alone does not activate it in an SDK session.
+ * The MCP extension also activates it when MCP tools are only reachable from scripts.
  * While it is active, every prompt lists the tools and namespaces scripts can call in the `codemode`
  * section, as they are when the prompt starts, pending namespaces (`pi.registerPendingNamespace()`) as
  * connecting; pi appends the section when it changed.

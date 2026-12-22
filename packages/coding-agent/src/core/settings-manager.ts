@@ -87,7 +87,7 @@ function deepMergeObjects(base: Record<string, unknown>, overrides: Record<strin
 	return result;
 }
 
-/** Tools enabled at startup when `defaultTools` does not change them. */
+/** SDK defaults. A CLI session supplies its own initial selection alongside its extensions. */
 export const DEFAULT_TOOL_NAMES: readonly string[] = ["wait", "cancel"];
 
 /** Whether a tool selection entry is a `+name` or `-name` modifier. */
@@ -125,24 +125,20 @@ export function applyToolModifiers(base: readonly string[], entries: readonly st
 	return tools;
 }
 
-/**
- * Merge `defaultTools` of two settings layers. A list with plain tool names replaces the inherited
- * one; a list of only `+name`/`-name` entries is appended, so it modifies the inherited selection.
- */
+/** Only a nonempty list of modifiers extends the inherited selection. An empty list replaces it. */
 function mergeDefaultTools(base: string[] | undefined, overrides: string[] | undefined): string[] | undefined {
 	if (overrides === undefined) return base;
 	// Settings files are not validated; a malformed value replaces instead of throwing here.
-	if (!Array.isArray(base) || !Array.isArray(overrides) || !overrides.every(isToolModifier)) return overrides;
-	return [...base, ...overrides];
-}
-
-/**
- * Resolve a merged `defaultTools` list: plain names replace `DEFAULT_TOOL_NAMES`, then `+name` adds
- * and `-name` removes a tool, in list order.
- */
-function resolveDefaultTools(entries: string[]): string[] {
-	const plain = entries.filter((entry) => !isToolModifier(entry));
-	return applyToolModifiers(plain.length > 0 || entries.length === 0 ? plain : DEFAULT_TOOL_NAMES, entries);
+	if (
+		!Array.isArray(base) ||
+		!Array.isArray(overrides) ||
+		overrides.length === 0 ||
+		!overrides.every(isToolModifier)
+	) {
+		return overrides;
+	}
+	// Concatenating [] and ["+read"] would lose the explicit empty base and re-enable every default.
+	return base.length === 0 ? applyToolModifiers(base, overrides) : [...base, ...overrides];
 }
 
 /** Deep merge settings: project/overrides take precedence, nested objects merge recursively */
@@ -167,6 +163,8 @@ export type SettingsScope = "global" | "project";
 
 export interface SettingsManagerCreateOptions {
 	projectTrusted?: boolean;
+	/** Host defaults for a fresh session, before settings and tool flags. Never persisted. */
+	initialToolNames?: readonly string[];
 }
 
 export interface SettingsStorage {
@@ -281,6 +279,7 @@ export class SettingsManager {
 	private projectSettings: Settings;
 	private settings: Settings;
 	private projectTrusted: boolean;
+	private readonly initialToolNames: readonly string[];
 	private modifiedFields = new Set<keyof Settings>(); // Track global fields modified during session
 	private modifiedNestedFields = new Map<keyof Settings, Set<string>>(); // Track global nested field modifications
 	private modifiedProjectFields = new Set<keyof Settings>(); // Track project fields modified during session
@@ -298,13 +297,14 @@ export class SettingsManager {
 		globalLoadError: Error | null = null,
 		projectLoadError: Error | null = null,
 		initialErrors: SettingsError[] = [],
-		projectTrusted = true,
+		options: SettingsManagerCreateOptions = {},
 		settingsPaths: SettingsPaths = {},
 	) {
 		this.storage = storage;
 		this.globalSettings = initialGlobal;
 		this.projectSettings = initialProject;
-		this.projectTrusted = projectTrusted;
+		this.projectTrusted = options.projectTrusted ?? true;
+		this.initialToolNames = options.initialToolNames ?? DEFAULT_TOOL_NAMES;
 		this.globalSettingsLoadError = globalLoadError;
 		this.projectSettingsLoadError = projectLoadError;
 		this.errors = [...initialErrors];
@@ -338,9 +338,8 @@ export class SettingsManager {
 		options: SettingsManagerCreateOptions,
 		settingsPaths: SettingsPaths = {},
 	): SettingsManager {
-		const projectTrusted = options.projectTrusted ?? true;
 		const globalLoad = SettingsManager.tryLoadFromStorage(storage, "global");
-		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", projectTrusted);
+		const projectLoad = SettingsManager.tryLoadFromStorage(storage, "project", options.projectTrusted);
 		const initialErrors: SettingsError[] = [];
 		if (globalLoad.error) {
 			initialErrors.push(toSettingsError("global", globalLoad.error, settingsPaths.global));
@@ -356,7 +355,7 @@ export class SettingsManager {
 			globalLoad.error,
 			projectLoad.error,
 			initialErrors,
-			projectTrusted,
+			options,
 			settingsPaths,
 		);
 	}
@@ -1389,11 +1388,19 @@ export class SettingsManager {
 		return this.settings.enabledModels;
 	}
 
-	/** The resolved `defaultTools` selection, or undefined when no settings layer sets it. */
-	getDefaultTools(): string[] | undefined {
+	/** Resolve the configured selection against a base, or return undefined if no layer set it. */
+	getDefaultTools(base: readonly string[] = DEFAULT_TOOL_NAMES): string[] | undefined {
 		const tools = this.settings.defaultTools;
 		if (tools === undefined) return undefined;
-		return resolveDefaultTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : []);
+		// Settings files are not schema-checked on read.
+		const entries = Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : [];
+		const plain = entries.filter((entry) => !isToolModifier(entry));
+		return applyToolModifiers(plain.length > 0 || entries.length === 0 ? plain : base, entries);
+	}
+
+	/** The host's initial selection, including any changes from global and project settings. */
+	getInitialTools(): string[] {
+		return this.getDefaultTools(this.initialToolNames) ?? [...this.initialToolNames];
 	}
 
 	setEnabledModels(patterns: string[] | undefined): void {

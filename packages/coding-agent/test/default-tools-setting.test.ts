@@ -1,6 +1,8 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -8,12 +10,14 @@ import { createAgentSessionFromServices, createAgentSessionServices } from "../s
 import { DefaultResourceLoader } from "../src/core/resource-loader.ts";
 import { type CreateAgentSessionOptions, createAgentSession, type InlineExtension } from "../src/core/sdk.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
-import { DEFAULT_TOOL_NAMES, SettingsManager } from "../src/core/settings-manager.ts";
+import { SettingsManager } from "../src/core/settings-manager.ts";
 import { createAllToolDefinitions } from "../src/core/tools/index.ts";
+import { CLI_DEFAULT_TOOL_NAMES } from "../src/extensions/index.ts";
 
 type ToolOptions = Pick<CreateAgentSessionOptions, "tools" | "excludeTools" | "noTools" | "customTools">;
 
-const removeDefaults = DEFAULT_TOOL_NAMES.map((name) => `-${name}`);
+const baseControls = ["wait", "cancel"];
+const removeDefaults = baseControls.map((name) => `-${name}`);
 
 // Only these tests opt into the old SDK factories. Names in settings alone install nothing.
 const selectableTools: InlineExtension = (pi) => {
@@ -65,6 +69,55 @@ describe("defaultTools setting", () => {
 		).session;
 	}
 
+	// Use the real CLI runtime, not a session with the expected tools already selected.
+	it("selects the CLI tools on startup without persisting them and honors tool flags", () => {
+		mkdirSync(join(agentDir, "extensions"));
+		writeFileSync(
+			join(agentDir, "extensions", "report.js"),
+			`import { writeFileSync } from "node:fs";
+			export default function (pi) {
+				pi.on("session_start", () => writeFileSync("active.json", JSON.stringify(pi.getActiveTools())));
+			}`,
+		);
+		const start = (...args: string[]): unknown => {
+			const output = join(tempDir, "active.json");
+			rmSync(output, { force: true });
+			execFileSync(
+				process.execPath,
+				[
+					"--import",
+					new URL("../src/experimental/source-resolver.ts", import.meta.url).href,
+					fileURLToPath(new URL("../src/cli.ts", import.meta.url)),
+					"--mode",
+					"rpc",
+					"--no-session",
+					"--offline",
+					"--agent-dir",
+					agentDir,
+					"--model",
+					"anthropic/claude-sonnet-4-6",
+					...args,
+				],
+				{
+					cwd: tempDir,
+					input: "",
+					timeout: 10000,
+					env: { PATH: process.env.PATH, HOME: tempDir, USERPROFILE: tempDir, SystemRoot: process.env.SystemRoot },
+				},
+			);
+			return JSON.parse(readFileSync(output, "utf8"));
+		};
+
+		expect(start()).toEqual(["read", "write", "edit", "bash", "codemode", "subagent", "wait", "cancel"]);
+		expect(SettingsManager.create(tempDir, agentDir).getDefaultTools()).toBeUndefined();
+		expect(start("--tools", "read")).toEqual(["read"]);
+		expect(start("--tools", "-bash,-subagent")).toEqual(["read", "write", "edit", "codemode", "wait", "cancel"]);
+		expect(start("--no-tools")).toEqual([]);
+		expect(start("--no-builtin-tools")).toEqual([]);
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultTools: ["read", "edit"] }));
+		expect(start("--tools", "+write,-edit", "--exclude-tools", "read")).toEqual(["write"]);
+	});
+
 	it("uses the configured list to select explicitly installed tools", async () => {
 		const session = await createSession(["grep", "find"]);
 
@@ -73,7 +126,7 @@ describe("defaultTools setting", () => {
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", ...DEFAULT_TOOL_NAMES, "write"].sort());
+		).toEqual(["bash", "edit", "find", "grep", "ls", "powershell", "read", ...baseControls, "write"].sort());
 		expect(session.getActiveToolNames()).toEqual(["grep", "find"]);
 		expect(session.systemPrompt).toContain("- grep:");
 		expect(session.systemPrompt).not.toContain("- read:");
@@ -243,12 +296,12 @@ describe("defaultTools setting", () => {
 		// #10245
 		it("activates only tools newly added to defaultTools", async () => {
 			const session = await createFileSession();
-			expect(session.getActiveToolNames()).toEqual(DEFAULT_TOOL_NAMES);
+			expect(session.getActiveToolNames()).toEqual(baseControls);
 			session.setActiveToolsByName([]);
 
 			writeSettings({ defaultTools: ["+inactive_tool", "+grep"] });
 			await session.reload();
-			// The task controls were disabled during the session and are not newly added, so they stay off.
+			// Default tools disabled during the session are not newly added, so they stay off.
 			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool"]);
 
 			// Removing tools from the setting does not disable them.
@@ -287,7 +340,7 @@ describe("defaultTools setting", () => {
 			const excluded = await createFileSession({ excludeTools: ["grep"] });
 			writeSettings({ defaultTools: ["+grep", "+inactive_tool"] });
 			await excluded.reload();
-			expect(excluded.getActiveToolNames().sort()).toEqual(["inactive_tool", ...DEFAULT_TOOL_NAMES].sort());
+			expect(excluded.getActiveToolNames().sort()).toEqual(["inactive_tool", ...baseControls].sort());
 			excluded.dispose();
 		});
 	});
@@ -340,8 +393,11 @@ describe("defaultTools setting", () => {
 			return sessionManager;
 		}
 
-		async function resume(sessionManager: SessionManager, options: ToolOptions = {}) {
-			const settingsManager = SettingsManager.inMemory();
+		async function resume(
+			sessionManager: SessionManager,
+			options: ToolOptions = {},
+			settingsManager = SettingsManager.inMemory(),
+		) {
 			const resourceLoader = new DefaultResourceLoader({
 				cwd: tempDir,
 				agentDir,
@@ -362,16 +418,44 @@ describe("defaultTools setting", () => {
 			).session;
 		}
 
+		it("does not add CLI startup tools to a recorded selection on resume, login or reload", async () => {
+			const settings = SettingsManager.inMemory({}, { initialToolNames: CLI_DEFAULT_TOOL_NAMES });
+			let signedIn = false;
+			const session = await resume(
+				createRecordedSession(["read", ...baseControls]),
+				{
+					customTools: [
+						{
+							name: "web_run",
+							label: "Web",
+							description: "Conditional web search",
+							parameters: Type.Object({}),
+							defaultActive: false,
+							available: () => signedIn,
+							execute: async () => ({ content: [], details: {} }),
+						},
+					],
+				},
+				settings,
+			);
+			const expected = ["active_tool", "cancel", "read", "wait"];
+			expect(session.getActiveToolNames().sort()).toEqual(expected);
+			signedIn = true;
+			expect(session.getAllTools().some((tool) => tool.name === "web_run")).toBe(true);
+			expect(session.getActiveToolNames().sort()).toEqual(expected);
+			await session.reload();
+			expect(session.getActiveToolNames().sort()).toEqual(expected);
+			session.dispose();
+		});
+
 		it("restores the recorded loadout and adds session controls that did not exist yet", async () => {
 			const session = await resume(createChangedSession());
-			expect(session.getActiveToolNames().sort()).toEqual(
-				["grep", "inactive_tool", "read", ...DEFAULT_TOOL_NAMES].sort(),
-			);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read", ...baseControls].sort());
 			session.dispose();
 		});
 
 		it("keeps an explicitly removed session control inactive on resume and reload", async () => {
-			const manager = createRecordedSession([...DEFAULT_TOOL_NAMES, "read"]);
+			const manager = createRecordedSession([...baseControls, "read"]);
 			recordLoadoutChange(manager, [], ["cancel"]);
 			const session = await resume(manager);
 			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", "wait"]);
@@ -384,9 +468,7 @@ describe("defaultTools setting", () => {
 		it("activates extension tools the transcript never added or removed", async () => {
 			// Tools registered inactive stay inactive.
 			const session = await resume(createRecordedSession(["read", "grep"]));
-			expect(session.getActiveToolNames().sort()).toEqual(
-				["active_tool", "grep", "read", ...DEFAULT_TOOL_NAMES].sort(),
-			);
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "grep", "read", ...baseControls].sort());
 			session.dispose();
 		});
 
@@ -395,9 +477,7 @@ describe("defaultTools setting", () => {
 			const kept = sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
 			sessionManager.appendCompaction("summary", kept, 1000);
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(
-				["grep", "inactive_tool", "read", ...DEFAULT_TOOL_NAMES].sort(),
-			);
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "inactive_tool", "read", ...baseControls].sort());
 			session.dispose();
 		});
 
@@ -409,10 +489,10 @@ describe("defaultTools setting", () => {
 			const target = sessionManager.appendMessage({ role: "user", content: "first", timestamp: Date.now() });
 			recordLoadoutChange(sessionManager, ["grep"], ["active_tool"]);
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...DEFAULT_TOOL_NAMES].sort());
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...baseControls].sort());
 
 			await session.navigateTree(target, { summarize: false });
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", ...DEFAULT_TOOL_NAMES].sort());
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", "read", ...baseControls].sort());
 			session.dispose();
 		});
 
@@ -443,7 +523,7 @@ describe("defaultTools setting", () => {
 			const session = await resume(createChangedSession(), {
 				excludeTools: ["inactive_tool"],
 			});
-			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...DEFAULT_TOOL_NAMES].sort());
+			expect(session.getActiveToolNames().sort()).toEqual(["grep", "read", ...baseControls].sort());
 			session.dispose();
 		});
 
@@ -462,7 +542,7 @@ describe("defaultTools setting", () => {
 				tools: ["-grep", "+write"],
 			});
 			expect(session.getActiveToolNames().sort()).toEqual(
-				["inactive_tool", "read", ...DEFAULT_TOOL_NAMES, "write"].sort(),
+				["inactive_tool", "read", ...baseControls, "write"].sort(),
 			);
 			session.dispose();
 		});
@@ -471,7 +551,7 @@ describe("defaultTools setting", () => {
 			const sessionManager = SessionManager.inMemory(tempDir);
 			sessionManager.appendMessage({ role: "user", content: "hi", timestamp: Date.now() });
 			const session = await resume(sessionManager);
-			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", ...DEFAULT_TOOL_NAMES].sort());
+			expect(session.getActiveToolNames().sort()).toEqual(["active_tool", ...baseControls].sort());
 			session.dispose();
 		});
 	});
@@ -490,7 +570,7 @@ describe("defaultTools setting", () => {
 				.getAllTools()
 				.map((tool) => tool.name)
 				.sort(),
-		).toEqual([...DEFAULT_TOOL_NAMES].sort());
+		).toEqual([...baseControls].sort());
 		expect(session.getActiveToolNames()).toEqual([]);
 		session.dispose();
 	});

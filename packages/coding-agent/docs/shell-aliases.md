@@ -81,7 +81,7 @@ Aliases must use Bash-compatible syntax. Do not source an arbitrary `.zshrc` int
 
 ### The prefix works for `!` but not for an extension tool
 
-`shellCommandPrefix` does not enable a model tool. Use `--tools 'wait,cancel,bash'` for Pi's task-managed Bash. An extension that replaces that tool or registers another shell controls its own setup. Check that extension's documentation.
+`shellCommandPrefix` does not enable a model tool. The CLI enables task-managed Bash by default. Use `--tools 'wait,cancel,bash'` to select only Bash and the task controls. An extension that replaces that tool or registers another shell controls its own setup. Check that extension's documentation.
 
 ### `shopt` is not found
 

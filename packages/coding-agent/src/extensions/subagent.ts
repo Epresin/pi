@@ -36,7 +36,7 @@ const parameters = Type.Object(
 	{ additionalProperties: false },
 );
 
-/** Register one opt-in entry for new assignments, live instructions and follow-up work. */
+/** Register one entry for new assignments, live instructions and follow-up work. The CLI selects it by default. */
 export function createSubagentExtension(): ExtensionFactory {
 	return (pi) => {
 		let children: Subagents | undefined;
