@@ -154,11 +154,12 @@ export class InteractiveThemeController {
 	preview(themeSettingOrName: string): void {
 		const themeName = resolveThemeSetting(themeSettingOrName, getTerminalTheme()) ?? this.activeThemeName;
 		if (!themeName) return;
-		if (setTheme(themeName, true).success) {
-			this.previewSetting = themeSettingOrName === this.getThemeSelection() ? undefined : themeSettingOrName;
-			this.ui.invalidate();
-			this.ui.requestRender();
-		}
+		const result = setTheme(themeName, true);
+		this.previewSetting =
+			result.success && themeSettingOrName !== this.getThemeSelection() ? themeSettingOrName : undefined;
+		// Even a failed preview installs the system theme, invalidating cached colors.
+		this.ui.invalidate();
+		this.ui.requestRender();
 	}
 
 	disableAutoSync(): void {

@@ -1,6 +1,6 @@
 // Use the signed-in account's context limits, not a guessed limit based on the model name.
 import { hash } from "node:crypto";
-import { formatUserAgent, type Model, type OAuthAuth } from "@earendil-works/pi-ai";
+import { getIdentityHeaders, type Model, type OAuthAuth } from "@earendil-works/pi-ai";
 import { setCodexAuthHeaders } from "@earendil-works/pi-ai/utils/openai-codex";
 import type { ExtensionFactory, InlineExtension } from "../../core/extensions/types.ts";
 
@@ -54,7 +54,7 @@ export function createOpenAIContextExtension(): ExtensionFactory {
 				let catalog = catalogs.get(oauth);
 				if (catalog?.credential !== credential) catalog = undefined;
 				if (!catalog || Date.now() >= catalog.refreshAt) {
-					const headers = new Headers({ accept: "application/json", "user-agent": formatUserAgent() });
+					const headers = new Headers({ accept: "application/json", ...getIdentityHeaders(model) });
 					if (target === codex) {
 						headers.set("originator", "pi");
 						setCodexAuthHeaders(headers, token);

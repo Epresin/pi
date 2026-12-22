@@ -16,7 +16,7 @@ import type {
 } from "./types.ts";
 
 /** Hooks apply to individual calls regardless of how they are scheduled. */
-export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall">;
+export type ToolCallHooks = Pick<AgentLoopConfig, "beforeToolCall" | "afterToolCall" | "missingToolError">;
 
 type ToolUpdateSink = (partialResult: AgentToolCallOutcome["result"]) => Promise<void> | void;
 
@@ -160,7 +160,10 @@ async function prepare(toolCall: AgentToolCall, options: RunToolCallOptions): Pr
 	// Even skipped calls receive a result, so the transcript always pairs calls and results (#9986).
 	if (signal?.aborted) return { kind: "immediate", outcome: failed(toolCall, "Operation aborted") };
 	const tool = options.tools.find((candidate) => candidate.name === toolCall.name);
-	if (!tool) return { kind: "immediate", outcome: failed(toolCall, `Tool ${toolCall.name} not found`) };
+	if (!tool) {
+		const error = options.missingToolError?.(toolCall) ?? `Tool ${toolCall.name} not found`;
+		return { kind: "immediate", outcome: failed(toolCall, error) };
+	}
 
 	const startedAt = Date.now();
 	const state: ExecutionState = { phase: "preparing" };
@@ -373,6 +376,7 @@ export async function executeToolBatch(
 			signal,
 			beforeToolCall: config.beforeToolCall,
 			afterToolCall: config.afterToolCall,
+			missingToolError: config.missingToolError,
 			onUpdate: (partialResult) =>
 				publish({ type: "tool_execution_update", toolCallId, toolName, args, partialResult }),
 		};

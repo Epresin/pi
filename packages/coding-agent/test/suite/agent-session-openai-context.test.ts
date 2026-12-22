@@ -115,6 +115,7 @@ describe("builtin:openai-context", () => {
 		expect(headers.get("authorization")).toBe(`Bearer ${token("first")}`);
 		expect(headers.get("chatgpt-account-id")).toBe("first");
 		expect(headers.get("originator")).toBe("pi");
+		expect(headers.get("user-agent")).toMatch(/^pi\/\S+ \([^)]+\)$/);
 		await session.prompt("continue");
 		expect(seen).toEqual([872000]);
 		expect(h.eventsOfType("compaction_start")).toHaveLength(0);
@@ -168,6 +169,25 @@ describe("builtin:openai-context", () => {
 		await h.session.bindExtensions({});
 		expect(h.session.model).toBe(original);
 		expect(request).not.toHaveBeenCalled();
+	});
+
+	it("does not apply a classifier's context window to a chat model with the same ID", async () => {
+		const classifier = {
+			type: "classifier",
+			id: astra,
+			api: "typesafe-system-one",
+			baseUrl: "https://classifier.invalid",
+			contextWindow: 32768,
+		};
+		await setup({ modelsJson: { providers: { [codex]: { models: [classifier] } } } });
+		await login();
+		await select();
+		request.mockResolvedValueOnce(catalog());
+		await h.session.bindExtensions({});
+		expect(h.session.modelRuntime.getModelsOfType("classifier", codex)).toContainEqual(
+			expect.objectContaining(classifier),
+		);
+		expect(h.session.model?.contextWindow).toBe(872000);
 	});
 
 	it("skips discovery in offline mode, including token refresh", async () => {

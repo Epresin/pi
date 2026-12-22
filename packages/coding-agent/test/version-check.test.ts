@@ -52,7 +52,7 @@ describe("version checks", () => {
 			"https://pi.dev/api/latest-version",
 			expect.objectContaining({
 				headers: expect.objectContaining({
-					"User-Agent": expect.stringMatching(/^pi\/1\.2\.3 /),
+					"User-Agent": expect.stringMatching(/^pi\/1\.2\.3 \([^)]+\) pi-coding-agent$/),
 					accept: "application/json",
 				}),
 			}),
@@ -78,7 +78,10 @@ describe("version checks", () => {
 		expect(fetchMock).toHaveBeenCalledWith(
 			"https://api.github.com/repos/Epresin/pi/releases/latest",
 			expect.objectContaining({
-				headers: expect.objectContaining({ Authorization: "Bearer test-token" }),
+				headers: expect.objectContaining({
+					"User-Agent": expect.stringMatching(/^pi\/1\.9\.0-epr\.9 \([^)]+\)$/),
+					Authorization: "Bearer test-token",
+				}),
 			}),
 		);
 		await expect(checkForNewPiVersion("1.9.0-epr.10")).resolves.toBeUndefined();

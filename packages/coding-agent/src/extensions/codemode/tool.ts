@@ -301,6 +301,19 @@ function prepareCodemodeLoadout(loadout: ToolLoadout, options: CodemodeToolOptio
 	return { descriptions, parameterDescriptions, hiddenDeclarations };
 }
 
+/**
+ * What the model's direct call of a tool only scripts reach gets: models make it, since the `codemode` section names
+ * those tools, and "Tool X not found" leaves them retrying blind. An active tool is left out: in a sequential batch,
+ * a call after the one that activated it (`tool_search`) misses it, and the next turn has it.
+ */
+function directCallError(name: string, loadout: ToolLoadout): string | undefined {
+	if (loadout.declared.some((tool) => tool.name === name)) return undefined;
+	const id = toCodemodeIdentifier(name);
+	// The sandbox keeps the first binding when tool names normalize to the same identifier.
+	if (loadout.callable.find((tool) => toCodemodeIdentifier(tool.name) === id)?.name !== name) return undefined;
+	return `Tool ${name} is not available as a direct tool call: call it from a ${CODEMODE_TOOL_NAME} script, as \`await tools.${id}(args)\``;
+}
+
 export function createCodemodeToolDefinition(
 	options: CodemodeToolOptions = {},
 ): BuiltinToolDefinition<typeof codemodeSchema, unknown> {
@@ -314,6 +327,7 @@ export function createCodemodeToolDefinition(
 		// Scripts must not start other scripts.
 		exposure: "model-only",
 		prepareLoadout: (loadout) => prepareCodemodeLoadout(loadout, options),
+		directCallError,
 		// A script waits for the tools it calls through pending namespaces itself, so nothing has to be registered
 		// before it starts.
 		reachesTools: () => [],

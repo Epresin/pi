@@ -168,6 +168,7 @@ describe("web_run", () => {
 			const headers = new Headers(init?.headers);
 			expect(headers.get("authorization")).toBe(`Bearer ${token("test-account")}`);
 			expect(headers.get("chatgpt-account-id")).toBe("test-account");
+			expect(headers.get("user-agent")).toMatch(/^pi\/\S+ \([^)]+\)$/);
 			expect(JSON.parse(String(init?.body))).toEqual({
 				id: h.session.sessionId,
 				model: defaultModelPerProvider["openai-codex"],

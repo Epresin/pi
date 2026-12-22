@@ -4,6 +4,7 @@ import type { ExtensionFactory, ExtensionToolContext } from "../core/extensions/
 import { withTaskRenderers } from "../core/tasks/renderer.ts";
 import { TASK_INITIAL_WAIT_MS, type TaskWork } from "../core/tasks/runtime.ts";
 import {
+	type BashOperations,
 	type BashSpawnContext,
 	bashOutputSchema,
 	createLocalBashOperations,
@@ -37,6 +38,8 @@ type BashResult = Static<typeof outputSchema>;
 /** The host may set a safety deadline; neither models nor scripts select a command timeout. */
 export function createTaskBashExtension(options: { timeoutSeconds?: number } = {}): ExtensionFactory {
 	return (pi) => {
+		// Reuse the Windows shell lookup across commands, but honor live shellPath changes.
+		let shell: { path: string | undefined; ops: BashOperations } | undefined;
 		pi.registerTool({
 			name: "bash",
 			label: "Bash",
@@ -54,7 +57,13 @@ export function createTaskBashExtension(options: { timeoutSeconds?: number } = {
 			execute(args, ctx) {
 				const { shellPath, shellCommandPrefix } = pi.getSettings();
 				const spawn = resolveSpawnContext(args.command, ctx.cwd, { commandPrefix: shellCommandPrefix }, ctx);
-				return runBash(spawn, args.command, shellPath, options.timeoutSeconds, ctx);
+				if (!shell || shell.path !== shellPath) {
+					shell = {
+						path: shellPath,
+						ops: createLocalBashOperations({ shellPath: shellPath && normalizePath(shellPath) }),
+					};
+				}
+				return runBash(spawn, args.command, shell.ops, options.timeoutSeconds, ctx);
 			},
 			...withTaskRenderers({
 				renderCall: shellCall("$"),
@@ -84,11 +93,10 @@ export function createTaskBashExtension(options: { timeoutSeconds?: number } = {
 async function runBash(
 	spawn: BashSpawnContext,
 	command: string,
-	shellPath: string | undefined,
+	ops: BashOperations,
 	timeout: number | undefined,
 	ctx: ExtensionToolContext,
 ) {
-	const ops = createLocalBashOperations({ shellPath: shellPath && normalizePath(shellPath) });
 	const { output, handleData, finishOutput, stopPreview } = createShellOutput(
 		"pi-bash",
 		ctx.execution.hasUpdateListener ? ctx.execution.update : undefined,

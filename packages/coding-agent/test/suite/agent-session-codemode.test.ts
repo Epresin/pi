@@ -238,10 +238,17 @@ describe("AgentSession codemode tool", () => {
 			return response;
 		};
 		harness.setResponses([
-			record(fauxAssistantMessage([fauxToolCall("activate", {})], { stopReason: "toolUse" })),
+			record(
+				fauxAssistantMessage([fauxToolCall("activate", {}), fauxToolCall("echo", { text: "hi" })], {
+					stopReason: "toolUse",
+				}),
+			),
 			record(fauxAssistantMessage("done")),
 		]);
+		harness.session.agent.toolExecution = "sequential";
 		await harness.session.prompt("go");
+		// The batch cannot execute echo yet, but it is already active for the next turn.
+		expect(getToolResult(harness, "echo").content).toEqual([{ type: "text", text: "Tool echo not found" }]);
 		expect(requestTools[1]).toContain("echo");
 	});
 
@@ -263,6 +270,36 @@ describe("AgentSession codemode tool", () => {
 		expect(codemodeSection(harness)).toBe(
 			'<codemode>\nTools scripts can call: note_add\nNamespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:\n- notes: Shared notes\n</codemode>',
 		);
+	});
+
+	it("says a tool only scripts reach is callable from a codemode script when the model calls it directly", async () => {
+		const harness = await setup([
+			(pi) => {
+				for (const name of ["note_add", "note-add"]) {
+					pi.registerTool({ ...createToolDefinitionFromAgentTool(echoTool), name, exposure: "codemode" });
+				}
+			},
+		]);
+		const direct = async (name: string) => {
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall(name, { text: "a" })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("go");
+			return getToolResult(harness, name).content;
+		};
+		expect(await direct("note_add")).toEqual([
+			{
+				type: "text",
+				text: "Tool note_add is not available as a direct tool call: call it from a codemode script, as `await tools.note_add(args)`",
+			},
+		]);
+		// tools.note_add would invoke the other registration.
+		expect(await direct("note-add")).toEqual([{ type: "text", text: "Tool note-add not found" }]);
+		expect(await direct("nope")).toEqual([{ type: "text", text: "Tool nope not found" }]);
+		// Without codemode active, nothing says to call it from a script.
+		harness.session.setActiveToolsByName(["echo"]);
+		expect(await direct("note_add")).toEqual([{ type: "text", text: "Tool note_add not found" }]);
 	});
 
 	it("returns only the current script's callable tools from api() without starting any work", async () => {

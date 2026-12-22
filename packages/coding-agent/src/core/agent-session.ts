@@ -592,6 +592,10 @@ export class AgentSession {
 		// The agent and nested calls share hooks that read the current runner after reload.
 		this.agent.beforeToolCall = this._beforeToolCall;
 		this.agent.afterToolCall = this._afterToolCall;
+		this.agent.missingToolError = ({ name }) => {
+			this._refreshToolAvailability();
+			return this._toolRegistry.directCallError(name, this.agent.state.tools, this._extensionRunner);
+		};
 		this.agent.prepareToolResultMessage = (execution, message) => {
 			if (this._tasks.commits.prepare(execution, message)) return;
 			const summary = this._nestedToolCalls?.takeRecord(execution);

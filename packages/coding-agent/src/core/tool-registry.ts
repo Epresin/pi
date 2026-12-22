@@ -205,6 +205,39 @@ export class SessionToolRegistry {
 		return (definition.exposure ?? "direct") !== "direct" && this.entries.has("tool_search");
 	}
 
+	/** First active tool with guidance wins. Use original declarations, not the agent's annotated schemas. */
+	directCallError(name: string, active: readonly AgentTool[], runner: ExtensionRunner): string | undefined {
+		const entries = active.flatMap((tool) => this.entries.get(tool.name) ?? []);
+		let loadout: ToolLoadout | undefined;
+		for (const { definition, sourceInfo } of entries) {
+			if (!definition.directCallError) continue;
+			loadout ??= this.loadout(entries.map((entry) => entry.tool));
+			try {
+				const error = definition.directCallError(name, loadout);
+				if (error !== undefined) return error;
+			} catch (error) {
+				runner.emitError({
+					extensionPath: sourceInfo.path,
+					event: "direct_call_error",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+				});
+			}
+		}
+		return undefined;
+	}
+
+	private loadout(tools: AgentTool[]): ToolLoadout {
+		return {
+			declared: tools,
+			callable: this.getCallableTools(tools),
+			registered: Array.from(this.entries.values(), (entry) => entry.tool),
+			getExposure: (name) => this.entries.get(name)?.definition.exposure ?? "direct",
+			getNamespace: (name) => this.entries.get(name)?.definition.namespace,
+			getPromptGuidelines: (name) => this.entries.get(name)?.guidelines ?? [],
+		};
+	}
+
 	/** Keep active tools in their current order and append newly active ones to avoid prompt churn (#11495). */
 	prepareLoadout(
 		toolNames: string[],
@@ -224,14 +257,7 @@ export class SessionToolRegistry {
 		const hidden = new Set<string>();
 		if (hooks.length === 0) return { declared: tools, hidden };
 
-		const loadout: ToolLoadout = {
-			declared: tools,
-			callable: this.getCallableTools(tools),
-			registered: Array.from(this.entries.values(), (entry) => entry.tool),
-			getExposure: (name) => this.entries.get(name)?.definition.exposure ?? "direct",
-			getNamespace: (name) => this.entries.get(name)?.definition.namespace,
-			getPromptGuidelines: (name) => this.entries.get(name)?.guidelines ?? [],
-		};
+		const loadout = this.loadout(tools);
 		const descriptions = new Map<string, string>();
 		const parameterDescriptions = new Map<string, Record<string, string>>();
 		for (const { definition, sourceInfo } of hooks) {

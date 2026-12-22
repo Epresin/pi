@@ -6,7 +6,7 @@ import * as Diff from "diff";
 import { constants } from "fs";
 import { access, readFile } from "fs/promises";
 import { countLineFeeds, splitBom } from "../../utils/text.ts";
-import { resolveToCwd } from "./path-utils.ts";
+import { findFile, readCandidates } from "./path-utils.ts";
 
 export function normalizeToLF(text: string): string {
 	return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -753,21 +753,26 @@ export interface EditDiffError {
 /** UI-only preflight. The tool's stored diff and patch have their own result format. */
 export type EditPreview = ({ kind: "diff" } & EditDiffResult) | ({ kind: "error" } & EditDiffError);
 
+/** An access failure as `edit` and its preview report it: its code when it has one. */
+export function accessErrorText(error: unknown): string {
+	return error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
+}
+
 /**
  * Compute the diff for one or more edit operations without applying them.
  * Used for preview rendering in the TUI before the tool executes.
  */
 export async function computeEditsDiff(path: string, edits: Edit[], cwd: string): Promise<EditPreview> {
-	const absolutePath = resolveToCwd(path, cwd);
-
 	try {
-		// Check if file exists and is readable
-		try {
-			await access(absolutePath, constants.R_OK);
-		} catch (error: unknown) {
-			const errorMessage = error instanceof Error && "code" in error ? `Error code: ${error.code}` : String(error);
-			return { kind: "error", error: `Could not edit file: ${path}. ${errorMessage}.` };
-		}
+		// Find the file as the edit tool does, and check it exists and is readable
+		const lookup = await findFile(
+			readCandidates(path, cwd),
+			(candidate) => access(candidate, constants.R_OK),
+			"local",
+		);
+		const { spelling: shown, absolutePath } = lookup.candidate;
+		if (lookup.kind === "failed")
+			return { kind: "error", error: `Could not edit file: ${shown}. ${accessErrorText(lookup.error)}.` };
 
 		// Read the file
 		const rawContent = await readFile(absolutePath, "utf-8");
@@ -775,10 +780,10 @@ export async function computeEditsDiff(path: string, edits: Edit[], cwd: string)
 		// Strip BOM before matching (LLM won't include invisible BOM in oldText)
 		const { text: content } = splitBom(rawContent);
 		const normalizedContent = normalizeToLF(content);
-		const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, path);
+		const { baseContent, newContent, replacements } = applyEditsToNormalizedContent(normalizedContent, edits, shown);
 
 		// Generate the diff
-		const { diff, firstChangedLine } = generateEditDiff(path, baseContent, newContent, replacements);
+		const { diff, firstChangedLine } = generateEditDiff(shown, baseContent, newContent, replacements);
 		return { kind: "diff", diff, firstChangedLine };
 	} catch (err) {
 		return { kind: "error", error: err instanceof Error ? err.message : String(err) };

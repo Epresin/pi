@@ -36,6 +36,8 @@ Summaries are separate transcript entries, not tool calls. `pi.registerSummaryRe
 
 Pi handles the leading space between entries, clicks and global expansion. Apply `options.outputPad` yourself and use `options.keyText("app.tools.expand")` for the configured shortcut. When expanded, include `options.body` below your heading. It renders the original Markdown with Pi's theme and `summary` transformers, without a header or background. It is absent when collapsed.
 
+The same renderer can define `historyNotice({ tokensBefore, outputPad }, theme)` to style the marker above messages retained by a live compaction. This marker is not expandable or stored in the session. Omit the method or return `undefined` for Pi's standard notice.
+
 ## Single-call previews
 
 Keep a tool's summary in its own `renderCall` and `renderResult`, not in the layout. The same preview then works inside Pi's ordinary box, inside a compact row, and on replay. Use `context.expanded` for the full view. The HTML exporter renders both views independently, including the call arguments.

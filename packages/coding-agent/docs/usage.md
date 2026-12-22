@@ -14,7 +14,7 @@ Type a request and press `Enter` to send it. Use `Shift+Enter` to add a line, or
 
 To include files or images:
 
-- Type `@` to search for a file and add it to your prompt.
+- Type `@` to search for a file and insert its path into your prompt. The `@` only opens the search: selected files and folders are inserted as plain paths, and the search continues inside a selected folder.
 - Press `Tab` to complete a path.
 - Paste an image or drag it into a compatible terminal.
 
@@ -27,6 +27,8 @@ EPI's `builtin:codex-ui` extension places adjacent tool calls together, using th
 Consecutive file reads and simple searches appear as `Exploring` or `Explored`. Click the summary to see the original calls and output. Edits, failed calls, image results and background receipts stay separate. A collapsed Codemode row shows actions, failures and timing. Expand it to inspect the script and output. Grouping is for display only, not a check that a command is safe.
 
 `Context compacted` and `Branch summary` each take one line when collapsed. The token count on a compaction is the context size **before** compaction. Click the row to read that summary, or use `Ctrl+O` to expand summaries and tool output together.
+
+After a live compaction, a single line above the retained messages points to `/tree` for the full history. It scrolls with the chat. When the summary is already at the top (including on resume), there is no extra notice.
 
 For Pi's standard layout, disable `codex-ui` in `pi config` or add `"-builtin:codex-ui"` to the `extensions` array in `settings.json` and run `/reload`. This doesn't change your theme or enabled tools. Extension authors can supply a [tool layout](tool-layout.md) without replacing the tools.
 

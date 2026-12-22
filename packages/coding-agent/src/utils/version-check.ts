@@ -1,3 +1,4 @@
+import { formatUserAgent } from "@earendil-works/pi-ai";
 import { compare, valid } from "semver";
 import { fetchWithRetry } from "./management-http.ts";
 import { getPiUserAgent } from "./pi-user-agent.ts";
@@ -17,7 +18,10 @@ export function getEpiGithubRepo(): string {
 
 export function epiGithubHeaders(version: string): Record<string, string> {
 	const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
-	return { "User-Agent": getPiUserAgent(version), ...(token && { Authorization: `Bearer ${token}` }) };
+	return {
+		"User-Agent": formatUserAgent({ userAgent: "detailed", version, client: "" }),
+		...(token && { Authorization: `Bearer ${token}` }),
+	};
 }
 
 export interface LatestPiRelease {

@@ -1,5 +1,5 @@
 // Bundled Codex web search. The chat provider need not be Codex.
-import { formatUserAgent } from "@earendil-works/pi-ai";
+import { getIdentityHeaders } from "@earendil-works/pi-ai";
 import { setCodexAuthHeaders } from "@earendil-works/pi-ai/utils/openai-codex";
 import { type Static, type TSchema, Type } from "typebox";
 import type { ExtensionFactory, ExtensionToolContext, InlineExtension } from "../../core/extensions/types.ts";
@@ -134,7 +134,7 @@ async function searchHeaders(ctx: ExtensionToolContext, signal: AbortSignal): Pr
 		if (auth?.source === "OAuth" && auth.auth.apiKey) {
 			const headers = new Headers({
 				"content-type": "application/json",
-				"user-agent": formatUserAgent(),
+				...getIdentityHeaders({ provider, baseUrl: searchEndpoint }),
 				originator: "pi",
 			});
 			setCodexAuthHeaders(headers, auth.auth.apiKey);

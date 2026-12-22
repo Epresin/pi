@@ -393,6 +393,13 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
 
 	/**
+	 * The error text of a call naming a tool that is not in `context.tools` (`runToolCall()`: its `tools`); unset or
+	 * undefined: `Tool <name> not found`. Lets the app say where such a tool is, as for a tool only other tools may call.
+	 * The hooks do not run for the call.
+	 */
+	missingToolError?: (toolCall: AgentToolCall) => string | undefined;
+
+	/**
 	 * Attach host metadata to a prepared model call's result just before message_start, in source
 	 * order. Execution identity is local to the invocation; it must not be stored in the message.
 	 * Not called for preflight refusals or runToolCall(), which produces no transcript message.

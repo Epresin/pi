@@ -438,12 +438,17 @@ describe("builtin:codex-ui", () => {
 			h.setResponses([fauxAssistantMessage("**Compaction details**")]);
 			const result = await h.session.compact();
 			const header = ` • Context compacted · ${result.tokensBefore.toLocaleString()} tokens (ctrl+r to expand)`;
+			const notice = " • Earlier messages compacted · /tree for full history";
+			expect(lines().filter(Boolean)[0]).toBe(notice);
+			expect(lines().filter((line) => line.includes("Earlier messages"))).toEqual([notice]);
+			expect(lines(40).filter(Boolean)[0]).toBe(" • Earlier messages compacted · /tree");
+			expect(chat.render(74)[lines().indexOf(notice)]).not.toContain("\x1b[48;");
 			expect(lines().at(-1)).toBe(header);
 			h.sessionManager.branchWithSummary(h.sessionManager.getLeafId(), "**Branch details**");
 			chat.clear();
 			mode.renderInitialMessages();
 			expect(lines().filter((line) => line.includes("•"))).toEqual([header, " • Branch summary (ctrl+r to expand)"]);
-			expect(lines().join("\n")).not.toMatch(/\[compaction\]|\[branch\]|details/);
+			expect(lines().join("\n")).not.toMatch(/\[compaction\]|\[branch\]|details|Earlier messages compacted/);
 			const uiContext = h.session.extensionRunner.getUIContext();
 			uiContext.setToolsExpanded(true);
 			expect(lines()).toContain("   Compaction details");

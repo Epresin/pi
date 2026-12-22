@@ -80,16 +80,27 @@ export const renderSummary: SummaryRenderer = (message, { body, outputPad, keyTe
 	const details = compaction ? title + theme.fg("muted", ` · ${message.tokensBefore.toLocaleString()} tokens`) : title;
 	const key = body ? "" : keyText("app.tools.expand");
 	const heading = key ? details + theme.fg("dim", ` (${key} to expand)`) : details;
-	// Drop the hint, then the token count, rather than cutting through either one on narrow terminals.
-	const labels = [heading, details, title].map((text) => ({ width: visibleWidth(text), lines: [text] }));
 	const content = new Container();
-	content.addChild({
-		render: (width) => labels.find((label) => label.width <= width)?.lines ?? [truncateToWidth(title, width, "…")],
-		invalidate() {},
-	});
+	content.addChild(fittingLabel(title, heading, details));
 	if (body) content.addChild(body);
 	return new MarkedRow(outputPad, content, theme.fg("muted", "•"));
 };
+
+renderSummary.historyNotice = ({ outputPad }, theme) => {
+	const title = theme.fg("muted", "Earlier messages compacted");
+	const hint = theme.fg("dim", " · /tree");
+	const label = fittingLabel(title, title + hint + theme.fg("dim", " for full history"), title + hint);
+	return new MarkedRow(outputPad, label, theme.fg("muted", "•"));
+};
+
+// Drop whole hints before truncating the title on narrow terminals.
+function fittingLabel(title: string, ...variants: string[]): Component {
+	const labels = [...variants, title].map((text) => ({ width: visibleWidth(text), lines: [text] }));
+	return {
+		render: (width) => labels.find((label) => label.width <= width)?.lines ?? [truncateToWidth(title, width, "…")],
+		invalidate() {},
+	};
+}
 
 class MarkedRow implements Component {
 	private readonly outputPad: number;
