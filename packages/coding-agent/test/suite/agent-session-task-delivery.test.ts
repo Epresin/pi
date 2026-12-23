@@ -280,6 +280,33 @@ describe("receipt and result ownership", () => {
 		expect(h.session.messages.map(getMessageText).join("\n")).not.toContain("private failure");
 	});
 
+	it("reports pending work from a visible receipt through result delivery, not just while running", async () => {
+		const pending = pendingJob();
+		await setup(pending.start);
+		await batch(job());
+		const [{ receiptId }] = h.session.getBackgroundTasks();
+		const parentId = h.sessionManager.getEntry(receiptId)?.parentId;
+		if (!parentId) throw new Error("No receipt parent");
+
+		const changes: { running: number; pending: boolean }[] = [];
+		const unsubscribe = h.session.subscribeBackgroundTasks(() => {
+			changes.push({ running: h.session.runningBackgroundTaskCount, pending: h.session.hasPendingBackgroundWork });
+		});
+		await h.session.navigateTree(parentId);
+		await h.session.navigateTree(receiptId);
+		pending.done.resolve("done");
+		await setImmediate();
+		await h.session.waitForIdle();
+		unsubscribe();
+
+		expect(changes).toEqual([
+			{ running: 0, pending: false },
+			{ running: 1, pending: true },
+			{ running: 0, pending: true },
+			{ running: 0, pending: false },
+		]);
+	});
+
 	it("binds results and controls to the committed receipt's branch", async () => {
 		const pending = pendingJob();
 		await setup(pending.start);
@@ -544,8 +571,15 @@ describe("progress commits", () => {
 		}));
 		const starting = batch(job());
 		const signal = await entered.promise;
+		// A subscriber joining here will never see a background event for this foreground result.
+		const initial = h.session.hasPendingBackgroundWork;
+		const changed = vi.fn();
+		const unsubscribe = h.session.subscribeBackgroundTasks(changed);
 		pending.done.resolve("whole result");
 		await starting;
+		unsubscribe();
+		expect(initial).toBe(false);
+		expect(changed).not.toHaveBeenCalled();
 		expect(signal.aborted).toBe(true);
 		expect(accept).not.toHaveBeenCalled();
 		expect(replies(h, "job")).toEqual(["whole result"]);

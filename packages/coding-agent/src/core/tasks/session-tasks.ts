@@ -122,6 +122,7 @@ const RECENT_LIMIT = 32;
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_SUMMARY_CHARS = 4096;
 const CANCELLED_TEXT = "Task cancelled.";
+const NO_BACKGROUND_WORK = { running: 0, pending: false };
 
 export class SessionTasks {
 	readonly commits = new TaskCommits();
@@ -139,7 +140,7 @@ export class SessionTasks {
 	private readonly abandoned = new Set<Promise<void>>();
 	private readonly summaries = new WeakMap<CompactionEntry, string>();
 	private backgroundEvents?: EventBusController;
-	private backgroundCount?: { leaf: string | null; count: number };
+	private cachedBackgroundActivity?: { leaf: string | null; running: number; pending: boolean };
 	private nextProgress?: string;
 	private closed = false;
 	private cleanupFailed = false;
@@ -170,23 +171,25 @@ export class SessionTasks {
 		return false;
 	}
 
-	/** The footer reads this every frame. Only committed roots have their own delivery, just as in wait. */
-	get runningBackgroundCount(): number {
-		if (this.closed || !this.tasks.size) return 0;
+	/** Only committed roots have a delivery. A finished task stays pending until its result is acknowledged. */
+	get backgroundActivity(): { readonly running: number; readonly pending: boolean } {
+		if (this.closed || !this.tasks.size) return NO_BACKGROUND_WORK;
 		const leaf = this.host.history.getLeafId();
-		if (this.backgroundCount?.leaf === leaf) return this.backgroundCount.count;
+		if (this.cachedBackgroundActivity?.leaf === leaf) return this.cachedBackgroundActivity;
 		let branch: Set<string> | undefined;
-		let count = 0;
+		let running = 0;
+		let pending = false;
 		for (const task of this.tasks.values()) {
-			if (task.status !== "running" || task.delivery?.state !== "pending") continue;
+			if (task.delivery?.state !== "pending") continue;
 			if (task.delivery.source !== leaf) {
 				branch ??= this.branch();
 				if (!branch.has(task.delivery.source)) continue;
 			}
-			count++;
+			pending = true;
+			if (task.status === "running") running++;
 		}
-		this.backgroundCount = { leaf, count };
-		return count;
+		this.cachedBackgroundActivity = { leaf, running, pending };
+		return this.cachedBackgroundActivity;
 	}
 
 	/** A task can finish without a new transcript entry, e.g. while its result hook is running. */
@@ -196,7 +199,7 @@ export class SessionTasks {
 	}
 
 	private backgroundChanged(): void {
-		this.backgroundCount = undefined;
+		this.cachedBackgroundActivity = undefined;
 		this.backgroundEvents?.emit("change", undefined);
 	}
 
@@ -391,6 +394,7 @@ export class SessionTasks {
 				if (byUser && !message.content.some((part) => part.type === "text" && part.text === confirmation)) return;
 				delivery.state = "delivered";
 				delivery.withdrawCancellation?.();
+				this.backgroundChanged();
 			},
 			abandon: () => {},
 		});
@@ -834,10 +838,12 @@ export class SessionTasks {
 			this.backgroundChanged();
 		}
 		const delivered = (entryId?: string) => {
+			const changed = delivery.state !== "delivered";
 			delivery.state = "delivered";
 			delivery.withdrawCancellation = undefined;
 			commitResult(task, success ? entryId : undefined, accept);
 			if (usage && source) this.host.usage(usage, task.id, source.provider, source.model);
+			if (changed) this.backgroundChanged();
 		};
 		// The cancel result may have committed while an action or the original result hook was pending.
 		if (delivery.state === "delivered") {
@@ -870,9 +876,11 @@ export class SessionTasks {
 			};
 		}
 		this.commits.track(message, delivered, () => {
+			const changed = delivery.state !== "unconfirmed";
 			delivery.state = "unconfirmed";
 			if (task.slot) task.slot.state = "blocked";
 			delivery.withdrawCancellation = undefined;
+			if (changed) this.backgroundChanged();
 		});
 		this.host.queue.enqueue(message, delivery.source);
 		this.host.wake();

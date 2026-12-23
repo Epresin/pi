@@ -1626,7 +1626,12 @@ export class AgentSession {
 
 	/** Running background roots whose receipts are on the current conversation branch. */
 	get runningBackgroundTaskCount(): number {
-		return this._tasks.runningBackgroundCount;
+		return this._tasks.backgroundActivity.running;
+	}
+
+	/** Whether a background receipt on the current branch is still awaiting its result. */
+	get hasPendingBackgroundWork(): boolean {
+		return this._tasks.backgroundActivity.pending;
 	}
 
 	/** Running and recent top-level jobs visible to the operator, not a model tool. */
@@ -1644,7 +1649,7 @@ export class AgentSession {
 		return this._tasks.cancelBackgroundTask(task);
 	}
 
-	/** Invalidate live UI on background transitions without adding events to the transcript or RPC stream. */
+	/** Observe background transitions separately from the main session event stream. */
 	subscribeBackgroundTasks(listener: () => void): () => void {
 		return this._tasks.subscribeBackgroundTasks(listener);
 	}
