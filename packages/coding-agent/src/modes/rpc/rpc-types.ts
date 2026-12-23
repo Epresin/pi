@@ -12,6 +12,9 @@ import type { BashResult } from "../../core/bash-executor.ts";
 import type { CompactionResult } from "../../core/compaction/index.ts";
 import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.ts";
 import type { SourceInfo } from "../../core/source-info.ts";
+import type { RpcTaskCommand, RpcTaskResponse } from "./rpc-task-types.ts";
+
+export type { RpcTaskCommand, RpcTaskEvent, RpcTaskResponse } from "./rpc-task-types.ts";
 
 // ============================================================================
 // RPC Commands (stdin)
@@ -71,7 +74,10 @@ export type RpcCommand =
 	| { id?: string; type: "get_messages" }
 
 	// Commands (available for invocation via prompt)
-	| { id?: string; type: "get_commands" };
+	| { id?: string; type: "get_commands" }
+
+	// EPI background tasks & child session inspection
+	| RpcTaskCommand;
 
 // ============================================================================
 // RPC Slash Command (for get_commands response)
@@ -240,6 +246,9 @@ export type RpcResponse =
 			success: true;
 			data: { commands: RpcSlashCommand[] };
 	  }
+
+	// EPI background tasks & child session inspection
+	| RpcTaskResponse
 
 	// Error response (any command can fail)
 	| { id?: string; type: "response"; command: string; success: false; error: string };

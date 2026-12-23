@@ -30,6 +30,7 @@ import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
 import { toJsonEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
+import { createRpcTaskBridge, isRpcTaskCommand } from "./rpc-tasks.ts";
 import type {
 	RpcCommand,
 	RpcExtensionUIRequest,
@@ -46,6 +47,9 @@ export type {
 	RpcExtensionUIResponse,
 	RpcResponse,
 	RpcSessionState,
+	RpcTaskCommand,
+	RpcTaskEvent,
+	RpcTaskResponse,
 } from "./rpc-types.ts";
 
 /**
@@ -61,6 +65,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	const output = (obj: RpcResponse | RpcExtensionUIRequest | object) => {
 		writeRawStdout(serializeJsonLine(obj));
 	};
+	const taskBridge = createRpcTaskBridge(output);
 
 	const success = <T extends RpcCommand["type"]>(
 		id: string | undefined,
@@ -335,6 +340,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		unsubscribeBackpressure = session.agent.subscribe(async () => {
 			await waitForRawStdoutBackpressure();
 		});
+		taskBridge.bind(session);
 		await session.bindExtensions({
 			uiContext: createExtensionUIContext(),
 			mode: "rpc",
@@ -393,9 +399,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			});
 		}
 	};
-
-	await rebindSession();
-	registerSignalHandlers();
 
 	// Handle a single command
 	const handleCommand = async (command: RpcCommand): Promise<RpcResponse | undefined> => {
@@ -720,6 +723,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 
 			default: {
+				if (isRpcTaskCommand(command)) {
+					return taskBridge.handleCommand(command, { success, error, send: output });
+				}
 				const unknownCommand = command as { type: string };
 				return error(id, unknownCommand.type, `Unknown command: ${unknownCommand.type}`);
 			}
@@ -732,6 +738,11 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 	async function shutdown(exitCode = 0, signal?: NodeJS.Signals): Promise<void> {
 		if (shuttingDown) return;
 		shuttingDown = true;
+		for (const [id, pending] of pendingExtensionRequests) {
+			pending.resolve({ type: "extension_ui_response", id, cancelled: true });
+		}
+		pendingExtensionRequests.clear();
+		taskBridge.dispose();
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		await runtimeHost.dispose();
@@ -756,39 +767,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		void shutdown();
 	}
 
-	const handleInputLine = async (line: string) => {
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(line);
-		} catch (parseError: unknown) {
-			output(
-				error(
-					undefined,
-					"parse",
-					`Failed to parse command: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
-				),
-			);
-			await waitForRawStdoutBackpressure();
-			return;
-		}
+	const queuedStartupCommands: RpcCommand[] = [];
 
-		// Handle extension UI responses
-		if (
-			typeof parsed === "object" &&
-			parsed !== null &&
-			"type" in parsed &&
-			parsed.type === "extension_ui_response"
-		) {
-			const response = parsed as RpcExtensionUIResponse;
-			const pending = pendingExtensionRequests.get(response.id);
-			if (pending) {
-				pendingExtensionRequests.delete(response.id);
-				pending.resolve(response);
-			}
-			return;
-		}
-
-		const command = parsed as RpcCommand;
+	const executeCommand = async (command: RpcCommand): Promise<void> => {
 		activeCommands++;
 		try {
 			let response: RpcResponse | undefined;
@@ -814,11 +795,53 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		}
 	};
 
+	const handleInputLine = async (line: string) => {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(line);
+		} catch (parseError: unknown) {
+			output(
+				error(
+					undefined,
+					"parse",
+					`Failed to parse command: ${parseError instanceof Error ? parseError.message : String(parseError)}`,
+				),
+			);
+			await waitForRawStdoutBackpressure();
+			return;
+		}
+
+		// Handle extension UI responses immediately, including during startup session_start hooks.
+		if (
+			typeof parsed === "object" &&
+			parsed !== null &&
+			"type" in parsed &&
+			parsed.type === "extension_ui_response"
+		) {
+			const response = parsed as RpcExtensionUIResponse;
+			const pending = pendingExtensionRequests.get(response.id);
+			if (pending) {
+				pendingExtensionRequests.delete(response.id);
+				pending.resolve(response);
+			}
+			return;
+		}
+
+		const command = parsed as RpcCommand;
+		if (!inputReady) {
+			queuedStartupCommands.push(command);
+			return;
+		}
+		await executeCommand(command);
+	};
+
 	const onInputEnd = () => {
 		void shutdown();
 	};
 	process.stdin.on("end", onInputEnd);
 
+	// Attach stdin reader BEFORE awaiting rebindSession() so extension_ui_response frames can
+	// unblock startup extension dialogs instead of deadlocking session_start.
 	detachInput = (() => {
 		const detachJsonl = attachJsonlLineReader(process.stdin, (line) => {
 			void handleInputLine(line);
@@ -828,7 +851,14 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			process.stdin.off("end", onInputEnd);
 		};
 	})();
+
+	registerSignalHandlers();
+	await rebindSession();
 	inputReady = true;
+	while (queuedStartupCommands.length > 0 && !shuttingDown) {
+		const next = queuedStartupCommands.shift()!;
+		void executeCommand(next);
+	}
 	// Handle a shutdown requested during startup (e.g. from session_start).
 	checkShutdownRequested();
 

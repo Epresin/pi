@@ -198,7 +198,13 @@ function renderOutput(delta: OutputDelta, seen: number, value?: BashResult) {
 	if (value && value.exit_code !== null) lines.push(`Command exited with code ${value.exit_code}`);
 	return {
 		content: [{ type: "text" as const, text: lines.join("\n") }],
-		details: { from: seen, to: delta.end, omittedBytes: delta.omittedBytes, file },
+		details: {
+			from: seen,
+			to: delta.end,
+			omittedBytes: delta.omittedBytes,
+			file,
+			...(value ? { exitCode: value.exit_code, timedOut: value.timed_out } : {}),
+		},
 		...(value ? { structuredContent: value, isError: value.timed_out || value.exit_code !== 0 } : {}),
 	};
 }

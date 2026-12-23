@@ -142,7 +142,11 @@ export class Subagents {
 /** The operator can inspect this run even when its transcript must not become a continuation checkpoint. */
 class SubagentView implements TaskView {
 	readonly title: string;
-	private readonly model: string;
+	readonly provider: string;
+	readonly model: string;
+	readonly thinkingLevel: string;
+	private readonly modelLabel: string;
+	private readonly runStartIndex: number;
 	private live?: AgentSession;
 	private entries: SessionEntry[] = [];
 	private readonly current: string[] = [];
@@ -150,7 +154,11 @@ class SubagentView implements TaskView {
 
 	constructor(session: AgentSession, child: Child, prompt: string) {
 		this.title = prompt;
-		this.model = `${child.model} · ${child.thinkingLevel}`;
+		this.provider = child.provider;
+		this.model = child.model;
+		this.thinkingLevel = child.thinkingLevel;
+		this.modelLabel = `${child.model} · ${child.thinkingLevel}`;
+		this.runStartIndex = child.history ? child.history.length - 1 : 0;
 		this.live = session;
 		session.subscribe((event) => {
 			if (event.type === "tool_execution_start" && event.parentToolCallId === undefined) {
@@ -174,17 +182,18 @@ class SubagentView implements TaskView {
 	}
 
 	summary(): string {
-		return `${this.model} · ${this.calls} ${this.calls === 1 ? "tool" : "tools"}`;
+		return `${this.modelLabel} · ${this.calls} ${this.calls === 1 ? "tool" : "tools"}`;
 	}
 
 	inspect(): TaskInspection {
-		if (!this.live) return { kind: "session", entries: this.entries };
+		if (!this.live) return { kind: "session", entries: this.entries, runStartIndex: this.runStartIndex };
 		const view = this;
 		return {
 			kind: "session",
 			get entries() {
 				return view.transcript();
 			},
+			runStartIndex: this.runStartIndex,
 			streamingMessage: this.live.state.streamingMessage,
 			subscribe: (listener) => this.live?.subscribe(listener) ?? (() => {}),
 		};

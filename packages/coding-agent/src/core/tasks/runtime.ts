@@ -63,6 +63,8 @@ export interface TaskProgress {
 export interface TaskInspection {
 	readonly kind: "session";
 	readonly entries: readonly SessionEntry[];
+	/** Index in `entries` where the current execution begins (non-zero on resumed conversations). */
+	readonly runStartIndex?: number;
 	readonly streamingMessage?: AgentMessage;
 	subscribe?(listener: AgentSessionEventListener): () => void;
 }
@@ -70,6 +72,9 @@ export interface TaskInspection {
 /** Local presentation only. Never sample progress or use a result cursor to populate this view. */
 export interface TaskView {
 	readonly title: string;
+	readonly provider?: string;
+	readonly model?: string;
+	readonly thinkingLevel?: string;
 	summary?(): string;
 	inspect?(): TaskInspection;
 }

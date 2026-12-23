@@ -13,4 +13,7 @@ export type {
 	RpcExtensionUIResponse,
 	RpcResponse,
 	RpcSessionState,
+	RpcTaskCommand,
+	RpcTaskEvent,
+	RpcTaskResponse,
 } from "./rpc/rpc-types.ts";

@@ -451,6 +451,9 @@ export {
 	type RpcExtensionUIResponse,
 	type RpcResponse,
 	type RpcSessionState,
+	type RpcTaskCommand,
+	type RpcTaskEvent,
+	type RpcTaskResponse,
 	runPrintMode,
 	runRpcMode,
 } from "./modes/index.ts";

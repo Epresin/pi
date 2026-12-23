@@ -47,12 +47,17 @@ type Status = "starting" | "running" | "stopping" | TaskOutcome<unknown>["kind"]
 export interface BackgroundTaskInfo {
 	readonly taskId: string;
 	readonly receiptId: string;
+	readonly toolCallId: string;
 	readonly tool: string;
 	readonly status: Exclude<Status, "starting">;
+	readonly deliveryState: TaskDelivery["state"];
 	readonly startedAt: number;
 	readonly endedAt?: number;
 	readonly title: string;
 	readonly summary?: string;
+	readonly provider?: string;
+	readonly model?: string;
+	readonly thinkingLevel?: string;
 	readonly inspectable: boolean;
 }
 
@@ -90,6 +95,7 @@ interface TaskSlot {
 
 interface Task {
 	id: string;
+	readonly toolCallId: string;
 	slot?: TaskSlot;
 	nested: boolean;
 	tool: ToolDefinition;
@@ -223,12 +229,17 @@ export class SessionTasks {
 			rows.push({
 				taskId: task.id,
 				receiptId: task.delivery.source,
+				toolCallId: task.toolCallId,
 				tool: task.tool.name,
 				status: task.resultError ? "failed" : task.status,
+				deliveryState: task.delivery.state,
 				startedAt: task.startedAt,
 				endedAt: task.endedAt,
 				title: task.view?.title ?? task.tool.label,
 				summary,
+				...(task.view?.provider ? { provider: task.view.provider } : {}),
+				...(task.view?.model ? { model: task.view.model } : {}),
+				...(task.view?.thinkingLevel ? { thinkingLevel: task.view.thinkingLevel } : {}),
 				inspectable: !!task.view?.inspect,
 			});
 		}
@@ -599,6 +610,7 @@ export class SessionTasks {
 		const controller = new AbortController();
 		const task: Task = {
 			id,
+			toolCallId: execution.toolCallId,
 			slot,
 			nested,
 			tool,
@@ -864,6 +876,7 @@ export class SessionTasks {
 			content: [{ type: "text", text: heading }, ...body],
 			details: {
 				...snapshot(task, this.host),
+				receiptId: delivery.source,
 				toolCallId: execution.toolCallId,
 				isError,
 				result: output.details,
