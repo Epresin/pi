@@ -30,7 +30,26 @@ The [installer](install.ps1) uses WinGet if you need Node.js or Git for Windows.
 
 ### Linux or WSL
 
-For a first install, use the GitHub CLI. The last step uses the downloaded updater to install the latest release and set `~/.local/bin/pi`. If you already have a launcher there, back it up first. Put `~/.local/bin` on your `PATH`.
+Run as your normal user, without `sudo`:
+
+```bash
+wget -nv -O- https://raw.githubusercontent.com/Epresin/pi/epi/install.sh | bash
+```
+
+Or with curl:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Epresin/pi/epi/install.sh | bash
+```
+
+The [installer](install.sh) uses APT on Debian and Ubuntu if you need Node.js or Git. On other distributions, install both first. If APT only offers an older Node.js, install Node.js 22.19 or newer and rerun the command. You don't need the GitHub CLI or npm.
+
+The installer verifies the latest EPI release and creates `~/.local/bin/pi`. It won't replace an unrelated launcher. If `~/.local/bin` isn't on your PATH, it adds it to your Bash or Zsh startup file. Open a new terminal or run `~/.local/bin/pi --version` right away.
+
+<details>
+<summary>Manual installation with the GitHub CLI</summary>
+
+The last step uses the downloaded updater to install the latest release and set `~/.local/bin/pi`. If you already have a launcher there, back it up first. Put `~/.local/bin` on your `PATH`.
 
 ```bash
 (
@@ -45,6 +64,8 @@ For a first install, use the GitHub CLI. The last step uses the downloaded updat
   node "epi-$tag/dist/bundle/cli.js" update --force
 )
 ```
+
+</details>
 
 ### Start EPI
 
