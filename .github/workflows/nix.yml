@@ -1,16 +1,14 @@
 name: Nix
 
-# Build the committed model catalog pin. Manual checks never move stable.
+# Optional build check, independent of EPI releases.
 on:
-  push:
-    tags: ['v*-epr.*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nix-${{ github.event_name }}-${{ github.ref }}
+  group: nix-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -51,24 +49,3 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$(./result/bin/pi --version)" = "${GITHUB_REF_NAME#v}"
           fi
-
-  update-stable:
-    needs: build
-    if: github.repository == 'Epresin/pi' && github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Fast-forward stable to the published EPI release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(git cat-file -t "$GITHUB_REF")" = tag
-          git merge-base --is-ancestor HEAD refs/remotes/origin/epi
-          test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
-          git push origin "${GITHUB_SHA}:refs/heads/stable"

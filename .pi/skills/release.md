@@ -26,11 +26,11 @@ Run from the repository root. EPI ships a GitHub archive from `epi`, not an npm 
    ```
 
 3. Recheck that the tag and release are unused. With release approval, run `git tag -a "$tag" "$sha" -m "EPI $tag"` and `git push origin "refs/tags/$tag"`. Never force, move, delete or reuse a published tag. Never push all tags: upstream tags are not fork releases.
-4. Wait for tag CI, `EPI Release` and `Nix`. Verify `origin/stable` fast-forwarded to the release commit. Never push `stable` manually. A manual Nix run only tests the build.
+4. Wait for tag CI and `EPI Release` on `$sha`. Nix is a separate manual check, not a release step. Do not dispatch it or update `stable` as part of a release.
 
 ## Verify and recover
 
 - Review `gh release view "$tag" --repo Epresin/pi`, including the generated notes and both assets. Use `gh release edit` with a reviewed notes file if needed. Confirm `gh api repos/Epresin/pi/releases/latest --jq .tag_name` reports `$tag`.
 - In a fresh temporary directory outside the repo, run `gh release download "$tag" --repo Epresin/pi`. Verify `SHA256SUMS.txt` names `epi-$tag.tar.gz` and run `sha256sum -c SHA256SUMS.txt` before extracting. From `epi-$tag/`, check `README.md`, `docs/codemode.md` and `examples/extensions/README.md`. Compile QuickJS WASM as in `scripts/package-epi.sh` and smoke-test `node dist/bundle/cli.js --version` (must equal `${tag#v}`) and `--help` with a temporary home and `PI_OFFLINE=1`.
 - Report the release URL, checks and any failures. Do not update the local installation unless requested. Use an isolated home to test `pi update` from the previous version.
-- Inspect failed jobs before retrying. If Actions is paused, have a maintainer re-enable it before proceeding. A missing push CI run can be dispatched manually on `epi`; verify the SHA. If the stable job ran before publication, rerun the failed job of the original tag run after verifying the release. Never replace published assets. Correct published content with a new EPI version and tag.
+- Inspect failed jobs before retrying. If Actions is paused, have a maintainer re-enable it before proceeding. A missing push CI run can be dispatched manually on `epi`; verify the SHA. Never replace published assets. Correct published content with a new EPI version and tag.

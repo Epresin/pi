@@ -63,10 +63,12 @@ Updates preserve your settings. Resumed sessions use their recorded tools. Exten
 ## Run with Nix
 
 ```bash
-nix run github:Epresin/pi/stable
+nix run github:Epresin/pi/epi
 ```
 
-`stable` follows EPI releases that pass the Nix builds on x86-64 Linux, ARM64 Linux and ARM64 macOS. Install with `nix profile add github:Epresin/pi/stable` and update through Nix, not `pi update`. Use `github:Epresin/pi/epi` for the development branch.
+Use `epi` for the development branch or replace it with a [release tag](https://github.com/Epresin/pi/releases), for example `nix profile add github:Epresin/pi/v1.11.0-epr.4`. Update through Nix, not `pi update`.
+
+The [Nix workflow](.github/workflows/nix.yml) runs only on manual request. Releases no longer update the `stable` branch.
 
 Supports ARM64 and x86-64 on Linux and macOS. Use `nix build .` or `nix run .` to build or run your checkout.
 
